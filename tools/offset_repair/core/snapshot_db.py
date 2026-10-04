@@ -60,6 +60,14 @@ class SnapshotDB:
             conn.commit()
             return cursor.rowcount > 0
 
+    def clear_all_snapshots(self):
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM snapshots")
+            cursor.execute("DELETE FROM sqlite_sequence WHERE name = 'snapshots'")
+            conn.commit()
+            return cursor.rowcount
+
     def list_snapshots(self):
         with self.get_connection() as conn:
             cursor = conn.cursor()

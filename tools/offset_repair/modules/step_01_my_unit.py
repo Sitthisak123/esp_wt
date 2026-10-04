@@ -1,5 +1,5 @@
 import struct
-from PyQt5.QtWidgets import QWidget, QHBoxLayout, QPushButton, QLabel
+from PyQt5.QtWidgets import QWidget, QHBoxLayout, QPushButton, QLabel, QMessageBox
 from tools.offset_repair.core.base_module import BaseStepModule
 import src.utils.mul as mul
 
@@ -45,13 +45,14 @@ class StepMyUnitModule(BaseStepModule):
             "label": f"CGameManager Primary (mul.py: {hex(mul.MANAGER_OFFSET)})",
             "score": 98.0,
             "is_default": True,
+            "value": game_ctx.cgame_ptr,
             "cgame_ptr": game_ctx.cgame_ptr,
             "my_unit_ptr": game_ctx.my_unit_ptr,
             "dat_controlled_unit": mul.DAT_CONTROLLED_UNIT
         })
 
         # Candidate 2: DNA PAT_MY_UNIT สำหรับหา DAT_CONTROLLED_UNIT ใหม่
-        from src.utils.scanner import PAT_MY_UNIT
+        from src.utils.scanner import PAT_MY_UNIT, PAT_CGAME_MANAGER
         if scanner:
             try:
                 found_hero = scanner.find_all_patterns(PAT_MY_UNIT)
@@ -65,10 +66,39 @@ class StepMyUnitModule(BaseStepModule):
                                 "label": f"DNA PAT_MY_UNIT: Controlled Unit -> {hex(target_addr)}",
                                 "score": 99.0,
                                 "is_default": True,
+                                "value": cand_ptr,
                                 "cgame_ptr": game_ctx.cgame_ptr,
                                 "my_unit_ptr": cand_ptr,
                                 "dat_controlled_unit": target_addr
                             })
+            except Exception:
+                pass
+
+            # Candidate 3: Dynamic CGameManager via PAT_CGAME_MANAGER
+            try:
+                cgame_targets = set()
+                for p in PAT_CGAME_MANAGER:
+                    cgame_targets.update(scanner.find_all_patterns(p))
+                for target_addr in cgame_targets:
+                    diff = target_addr - base_addr
+                    raw = scanner.read_mem(target_addr, 8)
+                    if raw and len(raw) == 8:
+                        cand_cg = struct.unpack("<Q", raw)[0]
+                        if mul.is_valid_ptr(cand_cg):
+                            units = mul.get_all_units(scanner, cand_cg)
+                            cam_valid = mul.is_valid_ptr(mul._read_ptr(scanner, cand_cg + 0x660))
+                            if len(units) > 0 and cam_valid:
+                                score = 100.0 if len(units) >= 8 else 92.0
+                                candidates.append({
+                                    "offset": diff,
+                                    "label": f"DNA CGameManager: {hex(diff)} ({len(units)} Live Units)",
+                                    "score": score,
+                                    "is_default": (diff == mul.MANAGER_OFFSET),
+                                    "value": cand_cg,
+                                    "cgame_ptr": cand_cg,
+                                    "my_unit_ptr": game_ctx.my_unit_ptr,
+                                    "dat_controlled_unit": mul.DAT_CONTROLLED_UNIT
+                                })
             except Exception:
                 pass
 
@@ -84,6 +114,7 @@ class StepMyUnitModule(BaseStepModule):
                             "label": f"CGameManager Alternative ({hex(alt_off)})",
                             "score": 85.0,
                             "is_default": False,
+                            "value": ptr,
                             "cgame_ptr": ptr,
                             "my_unit_ptr": game_ctx.my_unit_ptr
                         })
@@ -187,8 +218,11 @@ class StepMyUnitModule(BaseStepModule):
 
         self.comparison_data = diffs
         # บันทึก shared_state ให้ step ถัดไปนำไปใช้ต่อ
+        cg_to_use = (selected_candidate or {}).get("cgame_ptr") or game_ctx.cgame_ptr
+        if cg_to_use:
+            game_ctx.cgame_ptr = cg_to_use
         shared_state["my_unit_ptr"] = my_unit
-        shared_state["cgame_ptr"] = game_ctx.cgame_ptr
+        shared_state["cgame_ptr"] = cg_to_use
         shared_state["my_unit_name"] = cur_name
         shared_state["my_unit_type"] = game_ctx.current_unit_type
 
@@ -217,6 +251,39 @@ class StepMyUnitModule(BaseStepModule):
             "OFF_PLAYER_INFO": mul.OFF_PLAYER_INFO,
         }
 
+    def capture_snapshot_from_step(self, controller, parent_widget=None):
+        cur_name = controller.game_ctx.current_unit_name if controller else "NewUnit"
+        cur_type = controller.game_ctx.current_unit_type if controller else "ground"
+
+        confirm_msg = (
+            f"ต้องการบันทึกยูนิต '{cur_name}' ({cur_type}) เป็น Snapshot ตัวอย่างใหม่ใช่หรือไม่?\n\n"
+            "ระบบจะสร้าง Snapshot ใหม่และใช้เป็นข้อมูลอ้างอิงสำหรับขั้นตอนถัดไป"
+        )
+        reply = QMessageBox.question(parent_widget or controller, "ยืนยันการสร้าง Snapshot ใหม่ (New Sample)", confirm_msg, QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+        if reply != QMessageBox.Yes:
+            return
+
+        self.manual_override = True
+        self.is_verified = True
+        self.verified_message = f"✅ Manual Verified: ยืนยันยูนิต '{cur_name}' เป็นตัวอย่างใหม่แล้ว"
+
+        # บันทึกเป็น Snapshot ใหม่อัตโนมัติทันที เพื่อให้ Step 2-9 ใช้งานต่อได้ไม่สะดุด
+        if controller and cur_name not in ("Unknown", "None"):
+            controller.snapshot_db.save_snapshot(
+                name=f"snapshot_{cur_name}_manual",
+                vehicle_name=cur_name,
+                vehicle_type=cur_type,
+                data_dict={
+                    "my_unit": {"short_name": cur_name, "unit_id": 1, "state": 0, "team": 1},
+                    "all_units": [],
+                    "bbox": {"units": [{"short_name": cur_name, "dim": [3.0, 2.5, 6.0]}]},
+                    "ballistics": {"speed": 795.0, "mass": 9.2, "caliber": 0.085, "cx": 0.32},
+                }
+            )
+
+        if controller:
+            controller._load_step(0)
+
     def build_custom_widget(self, parent_widget, controller=None):
         widget = QWidget(parent_widget)
         layout = QHBoxLayout(widget)
@@ -226,32 +293,7 @@ class StepMyUnitModule(BaseStepModule):
         btn_new_sample = QPushButton("➕ Mismatch / New sample", widget)
         btn_new_sample.setStyleSheet("background-color: #E65100; color: white; font-weight: bold; padding: 6px 14px;")
 
-        def _on_new_sample_clicked():
-            self.manual_override = True
-            self.is_verified = True
-            cur_name = controller.game_ctx.current_unit_name if controller else "NewUnit"
-            cur_type = controller.game_ctx.current_unit_type if controller else "ground"
-
-            self.verified_message = f"✅ Manual Verified: ยืนยันยูนิต '{cur_name}' เป็นตัวอย่างใหม่แล้ว"
-
-            # บันทึกเป็น Snapshot ใหม่อัตโนมัติทันที เพื่อให้ Step 2-9 ใช้งานต่อได้ไม่สะดุด
-            if controller and cur_name not in ("Unknown", "None"):
-                controller.snapshot_db.save_snapshot(
-                    name=f"snapshot_{cur_name}_manual",
-                    vehicle_name=cur_name,
-                    vehicle_type=cur_type,
-                    data_dict={
-                        "my_unit": {"short_name": cur_name, "unit_id": 1, "state": 0, "team": 1},
-                        "all_units": [],
-                        "bbox": {"units": [{"short_name": cur_name, "dim": [3.0, 2.5, 6.0]}]},
-                        "ballistics": {"speed": 795.0, "mass": 9.2, "caliber": 0.085, "cx": 0.32},
-                    }
-                )
-
-            if controller:
-                controller._load_step(0)
-
-        btn_new_sample.clicked.connect(_on_new_sample_clicked)
+        btn_new_sample.clicked.connect(lambda: self.capture_snapshot_from_step(controller, widget))
 
         if self.has_matching_snapshot:
             snap_name = self.matched_snapshot.get("name", "")

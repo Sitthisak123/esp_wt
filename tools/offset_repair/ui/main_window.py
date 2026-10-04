@@ -13,6 +13,7 @@ from tools.offset_repair.ui.split_compare_widget import SplitCompareWidget
 from tools.offset_repair.core.game_connection import GameContext
 from tools.offset_repair.core.snapshot_db import SnapshotDB
 from tools.offset_repair.core.offset_exporter import OffsetExporter
+import src.utils.mul as mul
 
 # Import all 9 modules
 from tools.offset_repair.modules.step_01_my_unit import StepMyUnitModule
@@ -54,6 +55,16 @@ class MainWindow(QMainWindow):
         ]
         self.current_step_idx = 0
         self.current_mode = "repair"  # "repair" or "snapshot"
+
+        # Step Status Tracking
+        self.step_completed = [False] * len(self.modules)
+        self.step_failed = [False] * len(self.modules)
+        self.max_unlocked_step = 0
+        self.step_short_names = [
+            "1. MyUnit", "2. AllUnits", "3. View", "4. BBox",
+            "5. Ballistics", "6. GroundMov", "7. AirMov/CCIP",
+            "8. GetRockets", "9. Rocket"
+        ]
 
         # UI Setup
         self._init_ui()
@@ -107,17 +118,12 @@ class MainWindow(QMainWindow):
         # 2. Step Progress Bar / Navigation Bar (1 to 9)
         # ===================================================
         self.navbar_layout = QHBoxLayout()
+        self.navbar_layout.setSpacing(6)
         self.step_buttons = []
 
-        step_short_names = [
-            "1. MyUnit", "2. AllUnits", "3. View", "4. BBox",
-            "5. Ballistics", "6. GroundMov", "7. AirMov/CCIP",
-            "8. GetRockets", "9. Rocket"
-        ]
-
-        for i, sname in enumerate(step_short_names):
+        for i, sname in enumerate(self.step_short_names):
             btn = QPushButton(sname, self)
-            btn.setCheckable(True)
+            btn.setCursor(Qt.PointingHandCursor)
             btn.clicked.connect(lambda checked, idx=i: self._on_nav_clicked(idx))
             self.navbar_layout.addWidget(btn)
             self.step_buttons.append(btn)
@@ -166,6 +172,7 @@ class MainWindow(QMainWindow):
         # Split Compare Widget
         self.split_widget = SplitCompareWidget(self)
         self.split_widget.candidateChanged.connect(self._on_candidate_changed)
+        self.split_widget.addSnapRequested.connect(self._on_quick_add_snap_clicked)
         repair_layout.addWidget(self.split_widget, 1)
 
         self.stacked_widget.addWidget(self.repair_widget)
@@ -190,6 +197,11 @@ class MainWindow(QMainWindow):
         self.btn_snap_delete.setStyleSheet("background-color: #C62828; color: white;")
         self.btn_snap_delete.clicked.connect(self._on_delete_snapshot)
         snap_top_btn_layout.addWidget(self.btn_snap_delete)
+
+        self.btn_snap_clear_all = QPushButton("🧹 ล้างข้อมูลทั้งหมด (Clear All)", self)
+        self.btn_snap_clear_all.setStyleSheet("background-color: #7B1FA2; color: white; font-weight: bold;")
+        self.btn_snap_clear_all.clicked.connect(self._on_clear_all_snapshots)
+        snap_top_btn_layout.addWidget(self.btn_snap_clear_all)
 
         snap_layout.addLayout(snap_top_btn_layout)
 
@@ -217,6 +229,13 @@ class MainWindow(QMainWindow):
         self.btn_rescan.setObjectName("btn_scan")
         self.btn_rescan.clicked.connect(self._on_rescan_clicked)
         bottom_layout.addWidget(self.btn_rescan)
+
+        self.btn_quick_add_snap = QPushButton("➕ Add Snap (บันทึกตัวอย่าง)", self)
+        self.btn_quick_add_snap.setCursor(Qt.PointingHandCursor)
+        self.btn_quick_add_snap.setStyleSheet("background-color: #E65100; color: white; font-weight: bold; padding: 6px 14px; border-radius: 4px;")
+        self.btn_quick_add_snap.setToolTip("บันทึกหรืออัปเดต Snapshot ตัวอย่างสำหรับขั้นตอนนี้")
+        self.btn_quick_add_snap.clicked.connect(self._on_quick_add_snap_clicked)
+        bottom_layout.addWidget(self.btn_quick_add_snap)
 
         bottom_layout.addStretch()
 
@@ -251,25 +270,148 @@ class MainWindow(QMainWindow):
             self.stacked_widget.setCurrentWidget(self.snapshot_view_widget)
             self._refresh_snapshots_table()
 
+    def _update_navbar_appearance(self):
+        """
+        อัปเดต Visual Appearance ของปุ่ม Step Navigation Bar (1 ถึง 9):
+        - Success: ไอคอน ✅ พื้นหลังเขียว ขอบเขียว
+        - Current: ไอคอน 👉 ขอบฟ้าหนา 2px หรือขอบเขียว/แดงตามสถานะ
+        - Unsuccess: ไอคอน ❌ พื้นหลังแดง ขอบแดง
+        - Locked: ไอคอน 🔒 ขอบประสีเทาจาง (ห้ามข้าม)
+        """
+        for i, btn in enumerate(self.step_buttons):
+            sname = self.step_short_names[i]
+            is_current = (i == self.current_step_idx)
+            is_done = self.step_completed[i]
+            is_fail = self.step_failed[i]
+            is_unlocked = (i <= self.max_unlocked_step)
+
+            # กำหนดข้อความและไอคอน
+            if is_current:
+                if is_fail:
+                    btn.setText(f"👉 ❌ {sname}")
+                elif is_done:
+                    btn.setText(f"👉 ✅ {sname}")
+                else:
+                    btn.setText(f"👉 🔵 {sname}")
+            elif is_done:
+                btn.setText(f"✅ {sname}")
+            elif is_fail:
+                btn.setText(f"❌ {sname}")
+            elif is_unlocked:
+                btn.setText(f"⚪ {sname}")
+            else:
+                btn.setText(f"🔒 {sname}")
+
+            # กำหนดสไตล์ Appearance แยกตามสถานะ
+            if is_current:
+                if is_fail:
+                    style = (
+                        "QPushButton {"
+                        " background-color: #381E22; color: #FF8B94; border: 2px solid #E06C75;"
+                        " border-radius: 6px; padding: 6px 10px; font-weight: bold; font-size: 12px;"
+                        "}"
+                        "QPushButton:hover { background-color: #4A262B; border-color: #FF8B94; }"
+                    )
+                elif is_done:
+                    style = (
+                        "QPushButton {"
+                        " background-color: #1A3528; color: #A3E635; border: 2px solid #4CAF50;"
+                        " border-radius: 6px; padding: 6px 10px; font-weight: bold; font-size: 12px;"
+                        "}"
+                        "QPushButton:hover { background-color: #244C3A; border-color: #81C784; }"
+                    )
+                else:
+                    style = (
+                        "QPushButton {"
+                        " background-color: #1D3354; color: #FFFFFF; border: 2px solid #61AFEF;"
+                        " border-radius: 6px; padding: 6px 10px; font-weight: bold; font-size: 12px;"
+                        "}"
+                        "QPushButton:hover { background-color: #25426E; border-color: #90CAF9; }"
+                    )
+            elif is_done:
+                style = (
+                    "QPushButton {"
+                    " background-color: #172D1E; color: #98C379; border: 1px solid #2E7D32;"
+                    " border-radius: 6px; padding: 6px 10px; font-weight: bold; font-size: 12px;"
+                    "}"
+                    "QPushButton:hover { background-color: #203E2A; border-color: #4CAF50; }"
+                )
+            elif is_fail:
+                style = (
+                    "QPushButton {"
+                    " background-color: #2D1A1D; color: #E06C75; border: 1px solid #8B252C;"
+                    " border-radius: 6px; padding: 6px 10px; font-weight: bold; font-size: 12px;"
+                    "}"
+                    "QPushButton:hover { background-color: #3D2227; border-color: #E06C75; }"
+                )
+            elif is_unlocked:
+                style = (
+                    "QPushButton {"
+                    " background-color: #20242D; color: #ABB2BF; border: 1px solid #3E4452;"
+                    " border-radius: 6px; padding: 6px 10px; font-weight: bold; font-size: 12px;"
+                    "}"
+                    "QPushButton:hover { background-color: #2B303C; border-color: #5C6370; }"
+                )
+            else:
+                style = (
+                    "QPushButton {"
+                    " background-color: #14161B; color: #555A64; border: 1px dashed #282C34;"
+                    " border-radius: 6px; padding: 6px 10px; font-weight: normal; font-size: 12px;"
+                    "}"
+                    "QPushButton:hover { background-color: #1A1C23; border-color: #3E4452; }"
+                )
+
+            btn.setStyleSheet(style)
+
     def _on_nav_clicked(self, step_idx):
-        if 0 <= step_idx < len(self.modules):
-            self._load_step(step_idx)
+        if not (0 <= step_idx < len(self.modules)):
+            return
+
+        # ป้องกันการข้ามขั้นตอน (Can't step skip)
+        if step_idx > self.max_unlocked_step:
+            curr_title = self.modules[self.current_step_idx].step_title
+            target_title = self.modules[step_idx].step_title
+            QMessageBox.warning(
+                self,
+                "🚫 ไม่สามารถข้ามขั้นตอนได้ (Can't Skip)",
+                f"ขั้นตอนที่ {step_idx + 1} ({target_title}) ยังไม่ถูกปลดล็อก!\n\n"
+                f"🔒 กรุณาดำเนินการขั้นตอนที่ {self.current_step_idx + 1} ({curr_title}) ให้สำเร็จและกดยืนยัน (Confirm & Next) ก่อน จึงจะสามารถไปต่อได้"
+            )
+            self._update_navbar_appearance()
+            return
+
+        self._load_step(step_idx)
 
     def _load_step(self, step_idx):
         self.current_step_idx = step_idx
         mod = self.modules[step_idx]
 
-        # Update Navbar active tab
-        for i, btn in enumerate(self.step_buttons):
-            btn.setChecked(i == step_idx)
-
-        # Header Info
-        self.lbl_step_header.setText(mod.step_title)
-        self.lbl_step_desc.setText(f"{mod.step_desc}\n{mod.preflight_instructions}")
-
         # Check Preflight Guard
         self.game_ctx.refresh()
         ok, msg = mod.check_preflight(self.game_ctx, self.snapshot_db)
+
+        # Sync verification state for Step 1
+        if step_idx == 0 and getattr(mod, "is_verified", False):
+            self.step_completed[0] = True
+            self.step_failed[0] = False
+            self.max_unlocked_step = max(self.max_unlocked_step, 1)
+
+        # Update Failure / Success tracking
+        if not ok and not self.step_completed[step_idx]:
+            self.step_failed[step_idx] = True
+        elif ok and not self.step_completed[step_idx]:
+            self.step_failed[step_idx] = False
+
+        # Header Info with Status Badge
+        if self.step_completed[step_idx]:
+            status_badge = "<span style='color:#98C379; font-size:13px; font-weight:bold;'>[✅ สำเร็จแล้ว - Complete]</span>"
+        elif self.step_failed[step_idx]:
+            status_badge = "<span style='color:#E06C75; font-size:13px; font-weight:bold;'>[⚠️ ยังไม่ผ่าน - Unsuccess]</span>"
+        else:
+            status_badge = "<span style='color:#61AFEF; font-size:13px; font-weight:bold;'>[👉 กำลังดำเนินการ - In Progress]</span>"
+
+        self.lbl_step_header.setText(f"{mod.step_title}  {status_badge}")
+        self.lbl_step_desc.setText(f"{mod.step_desc}\n{mod.preflight_instructions}")
 
         if ok:
             self.lbl_preflight_banner.setText(f"✅ สถานะพร้อม: {msg}")
@@ -282,8 +424,11 @@ class MainWindow(QMainWindow):
             self.btn_rescan.setEnabled(False)
             self.btn_next.setEnabled(False)
 
-        # Back button state
+        # Back button state (Always allows going back to completed steps)
         self.btn_back.setEnabled(step_idx > 0)
+
+        # Update navbar buttons appearance
+        self._update_navbar_appearance()
 
         # Setup custom widget
         for i in reversed(range(self.custom_action_layout.count())):
@@ -313,16 +458,88 @@ class MainWindow(QMainWindow):
         diffs = mod.compare(self.game_ctx, self.snapshot_db, selected, self.shared_state)
         self.split_widget.set_comparison_data(diffs)
 
-        # ปรับสถานะปุ่ม Next และ Banner สำหรับ Step 1 ตามการ Verify (Auto vs Manual)
+        # ปรับสถานะปุ่ม Next, Banner, และ Step Tracking สำหรับแต่ละ Step
         if self.current_step_idx == 0:
             if getattr(mod, "is_verified", False):
                 self.btn_next.setEnabled(True)
+                self.step_completed[0] = True
+                self.step_failed[0] = False
+                self.max_unlocked_step = max(self.max_unlocked_step, 1)
                 self.lbl_preflight_banner.setText(getattr(mod, "verified_message", "✅ ยืนยันสำเร็จ"))
                 self.lbl_preflight_banner.setStyleSheet("background-color: #1E3A24; color: #98C379; border: 1px solid #2E7D32;")
             else:
                 self.btn_next.setEnabled(False)
+                self.step_failed[0] = True
                 self.lbl_preflight_banner.setText(getattr(mod, "verified_message", "⚠️ ยังไม่พบ Snapshot"))
                 self.lbl_preflight_banner.setStyleSheet("background-color: #3D3523; color: #E5C07B; border: 1px solid #C68228;")
+        elif self.current_step_idx == 1:
+            cnt = self.shared_state.get("live_units_count", 0)
+            if cnt > 0:
+                self.btn_next.setEnabled(True)
+                self.step_failed[1] = False
+                self.lbl_preflight_banner.setText(f"✅ พบยูนิตใน Memory ทั้งหมด {cnt} ยูนิต (พร้อมไปยังขั้นตอนถัดไป)")
+                self.lbl_preflight_banner.setStyleSheet("background-color: #1E3A24; color: #98C379; border: 1px solid #2E7D32;")
+            else:
+                self.btn_next.setEnabled(False)
+                self.step_failed[1] = True
+                self.lbl_preflight_banner.setText("⚠️ ยังไม่พบยูนิตใน Memory (จำนวนยูนิตเป็น 0)")
+                self.lbl_preflight_banner.setStyleSheet("background-color: #3D2323; color: #E06C75; border: 1px solid #C62828;")
+        elif self.current_step_idx == 2:
+            is_valid, reason = mod.verify(self.game_ctx, selected, self.shared_state)
+            if is_valid:
+                self.btn_next.setEnabled(True)
+                self.step_failed[2] = False
+                cam_ptr = self.shared_state.get('cam_ptr', 0)
+                mat_off = self.shared_state.get('view_matrix_off', mul.OFF_VIEW_MATRIX)
+                self.lbl_preflight_banner.setText(f"✅ ยืนยัน View Matrix สำเร็จ: Camera={hex(cam_ptr)}, Matrix={hex(mat_off)} (พร้อมไปยังขั้นตอนถัดไป)")
+                self.lbl_preflight_banner.setStyleSheet("background-color: #1E3A24; color: #98C379; border: 1px solid #2E7D32;")
+            else:
+                self.btn_next.setEnabled(False)
+                self.step_failed[2] = True
+                self.lbl_preflight_banner.setText(f"⚠️ ตรวจสอบ View Matrix ไม่ผ่าน: {reason}")
+                self.lbl_preflight_banner.setStyleSheet("background-color: #3D2323; color: #E06C75; border: 1px solid #C62828;")
+        elif self.current_step_idx == 3:
+            is_valid, reason = mod.verify(self.game_ctx, selected, self.shared_state)
+            if is_valid:
+                self.btn_next.setEnabled(True)
+                self.step_failed[3] = False
+                bmin = selected.get("bbmin_off", mul.OFF_UNIT_BBMIN) if selected else mul.OFF_UNIT_BBMIN
+                bmax = selected.get("bbmax_off", mul.OFF_UNIT_BBMAX) if selected else mul.OFF_UNIT_BBMAX
+                self.lbl_preflight_banner.setText(f"✅ ยืนยัน BBox สำเร็จ: Min={hex(bmin)}, Max={hex(bmax)} (เปรียบเทียบยูนิตตรงตาม Snapshot) [พร้อมไปยังขั้นตอนถัดไป]")
+                self.lbl_preflight_banner.setStyleSheet("background-color: #1E3A24; color: #98C379; border: 1px solid #2E7D32;")
+            else:
+                self.btn_next.setEnabled(False)
+                self.step_failed[3] = True
+                self.lbl_preflight_banner.setText(f"⚠️ ตรวจสอบ BBox ไม่ผ่าน: {reason}")
+                self.lbl_preflight_banner.setStyleSheet("background-color: #3D2323; color: #E06C75; border: 1px solid #C62828;")
+        elif self.current_step_idx == 4:
+            is_valid, reason = mod.verify(self.game_ctx, selected, self.shared_state)
+            if is_valid:
+                self.btn_next.setEnabled(True)
+                self.step_completed[4] = True
+                self.step_failed[4] = False
+                self.max_unlocked_step = max(self.max_unlocked_step, 5)
+                self.lbl_preflight_banner.setText(f"✅ ยืนยัน Ballistics สำเร็จ: {reason} [พร้อมไปยังขั้นตอนถัดไป]")
+                self.lbl_preflight_banner.setStyleSheet("background-color: #1E3A24; color: #98C379; border: 1px solid #2E7D32;")
+            else:
+                self.btn_next.setEnabled(False)
+                self.step_failed[4] = True
+                self.lbl_preflight_banner.setText(f"⚠️ ตรวจสอบ Ballistics ไม่ผ่าน: {reason}")
+                self.lbl_preflight_banner.setStyleSheet("background-color: #3D2323; color: #E06C75; border: 1px solid #C62828;")
+        else:
+            is_valid, reason = mod.verify(self.game_ctx, selected, self.shared_state)
+            if is_valid:
+                self.btn_next.setEnabled(True)
+                self.step_failed[self.current_step_idx] = False
+                self.lbl_preflight_banner.setText(f"✅ ตรวจสอบผ่านเกณฑ์: {reason}")
+                self.lbl_preflight_banner.setStyleSheet("background-color: #1E3A24; color: #98C379; border: 1px solid #2E7D32;")
+            else:
+                self.btn_next.setEnabled(False)
+                self.step_failed[self.current_step_idx] = True
+                self.lbl_preflight_banner.setText(f"⚠️ ไม่ผ่านเกณฑ์: {reason}")
+                self.lbl_preflight_banner.setStyleSheet("background-color: #3D2323; color: #E06C75; border: 1px solid #C62828;")
+
+        self._update_navbar_appearance()
 
     def _on_candidate_changed(self, candidate):
         mod = self.modules[self.current_step_idx]
@@ -333,15 +550,94 @@ class MainWindow(QMainWindow):
         if self.current_step_idx == 0:
             if getattr(mod, "is_verified", False):
                 self.btn_next.setEnabled(True)
+                self.step_completed[0] = True
+                self.step_failed[0] = False
+                self.max_unlocked_step = max(self.max_unlocked_step, 1)
                 self.lbl_preflight_banner.setText(getattr(mod, "verified_message", "✅ ยืนยันสำเร็จ"))
                 self.lbl_preflight_banner.setStyleSheet("background-color: #1E3A24; color: #98C379; border: 1px solid #2E7D32;")
             else:
                 self.btn_next.setEnabled(False)
+                self.step_failed[0] = True
                 self.lbl_preflight_banner.setText(getattr(mod, "verified_message", "⚠️ ยังไม่พบ Snapshot"))
                 self.lbl_preflight_banner.setStyleSheet("background-color: #3D3523; color: #E5C07B; border: 1px solid #C68228;")
+        elif self.current_step_idx == 1:
+            cnt = self.shared_state.get("live_units_count", 0)
+            if cnt > 0:
+                self.btn_next.setEnabled(True)
+                self.step_failed[1] = False
+                self.lbl_preflight_banner.setText(f"✅ พบยูนิตใน Memory ทั้งหมด {cnt} ยูนิต (พร้อมไปยังขั้นตอนถัดไป)")
+                self.lbl_preflight_banner.setStyleSheet("background-color: #1E3A24; color: #98C379; border: 1px solid #2E7D32;")
+            else:
+                self.btn_next.setEnabled(False)
+                self.step_failed[1] = True
+                self.lbl_preflight_banner.setText("⚠️ ยังไม่พบยูนิตใน Memory (จำนวนยูนิตเป็น 0)")
+                self.lbl_preflight_banner.setStyleSheet("background-color: #3D2323; color: #E06C75; border: 1px solid #C62828;")
+        elif self.current_step_idx == 2:
+            is_valid, reason = mod.verify(self.game_ctx, candidate, self.shared_state)
+            if is_valid:
+                self.btn_next.setEnabled(True)
+                self.step_failed[2] = False
+                cam_ptr = self.shared_state.get('cam_ptr', 0)
+                mat_off = self.shared_state.get('view_matrix_off', mul.OFF_VIEW_MATRIX)
+                self.lbl_preflight_banner.setText(f"✅ ยืนยัน View Matrix สำเร็จ: Camera={hex(cam_ptr)}, Matrix={hex(mat_off)} (พร้อมไปยังขั้นตอนถัดไป)")
+                self.lbl_preflight_banner.setStyleSheet("background-color: #1E3A24; color: #98C379; border: 1px solid #2E7D32;")
+            else:
+                self.btn_next.setEnabled(False)
+                self.step_failed[2] = True
+                self.lbl_preflight_banner.setText(f"⚠️ ตรวจสอบ View Matrix ไม่ผ่าน: {reason}")
+                self.lbl_preflight_banner.setStyleSheet("background-color: #3D2323; color: #E06C75; border: 1px solid #C62828;")
+        elif self.current_step_idx == 3:
+            is_valid, reason = mod.verify(self.game_ctx, candidate, self.shared_state)
+            if is_valid:
+                self.btn_next.setEnabled(True)
+                self.step_failed[3] = False
+                bmin = candidate.get("bbmin_off", mul.OFF_UNIT_BBMIN) if candidate else mul.OFF_UNIT_BBMIN
+                bmax = candidate.get("bbmax_off", mul.OFF_UNIT_BBMAX) if candidate else mul.OFF_UNIT_BBMAX
+                self.lbl_preflight_banner.setText(f"✅ ยืนยัน BBox สำเร็จ: Min={hex(bmin)}, Max={hex(bmax)} (เปรียบเทียบยูนิตตรงตาม Snapshot) [พร้อมไปยังขั้นตอนถัดไป]")
+                self.lbl_preflight_banner.setStyleSheet("background-color: #1E3A24; color: #98C379; border: 1px solid #2E7D32;")
+            else:
+                self.btn_next.setEnabled(False)
+                self.step_failed[3] = True
+                self.lbl_preflight_banner.setText(f"⚠️ ตรวจสอบ BBox ไม่ผ่าน: {reason}")
+                self.lbl_preflight_banner.setStyleSheet("background-color: #3D2323; color: #E06C75; border: 1px solid #C62828;")
+        elif self.current_step_idx == 4:
+            is_valid, reason = mod.verify(self.game_ctx, candidate, self.shared_state)
+            if is_valid:
+                self.btn_next.setEnabled(True)
+                self.step_completed[4] = True
+                self.step_failed[4] = False
+                self.max_unlocked_step = max(self.max_unlocked_step, 5)
+                self.lbl_preflight_banner.setText(f"✅ ยืนยัน Ballistics สำเร็จ: {reason} [พร้อมไปยังขั้นตอนถัดไป]")
+                self.lbl_preflight_banner.setStyleSheet("background-color: #1E3A24; color: #98C379; border: 1px solid #2E7D32;")
+            else:
+                self.btn_next.setEnabled(False)
+                self.step_failed[4] = True
+                self.lbl_preflight_banner.setText(f"⚠️ ตรวจสอบ Ballistics ไม่ผ่าน: {reason}")
+                self.lbl_preflight_banner.setStyleSheet("background-color: #3D2323; color: #E06C75; border: 1px solid #C62828;")
+        else:
+            is_valid, reason = mod.verify(self.game_ctx, candidate, self.shared_state)
+            if is_valid:
+                self.btn_next.setEnabled(True)
+                self.step_failed[self.current_step_idx] = False
+                self.lbl_preflight_banner.setText(f"✅ ตรวจสอบผ่านเกณฑ์: {reason}")
+                self.lbl_preflight_banner.setStyleSheet("background-color: #1E3A24; color: #98C379; border: 1px solid #2E7D32;")
+            else:
+                self.btn_next.setEnabled(False)
+                self.step_failed[self.current_step_idx] = True
+                self.lbl_preflight_banner.setText(f"⚠️ ไม่ผ่านเกณฑ์: {reason}")
+                self.lbl_preflight_banner.setStyleSheet("background-color: #3D2323; color: #E06C75; border: 1px solid #C62828;")
+
+        self._update_navbar_appearance()
 
     def _on_rescan_clicked(self):
         self._run_scan_for_current_step()
+
+    def _on_quick_add_snap_clicked(self):
+        mod = self.modules[self.current_step_idx]
+        if hasattr(mod, "capture_snapshot_from_step"):
+            mod.capture_snapshot_from_step(self)
+        else:
+            self._on_capture_snapshot()
 
     def _on_back_clicked(self):
         if self.current_step_idx > 0:
@@ -354,8 +650,16 @@ class MainWindow(QMainWindow):
         # Run verify
         is_valid, reason = mod.verify(self.game_ctx, selected, self.shared_state)
         if not is_valid:
+            self.step_failed[self.current_step_idx] = True
+            self._update_navbar_appearance()
             QMessageBox.warning(self, "ยังไม่ผ่านการ Verify", f"ขั้นตอน {mod.step_title} ยังไม่ผ่านเงื่อนไข:\n{reason}")
             return
+
+        # Mark current step as Success
+        self.step_completed[self.current_step_idx] = True
+        self.step_failed[self.current_step_idx] = False
+        self.max_unlocked_step = max(self.max_unlocked_step, self.current_step_idx + 1)
+        self._update_navbar_appearance()
 
         # Export step offsets
         exported = mod.export_offsets(selected, self.shared_state)
@@ -508,6 +812,14 @@ class MainWindow(QMainWindow):
                     "is_ground": not is_air
                 })
 
+        # Read live ballistics if available
+        dyn_sp, dyn_mass, dyn_cal_mm, dyn_cd = 0.0, 0.0, 0.0, 0.0
+        if scanner and cgame:
+            try:
+                dyn_sp, dyn_mass, dyn_cal_mm, dyn_cd = mul.get_dynamic_weapon_info(scanner, cgame)
+            except Exception:
+                pass
+
         data_dict = {
             "my_unit": {
                 "short_name": vname,
@@ -517,10 +829,11 @@ class MainWindow(QMainWindow):
             },
             "all_units": live_units_data,
             "ballistics": {
-                "speed": 795.0,
-                "mass": 9.2,
-                "caliber": 0.085,
-                "cx": 0.32,
+                "speed": round(float(dyn_sp), 2) if dyn_sp > 50.0 else 795.0,
+                "mass": round(float(dyn_mass), 3) if dyn_mass > 0.0 else 9.2,
+                "caliber": round(float(dyn_cal_mm) / 1000.0, 4) if dyn_cal_mm > 0.0 else 0.085,
+                "cx": round(float(dyn_cd), 4) if dyn_cd > 0.0 else 0.32,
+                "max_distance": 10000.0,
             },
             "bbox": {
                 "units": [
@@ -532,6 +845,30 @@ class MainWindow(QMainWindow):
             }
         }
 
+        # Confirmation dialog before saving snapshot
+        existing_snaps = [s for s in self.snapshot_db.get_all_snapshots() if s.get("vehicle_name") == vname or vname in s.get("vehicle_name", "")]
+        if existing_snaps:
+            confirm_title = "ยืนยันการบันทึก Snapshot (Re-snap / New)"
+            confirm_msg = (
+                f"พบ Snapshot ของยูนิต '{vname}' อยู่ในระบบแล้ว ({len(existing_snaps)} รายการ)\n\n"
+                f"ต้องการบันทึกจับภาพ Snapshot ใหม่ '{snap_name}' ใช่หรือไม่?\n"
+                f"• ยูนิต: {vname} ({vtype})\n"
+                f"• ยูนิตในแมพที่ตรวจพบ: {len(live_units_data)} ยูนิต\n"
+                f"• ขีปนาวุธตรวจพบ: Speed={data_dict['ballistics']['speed']} m/s, Caliber={data_dict['ballistics']['caliber']*1000:.1f} mm"
+            )
+        else:
+            confirm_title = "ยืนยันการบันทึก Snapshot ใหม่"
+            confirm_msg = (
+                f"ต้องการบันทึกจับภาพ Snapshot ใหม่ '{snap_name}' ใช่หรือไม่?\n\n"
+                f"• ยูนิต: {vname} ({vtype})\n"
+                f"• ยูนิตในแมพที่ตรวจพบ: {len(live_units_data)} ยูนิต\n"
+                f"• ขีปนาวุธตรวจพบ: Speed={data_dict['ballistics']['speed']} m/s, Caliber={data_dict['ballistics']['caliber']*1000:.1f} mm"
+            )
+
+        reply = QMessageBox.question(self, confirm_title, confirm_msg, QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+        if reply != QMessageBox.Yes:
+            return
+
         self.snapshot_db.save_snapshot(
             name=snap_name,
             vehicle_name=vname,
@@ -540,6 +877,8 @@ class MainWindow(QMainWindow):
         )
         self._refresh_snapshots_table()
         QMessageBox.information(self, "สำเร็จ", f"บันทึก Snapshot '{snap_name}' สำหรับยูนิต '{vname}' เรียบร้อยแล้ว!")
+        if self.current_mode == "repair":
+            self._load_step(self.current_step_idx)
 
     def _on_delete_snapshot(self):
         selected_rows = self.table_snapshots.selectionModel().selectedRows()
@@ -555,3 +894,22 @@ class MainWindow(QMainWindow):
         if ret == QMessageBox.Yes:
             self.snapshot_db.delete_snapshot(snap_id)
             self._refresh_snapshots_table()
+
+    def _on_clear_all_snapshots(self):
+        snaps = self.snapshot_db.list_snapshots()
+        if not snaps:
+            QMessageBox.information(self, "แจ้งเตือน", "ไม่มีข้อมูล Snapshot ในระบบให้ลบ")
+            return
+
+        ret = QMessageBox.question(
+            self,
+            "⚠️ ยืนยันการล้างข้อมูลทั้งหมด",
+            f"ต้องการลบ Snapshot ทั้งหมดในระบบ ({len(snaps)} รายการ) ใช่หรือไม่?\n\n"
+            "⚠️ การกระทำนี้จะล้างข้อมูลตัวอย่างทั้งหมดและไม่สามารถย้อนกลับได้",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No
+        )
+        if ret == QMessageBox.Yes:
+            self.snapshot_db.clear_all_snapshots()
+            self._refresh_snapshots_table()
+            QMessageBox.information(self, "สำเร็จ", "ล้างข้อมูล Snapshot ทั้งหมดเรียบร้อยแล้ว!")

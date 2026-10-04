@@ -59,14 +59,39 @@ class GameContext:
             try:
                 # Read CGame pointer
                 cgame_raw = self.scanner.read_mem(self.base_address + mul.MANAGER_OFFSET, 8)
-                if cgame_raw and len(cgame_raw) == 8:
-                    cand_cgame = struct.unpack("<Q", cgame_raw)[0]
-                    if mul.is_valid_ptr(cand_cgame):
-                        self.cgame_ptr = cand_cgame
-                    else:
-                        self.cgame_ptr = 0
-                else:
-                    self.cgame_ptr = 0
+                cand_cgame = struct.unpack("<Q", cgame_raw)[0] if cgame_raw and len(cgame_raw) == 8 else 0
+
+                # Check if cand_cgame is valid and has units
+                if not mul.is_valid_ptr(cand_cgame) or len(mul.get_all_units(self.scanner, cand_cgame)) == 0:
+                    cand_cgame = mul.get_cgame_base(self.scanner, self.base_address)
+
+                # 🧬 DNA Scan Fallback for CGameManager if still invalid/0 units
+                if not mul.is_valid_ptr(cand_cgame) or len(mul.get_all_units(self.scanner, cand_cgame)) == 0:
+                    try:
+                        from src.utils.scanner import PAT_CGAME_MANAGER
+                        cands = []
+                        for p in PAT_CGAME_MANAGER:
+                            cands.extend(self.scanner.find_all_patterns(p))
+                        best_cg = 0
+                        best_units = -1
+                        best_off = mul.MANAGER_OFFSET
+                        for target_addr in set(cands):
+                            raw = self.scanner.read_mem(target_addr, 8)
+                            if raw and len(raw) == 8:
+                                cg = struct.unpack("<Q", raw)[0]
+                                if mul.is_valid_ptr(cg):
+                                    units = mul.get_all_units(self.scanner, cg)
+                                    if len(units) > best_units:
+                                        best_units = len(units)
+                                        best_cg = cg
+                                        best_off = target_addr - self.base_address
+                        if best_cg and best_units > 0:
+                            cand_cgame = best_cg
+                            mul.MANAGER_OFFSET = best_off
+                    except Exception:
+                        pass
+
+                self.cgame_ptr = cand_cgame if mul.is_valid_ptr(cand_cgame) else 0
 
                 # Read MyUnit pointer
                 my_unit_ptr = 0

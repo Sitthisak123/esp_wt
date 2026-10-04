@@ -36,6 +36,12 @@ class StepGroundMovementsModule(BaseStepModule):
         scanner = game_ctx.scanner
         my_unit = game_ctx.my_unit_ptr or shared_state.get("my_unit_ptr", 0)
 
+        m_ptr_std = 0
+        if scanner and my_unit:
+            raw_m = scanner.read_mem(my_unit + mul.OFF_GROUND_MOVEMENT, 8)
+            if raw_m and len(raw_m) == 8:
+                m_ptr_std = struct.unpack("<Q", raw_m)[0]
+
         candidates = []
         # Candidate 1: ค่ามาตรฐานจาก mul.py
         candidates.append({
@@ -45,7 +51,8 @@ class StepGroundMovementsModule(BaseStepModule):
             "is_default": True,
             "mov_off": mul.OFF_GROUND_MOVEMENT,
             "vel_off": mul.OFF_GROUND_VEL,
-            "pos_off": mul.OFF_UNIT_X
+            "pos_off": mul.OFF_UNIT_X,
+            "value": m_ptr_std,
         })
 
         # ค้นหา alternative movement pointers รอบๆ 0xD00 - 0xD60
@@ -63,7 +70,8 @@ class StepGroundMovementsModule(BaseStepModule):
                                 "is_default": False,
                                 "mov_off": m_off,
                                 "vel_off": v_off,
-                                "pos_off": mul.OFF_UNIT_X
+                                "pos_off": mul.OFF_UNIT_X,
+                                "value": m_ptr,
                             })
 
         self.candidates = candidates
