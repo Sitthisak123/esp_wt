@@ -253,8 +253,8 @@ class SplitCompareWidget(QWidget):
                 single_groups.append(g_info)
 
         # 3. เรียงลำดับ: กลุ่มที่ซ้ำกัน (multi_groups) วางไว้ด้านบนสุด (on top)
-        # เรียงตาม count (same sum) จากมากไปน้อย (-count), ตามด้วย max_score
-        multi_groups.sort(key=lambda g: (-g["count"], -g["max_score"]))
+        # เรียงตาม has_default มาก่อน, ตามด้วย max_score และ count
+        multi_groups.sort(key=lambda g: (not g["has_default"], -g["max_score"], -g["count"]))
 
         # กลุ่มเดี่ยว (single_groups) เรียงตามคะแนน
         single_groups.sort(key=lambda g: (not g["has_default"], -g["max_score"]))
@@ -336,14 +336,11 @@ class SplitCompareWidget(QWidget):
                     self.combo_candidates.addItem(combo_lbl, sc)
                     self.flat_candidates_map.append((child_item, sc))
 
-                    if sc_def and default_target_item is None:
+                    if sc_def:
                         default_target_item = parent_item
 
                 # Collapse / hide sub-table by default
                 parent_item.setExpanded(False)
-
-                if default_target_item is None:
-                    default_target_item = parent_item
 
             else:
                 # Regular Single Row (No sub-table)
@@ -372,14 +369,15 @@ class SplitCompareWidget(QWidget):
                 self.combo_candidates.addItem(combo_lbl, cur_c)
                 self.flat_candidates_map.append((item, cur_c))
 
-                if is_def and default_target_item is None:
+                if is_def:
                     default_target_item = item
 
         self._block_sync = False
 
-        # Select initial item
+        # Select initial item: If no default_target_item found, pick the one with highest score
         if default_target_item is None and self.flat_candidates_map:
-            default_target_item = self.flat_candidates_map[0][0]
+            best_pair = max(self.flat_candidates_map, key=lambda pair: pair[1].get("score", 0.0))
+            default_target_item = best_pair[0]
 
         if default_target_item:
             self.table_candidates.setCurrentItem(default_target_item)

@@ -2,31 +2,8 @@ import struct
 import math
 from PyQt5.QtWidgets import QWidget, QHBoxLayout, QPushButton, QLabel, QMessageBox
 from tools.offset_repair.core.base_module import BaseStepModule
+from tools.offset_repair.core.snapshot_db import SnapshotDB, is_unit_matched, normalize_unit_name
 import src.utils.mul as mul
-
-
-def _normalize_name(name: str) -> str:
-    return (name or "").replace('\xa0', ' ').strip().lower()
-
-
-def _find_target_snapshot(all_snaps: list, unit_name: str) -> dict:
-    if not all_snaps:
-        return None
-    norm_cur = _normalize_name(unit_name)
-    matching = [s for s in all_snaps if _normalize_name(s.get("vehicle_name")) == norm_cur or norm_cur in _normalize_name(s.get("vehicle_name"))]
-    # Priority 1: ยูนิตตรงกัน และมีข้อมูล ballistics (เอาตัวล่าสุดที่บันทึก)
-    for s in reversed(matching):
-        if s.get("data", {}).get("ballistics"):
-            return s
-    # Priority 2: ยูนิตตรงกัน (เอาตัวล่าสุด)
-    if matching:
-        return matching[-1]
-    # Priority 3: ยูนิตใดๆ ที่มีข้อมูล ballistics (เอาตัวล่าสุด)
-    for s in reversed(all_snaps):
-        if s.get("data", {}).get("ballistics"):
-            return s
-    # Fallback: snapshot ล่าสุดในระบบ
-    return all_snaps[-1]
 
 
 class StepBallisticsModule(BaseStepModule):
@@ -35,13 +12,13 @@ class StepBallisticsModule(BaseStepModule):
             step_id="get_ballistics",
             step_index=5,
             step_title="5. getBallistics_profile (สแกนหา Ballistic Layout & กระสุน)",
-            step_desc="ค้นหาพอยเตอร์ระบบอาวุธ (OFF_WEAPON_PTR) และโครงสร้าง Ballistic Layout (Speed, Mass, Caliber, Cx, Max Dist) พร้อมเทียบกับ Snapshot"
+            step_desc="ค้นหาพอยเตอร์ระบบอาวุธ (OFF_WEAPON_PTR) และโครงสร้าง Ballistic Layout (Speed, Mass, Caliber, Cx, Max Dist) ผูกกับยูนิตเฉพาะ"
         )
         self.preflight_instructions = (
             "📌 ข้อกำหนดก่อนเริ่มสแกน:\n"
-            "1. เข้า Test Drive ด้วยยูนิตที่มีปืนใหญ่/ปืนกล (ระบบจะอ่านค่าพอยเตอร์อาวุธและฟิสิกส์กระสุนจริงจาก Memory)\n"
-            "2. หากค่ากระสุนไม่ตรงกับ Snapshot หรือยังไม่มี Snapshot สามารถกดปุ่ม [➕ Add Snap] เพื่อบันทึกค่าสดจากปืนได้ทันที\n"
-            "3. ตรวจสอบให้แน่ใจว่ากระสุนโหลดพร้อมยิง เพื่อให้อ่านค่าได้แม่นยำสูงสุด"
+            "1. เข้า Test Drive ด้วยยูนิตที่ผูกไว้กับระบบ (ระบบจะอ่านค่าพอยเตอร์อาวุธและฟิสิกส์กระสุนจริงจาก Memory)\n"
+            "2. ข้อมูล Ballistics จะเปลี่ยนไปตามชนิดกระสุนและปืนของยูนิตเฉพาะ จึงต้องใช้ยูนิตที่ผูกไว้เท่านั้นในการ Verify New Offset\n"
+            "3. สามารถกดปุ่ม [➕ Add Snap] เพื่อบันทึกค่ากระสุนสดของยูนิตปัจจุบันและผูกกับระบบได้ทันที"
         )
         self.is_verified = False
         self.verified_message = ""
@@ -95,16 +72,13 @@ class StepBallisticsModule(BaseStepModule):
         if not weapon_ptr:
             return False, "⚠️ ยังไม่พบพอยเตอร์ระบบอาวุธ (Weapon Pointer) กรุณาเข้า Test Drive และขับยานพาหนะที่มีอาวุธ"
 
-        cur_name = game_ctx.current_unit_name
-        all_snaps = snapshot_db.get_all_snapshots()
-        target_snap = _find_target_snapshot(all_snaps, cur_name)
+        binded_unit = snapshot_db.get_binded_unit()
+        target_snap = snapshot_db.get_binded_snapshot()
 
         if target_snap and target_snap.get("data", {}).get("ballistics"):
-            return True, f"พร้อมสแกนโครงสร้าง Ballistics (มียูนิต Snapshot: {target_snap.get('vehicle_name')})"
-        elif all_snaps:
-            return True, f"พร้อมสแกนโครงสร้าง Ballistics (ยังไม่มี Ballistics ตรงกับ '{cur_name}' - กด [➕ Add Snap] เพื่อบันทึก)"
+            return True, f"พร้อมสแกนโครงสร้าง Ballistics (ผูกกับยูนิต: {target_snap.get('vehicle_name')})"
         else:
-            return True, f"พร้อมสแกนโครงสร้าง Ballistics (ยังไม่มี Snapshot ในระบบ - กด [➕ Add Snap] เพื่อบันทึก)"
+            return True, f"พร้อมสแกนโครงสร้าง Ballistics (ยูนิตที่ผูก: '{binded_unit}' ยังไม่มี Ballistics — กด [➕ Add Snap] เพื่อบันทึก)"
 
     def scan(self, game_ctx, snapshot_db, shared_state) -> list[dict]:
         scanner = game_ctx.scanner
@@ -196,12 +170,21 @@ class StepBallisticsModule(BaseStepModule):
             "notes": "พอยเตอร์ฐานระบบอาวุธ (CGame / Unit Weapon)"
         })
 
-        # ดึง Snapshot ที่เกี่ยวข้อง (ใช้ฟังก์ชันค้นหาล่าสุด)
-        cur_name = game_ctx.current_unit_name
-        all_snaps = snapshot_db.get_all_snapshots()
-        target_snap = _find_target_snapshot(all_snaps, cur_name)
+        # ดึง Snapshot ของ Binded Unit เฉพาะเจาะจง
+        binded_unit = snapshot_db.get_binded_unit()
+        target_snap = snapshot_db.get_binded_snapshot()
+        is_bound_ok, bound_name, bound_msg = self.check_unit_binding(game_ctx, snapshot_db)
 
-        snap_ballistics = target_snap.get("data", {}).get("ballistics", {}) if target_snap else {}
+        # Row 2: Unit Binding Status
+        diffs.append({
+            "field": "🔗 Unit Binding Check",
+            "live_val": f"{game_ctx.current_unit_name}",
+            "snap_val": f"{binded_unit or 'ยังไม่ได้ผูก'}",
+            "status": "match" if is_bound_ok else "warn",
+            "notes": "ข้อมูลกระสุนต้องเทียบกับยูนิตที่ผูกไว้เท่านั้น"
+        })
+
+        snap_ballistics = target_snap.get("data", {}).get("ballistics", {}) if (target_snap and is_bound_ok) else {}
         has_snap_data = bool(snap_ballistics)
 
         target_base = weapon_ptr
@@ -215,7 +198,7 @@ class StepBallisticsModule(BaseStepModule):
                 snap_sp_str = f"{snap_sp:.1f} m/s"
                 sp_status = "match" if sp_match else "warn"
             else:
-                snap_sp_str = "N/A"
+                snap_sp_str = f"N/A (รอผูก '{binded_unit}')" if not has_snap_data else "N/A"
                 sp_status = "warn"
 
             diffs.append({
@@ -321,6 +304,14 @@ class StepBallisticsModule(BaseStepModule):
         if not selected_candidate:
             return False, "ยังไม่ได้เลือก Candidate"
 
+        # Unit Binding Guard
+        s_db = shared_state.get("snapshot_db") if shared_state else None
+        if not s_db:
+            s_db = SnapshotDB()
+        ok_bind, binded_unit, bind_msg = self.check_unit_binding(game_ctx, s_db)
+        if not ok_bind:
+            return False, f"⛔ ไม่อนุญาตให้ Verify: {bind_msg} (ข้อมูล Ballistics เปลี่ยนตามชนิดกระสุนของแต่ละยูนิต ต้องใช้ '{binded_unit}' เท่านั้น)"
+
         weapon_ptr = self._find_weapon_ptr(game_ctx, shared_state)
         if not weapon_ptr or not mul.is_valid_ptr(weapon_ptr):
             return False, "ไม่พบ Weapon Pointer ที่ถูกต้อง"
@@ -354,7 +345,7 @@ class StepBallisticsModule(BaseStepModule):
 
         self.is_verified = True
         self.verified_message = f"Speed={live_sp:.1f} m/s, Caliber={live_cal*1000:.1f}mm, Mass={live_mass:.2f}kg"
-        return True, f"ยืนยันค่า Ballistics สำเร็จ: {self.verified_message}"
+        return True, f"ยืนยันค่า Ballistics สำหรับ '{binded_unit}' สำเร็จ: {self.verified_message}"
 
     def capture_snapshot_from_step(self, controller, parent_widget=None):
         if not controller:
@@ -401,18 +392,18 @@ class StepBallisticsModule(BaseStepModule):
 
         # กล่องยืนยันก่อนบันทึก
         confirm_msg = (
-            f"ต้องการบันทึกข้อมูล Ballistics สดของ '{vname}' ลงใน Snapshot Database ใช่หรือไม่?\n\n"
+            f"ต้องการบันทึกข้อมูล Ballistics สดของ '{vname}' และผูก (Bind) เข้ากับระบบใช่หรือไม่?\n\n"
             f"🎯 รายละเอียดขีปนาวุธที่ตรวจพบ:\n"
             f"• ความเร็วต้น (Speed): {live_sp:.1f} m/s\n"
             f"• ขนาดกระสุน (Caliber): {live_cal*1000:.1f} mm ({live_cal:.4f} m)\n"
             f"• มวลกระสุน (Mass): {live_mass:.2f} kg\n"
             f"• สัมประสิทธิ์แรงต้าน (Cx): {live_cx:.4f}\n"
             f"• ระยะยิงสูงสุด (Max Dist): {live_dist:.0f} m\n\n"
-            "ข้อมูลนี้จะถูกนำไปใช้อ้างอิงเปรียบเทียบในหน้านี้ทันที"
+            f"🔗 ยูนิต '{vname}' จะถูกตั้งเป็น Binded Unit เพื่อใช้ Verify New Offset"
         )
         ret = QMessageBox.question(
             parent_widget or controller,
-            "ยืนยันการบันทึก Ballistics Snapshot (Add Snap)",
+            "ยืนยันการบันทึก & ผูกยูนิต (Bind & Add Snap)",
             confirm_msg,
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.Yes
@@ -428,12 +419,13 @@ class StepBallisticsModule(BaseStepModule):
             "max_distance": round(float(live_dist), 1),
         }
 
+        # ตั้งค่า Binded Unit ทันที
+        controller.snapshot_db.set_binded_unit(vname)
+
         all_snaps = controller.snapshot_db.get_all_snapshots()
-        norm_vname = _normalize_name(vname)
-        matching_snaps = [s for s in all_snaps if _normalize_name(s.get("vehicle_name")) == norm_vname or norm_vname in _normalize_name(s.get("vehicle_name"))]
+        matching_snaps = [s for s in all_snaps if is_unit_matched(s.get("vehicle_name", ""), vname)]
 
         if matching_snaps:
-            # อัปเดตทุก snapshot ของยูนิตนี้ให้มี ballistics ตรงกัน
             for s in matching_snaps:
                 data_dict = s.get("data", {})
                 data_dict["ballistics"] = ballistics_dict
@@ -462,9 +454,11 @@ class StepBallisticsModule(BaseStepModule):
 
         QMessageBox.information(
             parent_widget or controller,
-            "บันทึกสำเร็จ",
-            f"บันทึกข้อมูล Ballistics สำหรับยูนิต '{vname}' ลงใน Snapshot '{saved_name}' เรียบร้อยแล้ว!"
+            "บันทึก & ผูกยูนิตสำเร็จ",
+            f"บันทึกข้อมูล Ballistics และผูกระบบเข้ากับยูนิต '{vname}' (Snapshot: '{saved_name}') เรียบร้อยแล้ว!"
         )
+        if hasattr(controller, "_refresh_unit_binding_ui"):
+            controller._refresh_unit_binding_ui()
         controller._load_step(4)
 
     def build_custom_widget(self, parent_widget, controller=None):
@@ -479,10 +473,10 @@ class StepBallisticsModule(BaseStepModule):
         # ตรวจสอบ snapshot ปัจจุบัน
         has_ballistics = False
         snap_info_text = ""
+        binded_unit = ""
         if controller and controller.snapshot_db:
-            cur_name = controller.game_ctx.current_unit_name
-            snaps = controller.snapshot_db.get_all_snapshots()
-            target_snap = _find_target_snapshot(snaps, cur_name)
+            binded_unit = controller.snapshot_db.get_binded_unit()
+            target_snap = controller.snapshot_db.get_binded_snapshot()
 
             if target_snap:
                 bdata = target_snap.get("data", {}).get("ballistics", {})
@@ -491,12 +485,12 @@ class StepBallisticsModule(BaseStepModule):
                     snap_info_text = f"'{target_snap.get('vehicle_name')}' (Speed: {bdata.get('speed', 0):.1f} m/s, Caliber: {bdata.get('caliber', 0)*1000:.1f} mm)"
 
         if has_ballistics:
-            lbl_status.setText(f"🟢 มี Ballistics Snapshot ในระบบ: {snap_info_text}")
+            lbl_status.setText(f"🟢 มี Ballistics Snapshot ของยูนิตที่ผูกไว้: {snap_info_text}")
             lbl_status.setStyleSheet("color: #98C379; font-weight: bold; font-size: 13px;")
             btn_add_snap.setText("🔄 Update / Re-snap Ballistics")
             btn_add_snap.setStyleSheet("background-color: #2E7D32; color: white; font-weight: bold; padding: 6px 16px; border-radius: 4px;")
         else:
-            lbl_status.setText("⚠️ ยังไม่มี Ballistics Snapshot ในระบบ — กดปุ่มเพื่อเพิ่ม Snap")
+            lbl_status.setText(f"⚠️ ยูนิตที่ผูกไว้ ('{binded_unit}') ยังไม่มี Ballistics Snapshot — กดปุ่มเพื่อเพิ่ม Snap")
             lbl_status.setStyleSheet("color: #E5C07B; font-weight: bold; font-size: 13px;")
             btn_add_snap.setText("➕ Add Snap (บันทึก Ballistics จากปืนในเกม)")
             btn_add_snap.setStyleSheet("background-color: #E65100; color: white; font-weight: bold; padding: 6px 16px; border-radius: 4px;")

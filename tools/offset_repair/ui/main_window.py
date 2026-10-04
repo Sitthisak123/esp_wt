@@ -3,7 +3,7 @@ import sys
 from PyQt5.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
     QLabel, QStackedWidget, QTableWidget, QTableWidgetItem, QHeaderView,
-    QMessageBox, QStatusBar, QFrame, QDialog, QDialogButtonBox
+    QMessageBox, QStatusBar, QFrame, QDialog, QDialogButtonBox, QComboBox
 )
 from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtGui import QColor, QFont
@@ -11,7 +11,7 @@ from PyQt5.QtGui import QColor, QFont
 from tools.offset_repair.ui.styles import DARK_THEME_QSS
 from tools.offset_repair.ui.split_compare_widget import SplitCompareWidget
 from tools.offset_repair.core.game_connection import GameContext
-from tools.offset_repair.core.snapshot_db import SnapshotDB
+from tools.offset_repair.core.snapshot_db import SnapshotDB, is_unit_matched, normalize_unit_name
 from tools.offset_repair.core.offset_exporter import OffsetExporter
 import src.utils.mul as mul
 
@@ -147,6 +147,46 @@ class MainWindow(QMainWindow):
         repair_layout = QVBoxLayout(self.repair_widget)
         repair_layout.setContentsMargins(0, 0, 0, 0)
         repair_layout.setSpacing(8)
+
+        # -------------------------------------------------------------
+        # 🔗 Unit Binding Control Bar (Bind Snap to Specific Unit)
+        # -------------------------------------------------------------
+        self.unit_bind_widget = QWidget(self)
+        self.unit_bind_widget.setStyleSheet(
+            "background-color: #21252B; border: 1px solid #3E4451; border-radius: 6px; padding: 4px;"
+        )
+        bind_bar_layout = QHBoxLayout(self.unit_bind_widget)
+        bind_bar_layout.setContentsMargins(10, 4, 10, 4)
+        bind_bar_layout.setSpacing(10)
+
+        lbl_bind_icon = QLabel("🔗 ยูนิตที่ผูกไว้ (Binded Unit):", self)
+        lbl_bind_icon.setStyleSheet("font-size: 12px; font-weight: bold; color: #61AFEF;")
+        bind_bar_layout.addWidget(lbl_bind_icon)
+
+        self.cmb_binded_unit = QComboBox(self)
+        self.cmb_binded_unit.setStyleSheet(
+            "background-color: #282C34; color: #FFFFFF; font-weight: bold; font-size: 12px; "
+            "padding: 4px 10px; border: 1px solid #4B5263; border-radius: 4px; min-width: 130px;"
+        )
+        self.cmb_binded_unit.activated.connect(self._on_binded_unit_combo_changed)
+        bind_bar_layout.addWidget(self.cmb_binded_unit)
+
+        self.lbl_bind_status = QLabel("", self)
+        self.lbl_bind_status.setStyleSheet("font-size: 11px; font-weight: bold;")
+        self.lbl_bind_status.setWordWrap(True)
+        bind_bar_layout.addWidget(self.lbl_bind_status, 1)
+
+        self.btn_bind_current = QPushButton("🔗 ผูกกับยูนิตในเกมปัจจุบัน", self)
+        self.btn_bind_current.setCursor(Qt.PointingHandCursor)
+        self.btn_bind_current.setStyleSheet(
+            "background-color: #2E7D32; color: white; font-weight: bold; padding: 5px 14px; "
+            "border-radius: 4px; font-size: 11px;"
+        )
+        self.btn_bind_current.setToolTip("ตั้งค่ายูนิตที่กำลังขับในเกมขณะนี้ให้เป็นยูนิตที่ผูกไว้กับ Snapshot เพื่อใช้ Verify")
+        self.btn_bind_current.clicked.connect(self._on_bind_current_unit_clicked)
+        bind_bar_layout.addWidget(self.btn_bind_current)
+
+        repair_layout.addWidget(self.unit_bind_widget)
 
         # Step Header & Instruction Box
         self.lbl_step_header = QLabel("", self)
@@ -382,12 +422,91 @@ class MainWindow(QMainWindow):
 
         self._load_step(step_idx)
 
+    # ===================================================
+    # Unit Binding Handlers
+    # ===================================================
+    def _refresh_unit_binding_ui(self, reload_step=False):
+        binded_unit = self.snapshot_db.get_binded_unit()
+        cur_unit = (self.game_ctx.current_unit_name or "").strip()
+
+        # Update Dropdown items
+        distinct_units = self.snapshot_db.list_distinct_units()
+        if binded_unit and binded_unit not in distinct_units:
+            distinct_units.insert(0, binded_unit)
+
+        self.cmb_binded_unit.blockSignals(True)
+        self.cmb_binded_unit.clear()
+        if not distinct_units:
+            self.cmb_binded_unit.addItem("ยังไม่มี Snapshot ในระบบ")
+        else:
+            for u in distinct_units:
+                self.cmb_binded_unit.addItem(u)
+            if binded_unit:
+                idx = self.cmb_binded_unit.findText(binded_unit)
+                if idx >= 0:
+                    self.cmb_binded_unit.setCurrentIndex(idx)
+        self.cmb_binded_unit.blockSignals(False)
+
+        # Check Match
+        is_matched = is_unit_matched(cur_unit, binded_unit) if binded_unit else True
+
+        if not binded_unit:
+            self.lbl_bind_status.setText("⚠️ ยังไม่ได้ผูกยูนิตถาวร (กดปุ่มเพื่อผูกกับยูนิตปัจจุบัน)")
+            self.lbl_bind_status.setStyleSheet("color: #E5C07B; font-weight: bold; font-size: 11px;")
+        elif is_matched:
+            self.lbl_bind_status.setText(f"🟢 [ผูกตรงกัน: {binded_unit}] ยูนิตในเกมตรงกับ Snapshot — พร้อมสำหรับการ Verify New Offset")
+            self.lbl_bind_status.setStyleSheet("color: #98C379; font-weight: bold; font-size: 11px;")
+        else:
+            self.lbl_bind_status.setText(f"⛔ [ยูนิตไม่ตรงกัน] ในเกม='{cur_unit}' | ผูกไว้='{binded_unit}' (ล็อคการ Verify! ต้องใช้ '{binded_unit}' เท่านั้น)")
+            self.lbl_bind_status.setStyleSheet("color: #E06C75; font-weight: bold; font-size: 11px;")
+
+        if reload_step:
+            self._load_step(self.current_step_idx)
+
+    def _on_binded_unit_combo_changed(self, idx):
+        selected_unit = self.cmb_binded_unit.currentText()
+        if selected_unit and selected_unit != "ยังไม่มี Snapshot ในระบบ":
+            self.snapshot_db.set_binded_unit(selected_unit)
+            self._refresh_unit_binding_ui(reload_step=True)
+
+    def _on_bind_current_unit_clicked(self):
+        self.game_ctx.refresh(force=True)
+        cur_unit = self.game_ctx.current_unit_name
+        if not self.game_ctx.is_connected or not cur_unit or cur_unit in ("Unknown", "None (In Hangar / Not Spawned)"):
+            QMessageBox.warning(self, "คำเตือน", "กรุณาเปิดเกมและเกิดตัวในโหมด Test Drive ก่อนกดผูกยูนิต")
+            return
+
+        self.snapshot_db.set_binded_unit(cur_unit)
+        binded_snap = self.snapshot_db.get_binded_snapshot(cur_unit)
+        if not binded_snap:
+            ret = QMessageBox.question(
+                self,
+                "ผูกยูนิตสำเร็จ (ยังไม่มี Snapshot)",
+                f"ตั้งค่ายูนิตที่ผูกไว้ (Binded Unit) เป็น '{cur_unit}' เรียบร้อยแล้ว!\n\n"
+                f"ยูนิตนี้ยังไม่มีข้อมูล Snapshot ในระบบ ท่านต้องการบันทึก Snapshot สดตอนนี้เลยหรือไม่?",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.Yes
+            )
+            if ret == QMessageBox.Yes:
+                self._on_capture_snapshot()
+        else:
+            QMessageBox.information(
+                self,
+                "ผูกยูนิตสำเร็จ",
+                f"สลับมาผูกกับยูนิต '{cur_unit}' เรียบร้อยแล้ว!\n"
+                f"พบ Snapshot อ้างอิง: '{binded_snap['name']}' พร้อมสำหรับการ Verify New Offset"
+            )
+
+        self._refresh_unit_binding_ui(reload_step=True)
+
     def _load_step(self, step_idx):
         self.current_step_idx = step_idx
         mod = self.modules[step_idx]
 
-        # Check Preflight Guard
+        # Check Preflight Guard & Unit Binding
         self.game_ctx.refresh()
+        self.shared_state["snapshot_db"] = self.snapshot_db
+        self._refresh_unit_binding_ui(reload_step=False)
         ok, msg = mod.check_preflight(self.game_ctx, self.snapshot_db)
 
         # Sync verification state for Step 1
@@ -458,6 +577,25 @@ class MainWindow(QMainWindow):
         diffs = mod.compare(self.game_ctx, self.snapshot_db, selected, self.shared_state)
         self.split_widget.set_comparison_data(diffs)
 
+        # -------------------------------------------------------------
+        # 🔗 Unit Binding Strict Enforcement (Can only verify binded unit)
+        # -------------------------------------------------------------
+        binded_unit = self.snapshot_db.get_binded_unit()
+        cur_unit = (self.game_ctx.current_unit_name or "").strip()
+        is_unit_ok = (not binded_unit) or is_unit_matched(cur_unit, binded_unit)
+
+        if not is_unit_ok:
+            self.btn_next.setEnabled(False)
+            self.step_failed[self.current_step_idx] = True
+            self.lbl_preflight_banner.setText(
+                f"⛔ ล็อคการ Verify: ยูนิตในเกมขณะนี้ ('{cur_unit}') ไม่ตรงกับยูนิตที่ผูกไว้กับ Snapshot ('{binded_unit}')\n"
+                f"• ค่า View, Ballistics และ AllUnit ใน Test Drive จะเปลี่ยนไปตามยูนิตเฉพาะ\n"
+                f"• ต้องใช้ยูนิตที่ผูกไว้ ('{binded_unit}') เท่านั้นในการ Verify New Offset (กรุณาเปลี่ยนไปขับ '{binded_unit}' หรือกด [🔗 ผูกกับยูนิตในเกมปัจจุบัน])"
+            )
+            self.lbl_preflight_banner.setStyleSheet("background-color: #3D2323; color: #E06C75; border: 1px solid #C62828;")
+            self._update_navbar_appearance()
+            return
+
         # ปรับสถานะปุ่ม Next, Banner, และ Step Tracking สำหรับแต่ละ Step
         if self.current_step_idx == 0:
             if getattr(mod, "is_verified", False):
@@ -526,6 +664,20 @@ class MainWindow(QMainWindow):
                 self.step_failed[4] = True
                 self.lbl_preflight_banner.setText(f"⚠️ ตรวจสอบ Ballistics ไม่ผ่าน: {reason}")
                 self.lbl_preflight_banner.setStyleSheet("background-color: #3D2323; color: #E06C75; border: 1px solid #C62828;")
+        elif self.current_step_idx == 5:
+            is_valid, reason = mod.verify(self.game_ctx, selected, self.shared_state)
+            if is_valid:
+                self.btn_next.setEnabled(True)
+                self.step_completed[5] = True
+                self.step_failed[5] = False
+                self.max_unlocked_step = max(self.max_unlocked_step, 6)
+                self.lbl_preflight_banner.setText(f"✅ ยืนยัน Ground Movements สำเร็จ: {reason} [พร้อมไปยังขั้นตอนถัดไป]")
+                self.lbl_preflight_banner.setStyleSheet("background-color: #1E3A24; color: #98C379; border: 1px solid #2E7D32;")
+            else:
+                self.btn_next.setEnabled(False)
+                self.step_failed[5] = True
+                self.lbl_preflight_banner.setText(f"⚠️ ตรวจสอบ Ground Movements ไม่ผ่าน: {reason}")
+                self.lbl_preflight_banner.setStyleSheet("background-color: #3D2323; color: #E06C75; border: 1px solid #C62828;")
         else:
             is_valid, reason = mod.verify(self.game_ctx, selected, self.shared_state)
             if is_valid:
@@ -546,6 +698,25 @@ class MainWindow(QMainWindow):
         mod.selected_candidate = candidate
         diffs = mod.compare(self.game_ctx, self.snapshot_db, candidate, self.shared_state)
         self.split_widget.set_comparison_data(diffs)
+
+        # -------------------------------------------------------------
+        # 🔗 Unit Binding Strict Enforcement (Can only verify binded unit)
+        # -------------------------------------------------------------
+        binded_unit = self.snapshot_db.get_binded_unit()
+        cur_unit = (self.game_ctx.current_unit_name or "").strip()
+        is_unit_ok = (not binded_unit) or is_unit_matched(cur_unit, binded_unit)
+
+        if not is_unit_ok:
+            self.btn_next.setEnabled(False)
+            self.step_failed[self.current_step_idx] = True
+            self.lbl_preflight_banner.setText(
+                f"⛔ ล็อคการ Verify: ยูนิตในเกมขณะนี้ ('{cur_unit}') ไม่ตรงกับยูนิตที่ผูกไว้กับ Snapshot ('{binded_unit}')\n"
+                f"• ค่า View, Ballistics และ AllUnit ใน Test Drive จะเปลี่ยนไปตามยูนิตเฉพาะ\n"
+                f"• ต้องใช้ยูนิตที่ผูกไว้ ('{binded_unit}') เท่านั้นในการ Verify New Offset (กรุณาเปลี่ยนไปขับ '{binded_unit}' หรือกด [🔗 ผูกกับยูนิตในเกมปัจจุบัน])"
+            )
+            self.lbl_preflight_banner.setStyleSheet("background-color: #3D2323; color: #E06C75; border: 1px solid #C62828;")
+            self._update_navbar_appearance()
+            return
 
         if self.current_step_idx == 0:
             if getattr(mod, "is_verified", False):
@@ -614,6 +785,20 @@ class MainWindow(QMainWindow):
                 self.step_failed[4] = True
                 self.lbl_preflight_banner.setText(f"⚠️ ตรวจสอบ Ballistics ไม่ผ่าน: {reason}")
                 self.lbl_preflight_banner.setStyleSheet("background-color: #3D2323; color: #E06C75; border: 1px solid #C62828;")
+        elif self.current_step_idx == 5:
+            is_valid, reason = mod.verify(self.game_ctx, candidate, self.shared_state)
+            if is_valid:
+                self.btn_next.setEnabled(True)
+                self.step_completed[5] = True
+                self.step_failed[5] = False
+                self.max_unlocked_step = max(self.max_unlocked_step, 6)
+                self.lbl_preflight_banner.setText(f"✅ ยืนยัน Ground Movements สำเร็จ: {reason} [พร้อมไปยังขั้นตอนถัดไป]")
+                self.lbl_preflight_banner.setStyleSheet("background-color: #1E3A24; color: #98C379; border: 1px solid #2E7D32;")
+            else:
+                self.btn_next.setEnabled(False)
+                self.step_failed[5] = True
+                self.lbl_preflight_banner.setText(f"⚠️ ตรวจสอบ Ground Movements ไม่ผ่าน: {reason}")
+                self.lbl_preflight_banner.setStyleSheet("background-color: #3D2323; color: #E06C75; border: 1px solid #C62828;")
         else:
             is_valid, reason = mod.verify(self.game_ctx, candidate, self.shared_state)
             if is_valid:
@@ -646,6 +831,29 @@ class MainWindow(QMainWindow):
     def _on_next_clicked(self):
         mod = self.modules[self.current_step_idx]
         selected = self.split_widget.get_selected_candidate()
+
+        # -------------------------------------------------------------
+        # 🔗 Unit Binding Strict Enforcement (Can only proceed with binded unit)
+        # -------------------------------------------------------------
+        binded_unit = self.snapshot_db.get_binded_unit()
+        cur_unit = (self.game_ctx.current_unit_name or "").strip()
+        if binded_unit and not is_unit_matched(cur_unit, binded_unit):
+            self.btn_next.setEnabled(False)
+            self.step_failed[self.current_step_idx] = True
+            self._update_navbar_appearance()
+            QMessageBox.critical(
+                self,
+                "⛔ ไม่อนุญาตให้ Verify ข้ามยูนิต (Unit Mismatch)",
+                f"ยูนิตในเกมปัจจุบัน ('{cur_unit}') ไม่ตรงกับยูนิตที่ผูกไว้กับ Snapshot ('{binded_unit}')!\n\n"
+                f"เหตุผลทางเทคนิค:\n"
+                f"• View Matrix / FOV แตกต่างกันตามประเภทยูนิต\n"
+                f"• AllUnit ใน Test Drive มีการจัดวางและชุดบอทต่างกันตามสัญชาติและ Battle Rating\n"
+                f"• Ballistics (ความเร็วกระสุน, คาลิเบอร์, มวล, Drag) ผูกติดกับกระสุนและปืนของยูนิตเฉพาะ\n\n"
+                f"วิธีแก้ไข:\n"
+                f"1. สลับไปขับยูนิต '{binded_unit}' ในเกม War Thunder\n"
+                f"2. หรือกดปุ่ม [🔗 ผูกกับยูนิตในเกมปัจจุบัน] ที่แถบด้านบน เพื่อเปลี่ยนไปใช้ยูนิต '{cur_unit}'"
+            )
+            return
 
         # Run verify
         is_valid, reason = mod.verify(self.game_ctx, selected, self.shared_state)
@@ -756,16 +964,16 @@ class MainWindow(QMainWindow):
 
         # Update preflight button states if in repair mode
         if self.current_mode == "repair":
+            self._refresh_unit_binding_ui(reload_step=False)
             mod = self.modules[self.current_step_idx]
             ok, msg = mod.check_preflight(self.game_ctx, self.snapshot_db)
             self.btn_rescan.setEnabled(ok)
-            self.btn_next.setEnabled(ok)
-            if ok:
-                self.lbl_preflight_banner.setText(f"✅ สถานะพร้อม: {msg}")
-                self.lbl_preflight_banner.setStyleSheet("background-color: #1E3A24; color: #98C379; border: 1px solid #2E7D32;")
-            else:
+            if not ok:
+                self.btn_next.setEnabled(False)
+                self.step_failed[self.current_step_idx] = True
                 self.lbl_preflight_banner.setText(f"⚠️ เงื่อนไขยังไม่พร้อม: {msg}")
                 self.lbl_preflight_banner.setStyleSheet("background-color: #3D2323; color: #E06C75; border: 1px solid #C62828;")
+                self._update_navbar_appearance()
 
     # ===================================================
     # Snapshot Mode Methods
@@ -875,8 +1083,10 @@ class MainWindow(QMainWindow):
             vehicle_type=vtype,
             data_dict=data_dict
         )
+        self.snapshot_db.set_binded_unit(vname)
         self._refresh_snapshots_table()
-        QMessageBox.information(self, "สำเร็จ", f"บันทึก Snapshot '{snap_name}' สำหรับยูนิต '{vname}' เรียบร้อยแล้ว!")
+        self._refresh_unit_binding_ui(reload_step=False)
+        QMessageBox.information(self, "สำเร็จ", f"บันทึก Snapshot '{snap_name}' สำหรับยูนิต '{vname}' และตั้งเป็น Binded Unit เรียบร้อยแล้ว!")
         if self.current_mode == "repair":
             self._load_step(self.current_step_idx)
 

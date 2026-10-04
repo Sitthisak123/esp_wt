@@ -29,24 +29,13 @@ class StepAllUnitModule(BaseStepModule):
         if not cur_name or cur_name in ("Unknown", "None (In Hangar / Not Spawned)"):
             return False, "ยังไม่พบยูนิตที่กำลังขับอยู่ในแมพ (กรุณา Spawn ยูนิตใน Test Drive)"
 
-        # ตรวจสอบว่าใน snapshot_db มี snapshot ของยูนิตนี้หรือไม่
-        all_snaps = snapshot_db.get_all_snapshots()
-        matched_snap = None
-        for s in all_snaps:
-            vname = s.get("vehicle_name", "")
-            if vname == cur_name or vname in cur_name or cur_name in vname:
-                matched_snap = s
-                break
-            # ตรวจสอบภายใน list all_units ของ snapshot
-            snap_units = s.get("data", {}).get("all_units", [])
-            if any(u.get("short_name") == cur_name for u in snap_units):
-                matched_snap = s
-                break
+        binded_unit = snapshot_db.get_binded_unit()
+        matched_snap = snapshot_db.get_binded_snapshot()
 
         if not matched_snap:
-            return False, f"⚠️ ยูนิตปัจจุบัน '{cur_name}' ยังไม่มี Snapshot ในระบบ (กรุณาใช้ปุ่ม [➕ Add New Sample] เพื่อเก็บตัวอย่าง)"
+            return False, f"⚠️ ยูนิตที่ผูกไว้ '{binded_unit or cur_name}' ยังไม่มี Snapshot ในระบบ (กรุณาใช้ปุ่ม [➕ Add New Sample] เพื่อเก็บตัวอย่าง)"
 
-        return True, f"✅ ยูนิต '{cur_name}' มี Snapshot อ้างอิงในระบบแล้ว (Snapshot: {matched_snap['name']})"
+        return True, f"✅ ยูนิต '{cur_name}' ตรงกับ Snapshot ที่ผูกไว้ ({matched_snap['name']})"
 
     def scan(self, game_ctx, snapshot_db, shared_state) -> list[dict]:
         scanner = game_ctx.scanner
@@ -102,16 +91,20 @@ class StepAllUnitModule(BaseStepModule):
         if not scanner or not cgame:
             return diffs
 
-        # ดึง Snapshot ที่ตรงกับยูนิตปัจจุบัน
+        # ดึง Snapshot ของ Binded Unit เท่านั้น (ห้าม fallback ข้ามยูนิต)
         cur_name = game_ctx.current_unit_name
-        all_snaps = snapshot_db.get_all_snapshots()
-        snap_ref = None
-        for s in all_snaps:
-            if s.get("vehicle_name") == cur_name or cur_name in s.get("vehicle_name", ""):
-                snap_ref = s
-                break
-        if not snap_ref and all_snaps:
-            snap_ref = all_snaps[0]
+        binded_unit = snapshot_db.get_binded_unit()
+        snap_ref = snapshot_db.get_binded_snapshot()
+        is_bound_ok, bound_name, bound_msg = self.check_unit_binding(game_ctx, snapshot_db)
+
+        # Row: Unit Binding Check
+        diffs.append({
+            "field": "🔗 Unit Binding Check",
+            "live_val": f"{cur_name}",
+            "snap_val": f"{binded_unit or 'ยังไม่ได้ผูก'}",
+            "status": "match" if is_bound_ok else "warn",
+            "notes": "ยูนิตเป้าซ้อมใน Test Drive เปลี่ยนตามยูนิตที่ขับ (BR & ประเทศ)"
+        })
 
         snap_all_units = snap_ref["data"].get("all_units", []) if snap_ref else []
         snap_my_unit = snap_ref["data"].get("my_unit", {}) if snap_ref else {}
@@ -559,6 +552,10 @@ class StepAllUnitModule(BaseStepModule):
                 data_dict=data_dict
             )
 
+        controller.snapshot_db.set_binded_unit(cur_name)
+        if hasattr(controller, "_refresh_unit_binding_ui"):
+            controller._refresh_unit_binding_ui(reload_step=False)
+
         self.is_verified = True
         controller._load_step(1)
 
@@ -602,10 +599,20 @@ class StepAllUnitModule(BaseStepModule):
     def verify(self, game_ctx, selected_candidate, shared_state) -> tuple[bool, str]:
         if not selected_candidate:
             return False, "ยังไม่ได้เลือก Candidate"
+
+        # Unit Binding Guard
+        s_db = shared_state.get("snapshot_db") if shared_state else None
+        if not s_db:
+            from tools.offset_repair.core.snapshot_db import SnapshotDB
+            s_db = SnapshotDB()
+        ok_bind, binded_unit, bind_msg = self.check_unit_binding(game_ctx, s_db)
+        if not ok_bind:
+            return False, f"⛔ ไม่อนุญาตให้ Verify: {bind_msg} (ยูนิตใน Test Drive เปลี่ยนตาม Battle Rating & ประเทศ ต้องใช้ '{binded_unit}' เท่านั้น)"
+
         cnt = shared_state.get("live_units_count", 0)
         if cnt == 0:
             return False, "ยังไม่พบยูนิตใน Memory (จำนวนยูนิตเป็น 0)"
-        return True, f"ยืนยัน Unit List สำเร็จ! (พบยูนิตทั้งหมด {cnt} ยูนิต)"
+        return True, f"ยืนยัน Unit List สำหรับ '{binded_unit}' สำเร็จ! (พบยูนิตทั้งหมด {cnt} ยูนิต)"
 
     def export_offsets(self, selected_candidate, shared_state) -> dict:
         c = selected_candidate or {}

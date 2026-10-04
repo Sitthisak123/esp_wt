@@ -2,11 +2,12 @@ import struct
 import math
 from PyQt5.QtWidgets import QWidget, QHBoxLayout, QPushButton, QLabel, QMessageBox
 from tools.offset_repair.core.base_module import BaseStepModule
+from tools.offset_repair.core.snapshot_db import SnapshotDB, is_unit_matched, normalize_unit_name
 import src.utils.mul as mul
 
 
 def _normalize_name(name: str) -> str:
-    return (name or "").replace('\xa0', ' ').strip().lower()
+    return normalize_unit_name(name)
 
 
 class StepBBoxModule(BaseStepModule):
@@ -15,13 +16,13 @@ class StepBBoxModule(BaseStepModule):
             step_id="get_bbox",
             step_index=4,
             step_title="4. getBBOX (สแกนหา Bounding Box ของทุกยูนิตในแมพ)",
-            step_desc="เปรียบเทียบ BBox (bbmin/bbmax) ของทุกยูนิตในแมพที่มี Snapshot อ้างอิง และข้ามยูนิตที่ยังไม่มี Snapshot (Ignore not exist snap units)"
+            step_desc="เปรียบเทียบ BBox (bbmin/bbmax) ของทุกยูนิตในแมพที่มี Snapshot ผูกไว้กับยูนิตปัจจุบัน (Test Drive เป้าซ้อมเปลี่ยนตามยูนิตที่ขับ)"
         )
         self.preflight_instructions = (
             "📌 ข้อกำหนดก่อนเริ่มสแกน:\n"
-            "1. เข้า Test Drive ระบบจะตรวจสอบ BBox ของทุกยูนิตในแมพที่มี Snapshot เทียบกับ Memory จริง\n"
-            "2. ยูนิตในแมพที่ยังไม่มี Snapshot ในระบบจะถูกละเว้น (Ignore) โดยอัตโนมัติ ไม่รบกวนผลการเปรียบเทียบ\n"
-            "3. สามารถกดปุ่ม [📸 บันทึก BBox ทุกยูนิตในแมพ] เพื่อเก็บขนาดจริงของยูนิตทั้งหมดเป็นตัวอย่างอ้างอิงได้ทันที"
+            "1. ขับยูนิตที่ผูกไว้ (Binded Unit) เข้า Test Drive (ยูนิตเป้าซ้อมในแมพจะเปลี่ยนตาม Battle Rating และประเทศของยูนิตที่ขับ)\n"
+            "2. ระบบจะตรวจสอบ BBox ของยูนิตในแมพเทียบกับ Snapshot ที่ผูกไว้กับยูนิตนี้เท่านั้น\n"
+            "3. สามารถกดปุ่ม [➕ Add Snap] เพื่อเก็บขนาด BBox ของยูนิตทั้งหมดใน Test Drive นี้เป็นตัวอย่างอ้างอิง"
         )
 
     def check_preflight(self, game_ctx, snapshot_db) -> tuple[bool, str]:
@@ -36,11 +37,15 @@ class StepBBoxModule(BaseStepModule):
         if not cgame:
             return False, "ยังไม่พบ CGame Pointer จากขั้นตอนก่อนหน้า"
 
-        all_snaps = snapshot_db.get_all_snapshots()
-        if not all_snaps:
-            return True, "พร้อมสแกน BBOX (ยังไม่มี Snapshot - สามารถกดบันทึก BBox ทุกยูนิตในแมพได้)"
+        binded_unit = snapshot_db.get_binded_unit()
+        target_snap = snapshot_db.get_binded_snapshot()
 
-        return True, f"พร้อมสแกน BBOX (มี Snapshot อ้างอิงในระบบ {len(all_snaps)} รายการ)"
+        if target_snap and target_snap.get("data", {}).get("bbox"):
+            return True, f"พร้อมสแกน BBOX (ผูกกับยูนิต: '{binded_unit}', Snapshot: {target_snap.get('name')})"
+        elif target_snap:
+            return True, f"พร้อมสแกน BBOX (ยูนิตที่ผูก '{binded_unit}' ยังไม่มีข้อมูล BBox — กด [➕ Add Snap] เพื่อบันทึก)"
+        else:
+            return True, f"พร้อมสแกน BBOX (ยังไม่มี Snapshot ในระบบ — กด [➕ Add Snap] เพื่อบันทึก)"
 
     def scan(self, game_ctx, snapshot_db, shared_state) -> list[dict]:
         scanner = game_ctx.scanner
@@ -102,41 +107,45 @@ class StepBBoxModule(BaseStepModule):
         bbmin_off = selected_candidate.get("bbmin_off", mul.OFF_UNIT_BBMIN) if selected_candidate else mul.OFF_UNIT_BBMIN
         bbmax_off = selected_candidate.get("bbmax_off", mul.OFF_UNIT_BBMAX) if selected_candidate else mul.OFF_UNIT_BBMAX
 
-        # 1. BBox Min / Max Offsets
+        # Row 1: Offsets Summary
         diffs.append({
-            "field": "BBox Min / Max Offsets",
-            "live_val": f"Min={hex(bbmin_off)}, Max={hex(bbmax_off)}",
-            "snap_val": f"Min={hex(mul.OFF_UNIT_BBMIN)}, Max={hex(mul.OFF_UNIT_BBMAX)}",
-            "status": "match" if (bbmin_off, bbmax_off) == (mul.OFF_UNIT_BBMIN, mul.OFF_UNIT_BBMAX) else "warn",
-            "notes": "ตำแหน่งเวกเตอร์กรอบ Bounding Box (3D Min / Max Coordinates)"
+            "field": "BBox Struct Offsets (Min, Max)",
+            "live_val": f"{hex(bbmin_off)}, {hex(bbmax_off)}",
+            "snap_val": f"{hex(mul.OFF_UNIT_BBMIN)}, {hex(mul.OFF_UNIT_BBMAX)}",
+            "status": "match" if (bbmin_off == mul.OFF_UNIT_BBMIN and bbmax_off == mul.OFF_UNIT_BBMAX) else "warn",
+            "notes": "ออฟเซ็ตเวกเตอร์ขอบเขต 3D (bbmin=x,y,z / bbmax=x,y,z)"
+        })
+
+        # Unit Binding Check
+        binded_unit = snapshot_db.get_binded_unit()
+        is_bound_ok, bound_name, bound_msg = self.check_unit_binding(game_ctx, snapshot_db)
+        diffs.append({
+            "field": "🔗 Unit Binding Check",
+            "live_val": f"{game_ctx.current_unit_name}",
+            "snap_val": f"{binded_unit or 'ยังไม่ได้ผูก'}",
+            "status": "match" if is_bound_ok else "warn",
+            "notes": "ยูนิตเป้าซ้อมใน Test Drive ผูกกับยูนิตที่ขับเท่านั้น"
         })
 
         if not scanner or not cgame:
+            self.comparison_data = diffs
             return diffs
 
         # ดึงรายชื่อยูนิตทั้งหมดในแมพ
         units = mul.get_all_units(scanner, cgame)
-        all_snaps = snapshot_db.get_all_snapshots()
-        my_u = game_ctx.my_unit_ptr or shared_state.get("my_unit_ptr", 0)
+        target_snap = snapshot_db.get_binded_snapshot() if is_bound_ok else None
 
-        # รวบรวมข้อมูล Snapshot BBox อ้างอิง
+        # รวบรวมข้อมูล Snapshot BBox อ้างอิงจาก Binded Unit เท่านั้น
         snap_bbox_dict = {}
-        for s in all_snaps:
-            v_name = s.get("vehicle_name", "")
-            bbox_data = s.get("data", {}).get("bbox", {})
-            # ดึงจาก bbox.units
+        if target_snap:
+            bbox_data = target_snap.get("data", {}).get("bbox", {})
             for u_entry in bbox_data.get("units", []):
                 sname = u_entry.get("short_name") or u_entry.get("name")
                 if sname:
                     snap_bbox_dict[_normalize_name(sname)] = u_entry
                     snap_bbox_dict[sname] = u_entry
-            # ดึงจาก vehicle_name หลักของ Snapshot
-            if v_name and _normalize_name(v_name) not in snap_bbox_dict:
-                if "dim" in bbox_data:
-                    snap_bbox_dict[_normalize_name(v_name)] = bbox_data
-                    snap_bbox_dict[v_name] = bbox_data
 
-        # วนลูปตรวจสอบทุกยูนิตในแมพ และละเว้นยูนิตที่ไม่มี Snapshot (Ignore not exist snap unit)
+        # วนลูปตรวจสอบทุกยูนิตในแมพ และละเว้นยูนิตที่ไม่มี Snapshot
         matched_unit_count = 0
         ignored_unit_count = 0
 
@@ -145,10 +154,8 @@ class StepBBoxModule(BaseStepModule):
             uname = dna.get("short_name") or f"Unit_{i+1}"
             norm_name = _normalize_name(uname)
 
-            # ตรวจสอบว่ามียูนิตนี้อยู่ใน Snapshot หรือไม่
             snap_entry = snap_bbox_dict.get(norm_name) or snap_bbox_dict.get(uname)
             if not snap_entry:
-                # 🚫 ไม่พบ Snapshot สำหรับยูนิตนี้ -> ละเว้น (Ignore) ทันที
                 ignored_unit_count += 1
                 continue
 
@@ -158,99 +165,89 @@ class StepBBoxModule(BaseStepModule):
             if raw_min and raw_max and len(raw_min) == 12 and len(raw_max) == 12:
                 bmin = struct.unpack("<fff", raw_min)
                 bmax = struct.unpack("<fff", raw_max)
-
-                # ดึง Rotation Matrix เพื่อพิจารณาทิศทางการหมุน (Heading Angle)
-                rot_off = mul.OFF_UNIT_X - 0x24
-                raw_rot = scanner.read_mem(u_ptr + rot_off, 36)
-                heading_deg = 0.0
-                if raw_rot and len(raw_rot) == 36:
-                    rot_mat = struct.unpack("<9f", raw_rot)
-                    heading_deg = math.degrees(math.atan2(rot_mat[1], rot_mat[0]))
-
-                # คำนวณมิติตัวถังสด (Live Dimensions)
                 dx = abs(bmax[0] - bmin[0])
                 dy = abs(bmax[1] - bmin[1])
                 dz = abs(bmax[2] - bmin[2])
 
-                # จัดเรียงมิติเพื่อจับคู่แกนที่หมุน (Sorted dimensions comparison)
-                live_dims_sorted = sorted([dx, dy, dz])
-                snap_dims = snap_entry.get("dim", [3.0, 2.5, 6.0])
-                snap_dims_sorted = sorted(snap_dims)
+                # ข้อมูล Snapshot
+                snap_dim = snap_entry.get("dim")
+                snap_min = snap_entry.get("bbmin")
+                snap_max = snap_entry.get("bbmax")
 
-                # ตรวจสอบความคลาดเคลื่อนผลต่างมิติ (Error delta)
-                err = sum(abs(live_dims_sorted[j] - snap_dims_sorted[j]) for j in range(3))
-                is_dim_match = (err < 1.2)
-                is_player = (u_ptr == my_u)
+                dim_match = False
+                snap_dim_str = "N/A"
+                if snap_dim and len(snap_dim) == 3:
+                    snap_dim_str = f"W={snap_dim[0]:.2f}, H={snap_dim[1]:.2f}, L={snap_dim[2]:.2f}"
+                    dim_match = (
+                        abs(dx - snap_dim[0]) < 0.25 and
+                        abs(dy - snap_dim[1]) < 0.25 and
+                        abs(dz - snap_dim[2]) < 0.25
+                    )
+                elif snap_min and snap_max and len(snap_min) == 3 and len(snap_max) == 3:
+                    sdx = abs(snap_max[0] - snap_min[0])
+                    sdy = abs(snap_max[1] - snap_min[1])
+                    sdz = abs(snap_max[2] - snap_min[2])
+                    snap_dim_str = f"W={sdx:.2f}, H={sdy:.2f}, L={sdz:.2f}"
+                    dim_match = (abs(dx - sdx) < 0.25 and abs(dy - sdy) < 0.25 and abs(dz - sdz) < 0.25)
+                else:
+                    dim_match = (1.0 < dx < 30.0 and 0.5 < dy < 15.0 and 1.0 < dz < 30.0)
 
                 matched_unit_count += 1
-                type_tag = " [Air]" if is_air else ""
-                unit_label = f"📦 BBox: {uname}{type_tag} {'(Player)' if is_player else f'(#{i+1})'}"
-
-                # รายละเอียด Sub-table ของ BBox ยูนิตนี้
-                unit_children = [
-                    {
-                        "field": "Vehicle Model",
-                        "live_val": uname,
-                        "snap_val": snap_entry.get("short_name", uname),
-                        "status": "match",
-                        "notes": f"Pointer: {hex(u_ptr)}",
-                        "is_high_priority": True,
-                    },
-                    {
-                        "field": "Min Coordinate (bbmin)",
-                        "live_val": f"[{bmin[0]:.2f}, {bmin[1]:.2f}, {bmin[2]:.2f}]",
-                        "snap_val": str([round(x, 2) for x in snap_entry.get("bbmin", [bmin[0], bmin[1], bmin[2]])]),
-                        "status": "match",
-                        "notes": "เวกเตอร์พิกัดจุดต่ำสุดใน Local Space",
-                    },
-                    {
-                        "field": "Max Coordinate (bbmax)",
-                        "live_val": f"[{bmax[0]:.2f}, {bmax[1]:.2f}, {bmax[2]:.2f}]",
-                        "snap_val": str([round(x, 2) for x in snap_entry.get("bbmax", [bmax[0], bmax[1], bmax[2]])]),
-                        "status": "match",
-                        "notes": "เวกเตอร์พิกัดจุดสูงสุดใน Local Space",
-                    },
-                    {
-                        "field": "Box Dimensions (W x H x L)",
-                        "live_val": f"[{dx:.2f}, {dy:.2f}, {dz:.2f}]",
-                        "snap_val": f"[{snap_dims[0]:.2f}, {snap_dims[1]:.2f}, {snap_dims[2]:.2f}]",
-                        "status": "match" if is_dim_match else "mismatch",
-                        "notes": f"ขนาดกว้าง x สูง x ยาว (ΔErr: {err:.2f}m)",
-                    },
-                    {
-                        "field": "Rotation Heading Angle",
-                        "live_val": f"{heading_deg:.1f}°",
-                        "snap_val": "Aligned / Normalized",
-                        "status": "match",
-                        "notes": "ทิศทางการหันของตัวถัง",
-                    },
-                ]
-
                 diffs.append({
-                    "field": unit_label,
-                    "live_val": f"[{dx:.2f}, {dy:.2f}, {dz:.2f}] (Rot: {heading_deg:.0f}°)",
-                    "snap_val": f"[{snap_dims[0]:.2f}, {snap_dims[1]:.2f}, {snap_dims[2]:.2f}]",
-                    "status": "match" if is_dim_match else "mismatch",
-                    "notes": f"Diff Error: {err:.2f}m (Aligned: {heading_deg:.1f}°)",
-                    "children": unit_children
+                    "field": f"📦 [{matched_unit_count}] {uname} (Pointer: {hex(u_ptr)})",
+                    "live_val": f"W={dx:.2f}, H={dy:.2f}, L={dz:.2f}",
+                    "snap_val": snap_dim_str,
+                    "status": "match" if dim_match else "warn",
+                    "notes": f"ตรงตามเกณฑ์ BBox Snapshot ของ '{binded_unit}'" if dim_match else "ขนาดมีความคลาดเคลื่อนเล็กน้อย",
+                    "children": [
+                        {
+                            "field": "🏷️ Vehicle Model",
+                            "live_val": uname,
+                            "snap_val": snap_entry.get("short_name", uname),
+                            "status": "match",
+                            "notes": f"ยูนิตเป้าซ้อมใน Test Drive ของ {binded_unit}",
+                            "is_high_priority": True,
+                        },
+                        {
+                            "field": f"Min Vector ({hex(bbmin_off)})",
+                            "live_val": f"[{bmin[0]:.2f}, {bmin[1]:.2f}, {bmin[2]:.2f}]",
+                            "snap_val": f"[{snap_min[0]:.2f}, {snap_min[1]:.2f}, {snap_min[2]:.2f}]" if snap_min else "N/A",
+                            "status": "match" if snap_min else "warn",
+                            "notes": "จุดมุมซ้ายล่างหลังสุด (Bounding Min)",
+                        },
+                        {
+                            "field": f"Max Vector ({hex(bbmax_off)})",
+                            "live_val": f"[{bmax[0]:.2f}, {bmax[1]:.2f}, {bmax[2]:.2f}]",
+                            "snap_val": f"[{snap_max[0]:.2f}, {snap_max[1]:.2f}, {snap_max[2]:.2f}]" if snap_max else "N/A",
+                            "status": "match" if snap_max else "warn",
+                            "notes": "จุดมุมขวาบนหน้าสุด (Bounding Max)",
+                        },
+                        {
+                            "field": "3D BBox Dimensions (Width x Height x Length)",
+                            "live_val": f"{dx:.2f} x {dy:.2f} x {dz:.2f} m",
+                            "snap_val": snap_dim_str,
+                            "status": "match" if dim_match else "warn",
+                            "notes": "ขนาดกว้าง x สูง x ยาว ของโมเดล",
+                        }
+                    ]
                 })
 
-        # แถวสรุปผลการเปรียบเทียบ
+        # สรุปภาพรวม
         if matched_unit_count > 0:
-            diffs.append({
-                "field": f"📊 สรุปผล BBox ในแมพ ({matched_unit_count} ยูนิต)",
-                "live_val": f"เปรียบเทียบแล้ว {matched_unit_count} คัน (ละเว้น {ignored_unit_count} คันที่ไม่มี Snapshot)",
-                "snap_val": f"ตรงตาม Snapshot {matched_unit_count} คัน",
+            diffs.insert(2, {
+                "field": "📊 สรุปผลการเปรียบเทียบ BBox ยูนิตในแมพ",
+                "live_val": f"เปรียบเทียบตรง {matched_unit_count} ยูนิต (ละเว้น {ignored_unit_count} ยูนิต)",
+                "snap_val": f"อ้างอิง Snapshot: '{binded_unit}'",
                 "status": "match",
-                "notes": f"ระบบข้าม {ignored_unit_count} ยูนิตที่ไม่มี Snapshot ตามคำสั่งอย่างถูกต้อง"
+                "notes": "ละเว้นยูนิตที่ไม่มี Snapshot ในระบบโดยอัตโนมัติ"
             })
         else:
-            diffs.append({
-                "field": "BBox Units Check",
-                "live_val": f"พบ {len(units)} ยูนิตในแมพ (ไม่มี Snapshot ตรงกัน)",
-                "snap_val": "รอ Snapshot สำหรับยูนิตในแมพ",
+            diffs.insert(2, {
+                "field": "📊 สรุปผลการเปรียบเทียบ BBox ยูนิตในแมพ",
+                "live_val": f"พบ {len(units)} ยูนิตในแมพ (ยังไม่มี Snapshot BBox สำหรับ '{binded_unit}')",
+                "snap_val": f"รอ Snapshot สำหรับ '{binded_unit}'",
                 "status": "warn",
-                "notes": "กดปุ่ม [📸 บันทึก BBox ทุกยูนิตในแมพ] ด้านล่าง เพื่อจับภาพขนาดจริงลง Snapshot ทันที"
+                "notes": "กดปุ่ม [➕ Add Snap] ด้านล่าง เพื่อจับภาพ BBox ทุกยูนิตในแมพทันที"
             })
 
         self.comparison_data = diffs
@@ -259,6 +256,15 @@ class StepBBoxModule(BaseStepModule):
     def verify(self, game_ctx, selected_candidate, shared_state) -> tuple[bool, str]:
         if not selected_candidate:
             return False, "ยังไม่ได้เลือก Candidate"
+
+        # Unit Binding Guard
+        s_db = shared_state.get("snapshot_db") if shared_state else None
+        if not s_db:
+            s_db = SnapshotDB()
+        ok_bind, binded_unit, bind_msg = self.check_unit_binding(game_ctx, s_db)
+        if not ok_bind:
+            return False, f"⛔ ไม่อนุญาตให้ Verify: {bind_msg} (ยูนิตใน Test Drive เปลี่ยนตาม Battle Rating & ประเทศ ต้องใช้ '{binded_unit}' เท่านั้น)"
+
         bmin_off = selected_candidate.get("bbmin_off", 0)
         bmax_off = selected_candidate.get("bbmax_off", 0)
         if not (0x180 <= bmin_off < bmax_off <= 0x400):
@@ -287,7 +293,7 @@ class StepBBoxModule(BaseStepModule):
                     return False, f"ขนาดมิติ BBox ผิดปกติ ({dx:.1f}, {dy:.1f}, {dz:.1f})"
 
         self.is_verified = True
-        return True, "ยืนยัน Offset BBox และโครงสร้าง Bounding Box สำเร็จ!"
+        return True, f"ยืนยัน Offset BBox สำหรับ '{binded_unit}' สำเร็จ!"
 
     def export_offsets(self, selected_candidate, shared_state) -> dict[str, int]:
         return {
@@ -309,11 +315,13 @@ class StepBBoxModule(BaseStepModule):
             QMessageBox.warning(parent_widget or controller, "ข้อผิดพลาด", "ไม่พบยูนิตใน Memory แมพปัจจุบัน")
             return
 
-        # กล่องยืนยันก่อนบันทึก (Rule 3)
+        vname = controller.game_ctx.current_unit_name or "MapUnits"
+
+        # กล่องยืนยันก่อนบันทึก
         ret = QMessageBox.question(
             parent_widget or controller,
-            "ยืนยันการบันทึก BBox Snapshot (Add Snap)",
-            f"ต้องการอ่านขนาด BBox จริงของยูนิตทั้งหมดในแมพ ({len(units)} ยูนิต) และบันทึกลงใน Snapshot Database ใช่หรือไม่?\n\n"
+            "ยืนยันการบันทึก BBox Snapshot & ผูกยูนิต",
+            f"ต้องการอ่านขนาด BBox จริงของยูนิตทั้งหมดในแมพ ({len(units)} ยูนิต) และผูกกับยูนิต '{vname}' ใช่หรือไม่?\n\n"
             "ข้อมูล BBox ที่บันทึกจะถูกนำไปใช้เป็นเกณฑ์เปรียบเทียบในหน้านี้ทันที",
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.Yes
@@ -321,7 +329,7 @@ class StepBBoxModule(BaseStepModule):
         if ret != QMessageBox.Yes:
             return
 
-        cur_cand = controller.split_widget.get_selected_candidate()
+        cur_cand = controller.split_widget.get_selected_candidate() if hasattr(controller, "split_widget") else None
         bmin_off = cur_cand.get("bbmin_off", mul.OFF_UNIT_BBMIN) if cur_cand else mul.OFF_UNIT_BBMIN
         bmax_off = cur_cand.get("bbmax_off", mul.OFF_UNIT_BBMAX) if cur_cand else mul.OFF_UNIT_BBMAX
 
@@ -344,20 +352,24 @@ class StepBBoxModule(BaseStepModule):
                     "dim": [round(dx, 2), round(dy, 2), round(dz, 2)]
                 })
 
-        # บันทึกเข้า snapshot
-        vname = controller.game_ctx.current_unit_name or "MapUnits"
+        # บันทึกเข้า snapshot และตั้งเป็น binded unit
+        controller.snapshot_db.set_binded_unit(vname)
         all_snaps = controller.snapshot_db.get_all_snapshots()
-        target_snap = next((s for s in all_snaps if s.get("vehicle_name") == vname), None)
-        if target_snap:
-            data_dict = target_snap.get("data", {})
-            data_dict["bbox"] = {"units": captured_units}
-            controller.snapshot_db.save_snapshot(
-                name=target_snap["name"],
-                vehicle_name=target_snap["vehicle_name"],
-                vehicle_type=target_snap["vehicle_type"],
-                data_dict=data_dict
-            )
+        matching_snaps = [s for s in all_snaps if is_unit_matched(s.get("vehicle_name", ""), vname)]
+
+        if matching_snaps:
+            for s in matching_snaps:
+                data_dict = s.get("data", {})
+                data_dict["bbox"] = {"units": captured_units}
+                controller.snapshot_db.save_snapshot(
+                    name=s["name"],
+                    vehicle_name=s["vehicle_name"],
+                    vehicle_type=s["vehicle_type"],
+                    data_dict=data_dict
+                )
+            saved_name = matching_snaps[-1]["name"]
         else:
+            snap_name = f"snapshot_{vname}_{len(all_snaps) + 1}"
             data_dict = {
                 "my_unit": {"short_name": vname, "unit_id": 1},
                 "all_units": [],
@@ -365,17 +377,20 @@ class StepBBoxModule(BaseStepModule):
                 "ballistics": {"speed": 795.0, "mass": 9.2, "caliber": 0.085, "cx": 0.32}
             }
             controller.snapshot_db.save_snapshot(
-                name=f"snapshot_{vname}_bbox",
+                name=snap_name,
                 vehicle_name=vname,
                 vehicle_type="ground",
                 data_dict=data_dict
             )
+            saved_name = snap_name
 
         QMessageBox.information(
             parent_widget or controller,
             "บันทึกสำเร็จ",
-            f"บันทึกข้อมูล BBox อ้างอิงของยูนิต {len(captured_units)} คันในแมพลง Snapshot เรียบร้อยแล้ว!"
+            f"บันทึกข้อมูล BBox อ้างอิงของยูนิต {len(captured_units)} คันในแมพสำหรับ '{vname}' เรียบร้อยแล้ว!"
         )
+        if hasattr(controller, "_refresh_unit_binding_ui"):
+            controller._refresh_unit_binding_ui()
         controller._load_step(3)
 
     def build_custom_widget(self, parent_widget, controller=None):
@@ -387,25 +402,26 @@ class StepBBoxModule(BaseStepModule):
         btn_add_snap = QPushButton("➕ Add Snap (บันทึก BBox ทุกยูนิตในแมพ)", widget)
         btn_add_snap.setStyleSheet("background-color: #E65100; color: white; font-weight: bold; padding: 6px 16px; border-radius: 4px;")
 
-        # ตรวจสอบ snapshot ปัจจุบัน
+        # ตรวจสอบ snapshot ปัจจุบันของ Binded Unit
         cur_snap_bbox_count = 0
         snap_ref_name = ""
+        binded_unit = ""
         if controller and controller.snapshot_db:
-            snaps = controller.snapshot_db.get_all_snapshots()
-            for s in snaps:
-                bbox_units = s.get("data", {}).get("bbox", {}).get("units", [])
+            binded_unit = controller.snapshot_db.get_binded_unit()
+            target_snap = controller.snapshot_db.get_binded_snapshot()
+            if target_snap:
+                bbox_units = target_snap.get("data", {}).get("bbox", {}).get("units", [])
                 if bbox_units:
                     cur_snap_bbox_count = len(bbox_units)
-                    snap_ref_name = s.get("name", "")
-                    break
+                    snap_ref_name = target_snap.get("name", "")
 
         if cur_snap_bbox_count > 0:
-            lbl_status.setText(f"🟢 มี BBox Snapshot ในระบบ: {cur_snap_bbox_count} ยูนิต ('{snap_ref_name}')")
+            lbl_status.setText(f"🟢 มี BBox Snapshot ของ '{binded_unit}': {cur_snap_bbox_count} ยูนิต ('{snap_ref_name}')")
             lbl_status.setStyleSheet("color: #98C379; font-weight: bold; font-size: 13px;")
             btn_add_snap.setText("🔄 Update / Re-snap BBox All Units")
             btn_add_snap.setStyleSheet("background-color: #2E7D32; color: white; font-weight: bold; padding: 6px 16px; border-radius: 4px;")
         else:
-            lbl_status.setText("⚠️ ยังไม่มี BBox Snapshot ในระบบ — กดปุ่มเพื่อเพิ่ม Snap")
+            lbl_status.setText(f"⚠️ ยูนิตที่ผูกไว้ ('{binded_unit}') ยังไม่มี BBox Snapshot ในระบบ — กดปุ่มเพื่อเพิ่ม Snap")
             lbl_status.setStyleSheet("color: #E5C07B; font-weight: bold; font-size: 13px;")
             btn_add_snap.setText("➕ Add Snap (บันทึก BBox ทุกยูนิตในแมพ)")
             btn_add_snap.setStyleSheet("background-color: #E65100; color: white; font-weight: bold; padding: 6px 16px; border-radius: 4px;")

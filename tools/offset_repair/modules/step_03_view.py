@@ -102,6 +102,17 @@ class StepViewModule(BaseStepModule):
             if raw_c and len(raw_c) == 8:
                 cam_ptr = struct.unpack("<Q", raw_c)[0]
 
+        # Unit Binding Check
+        binded_unit = snapshot_db.get_binded_unit()
+        is_bound_ok, bound_name, bound_msg = self.check_unit_binding(game_ctx, snapshot_db)
+        diffs.append({
+            "field": "🔗 Unit Binding Check",
+            "live_val": f"{game_ctx.current_unit_name}",
+            "snap_val": f"{binded_unit or 'ยังไม่ได้ผูก'}",
+            "status": "match" if is_bound_ok else "warn",
+            "notes": "มุมมองกล้อง & FOV มีความเฉพาะเจาะจงตามยูนิต"
+        })
+
         # 1. Camera Pointer Offset
         diffs.append({
             "field": "Camera Pointer Offset",
@@ -213,6 +224,15 @@ class StepViewModule(BaseStepModule):
     def verify(self, game_ctx, selected_candidate, shared_state) -> tuple[bool, str]:
         if not selected_candidate:
             return False, "ยังไม่ได้เลือก Candidate"
+
+        # Unit Binding Guard
+        s_db = shared_state.get("snapshot_db") if shared_state else None
+        if not s_db:
+            from tools.offset_repair.core.snapshot_db import SnapshotDB
+            s_db = SnapshotDB()
+        ok_bind, binded_unit, bind_msg = self.check_unit_binding(game_ctx, s_db)
+        if not ok_bind:
+            return False, f"⛔ ไม่อนุญาตให้ Verify: {bind_msg} (มุมมอง FOV และ Camera แตกต่างตามยูนิต ต้องใช้ '{binded_unit}' เท่านั้น)"
 
         cam_off = selected_candidate.get("cam_off", mul.OFF_CAMERA_PTR)
         mat_off = selected_candidate.get("matrix_off", mul.OFF_VIEW_MATRIX)

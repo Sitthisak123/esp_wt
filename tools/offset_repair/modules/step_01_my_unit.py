@@ -129,19 +129,24 @@ class StepMyUnitModule(BaseStepModule):
         cur_name = game_ctx.current_unit_name
 
         # -------------------------------------------------------------
-        # 🎯 ค้นหา Snapshot ตามชื่อยูนิต (Find Snap by Name)
+        # 🎯 ค้นหา Snapshot ของ Binded Unit (Unit Binding Check)
         # -------------------------------------------------------------
-        all_snaps = snapshot_db.get_all_snapshots()
-        matched_snap = None
-        for s in all_snaps:
-            vname = s.get("vehicle_name", "")
-            if vname and (vname == cur_name or vname in cur_name or cur_name in vname):
-                matched_snap = s
-                break
+        binded_unit = snapshot_db.get_binded_unit()
+        matched_snap = snapshot_db.get_binded_snapshot()
+        is_bound_ok, bound_name, bound_msg = self.check_unit_binding(game_ctx, snapshot_db)
+
+        # Row: Unit Binding Check
+        diffs.append({
+            "field": "🔗 Unit Binding Check",
+            "live_val": f"{cur_name}",
+            "snap_val": f"{binded_unit or 'ยังไม่ได้ผูก'}",
+            "status": "match" if is_bound_ok else "warn",
+            "notes": "ต้องใช้ยูนิตที่ผูกไว้เท่านั้นในการ Verify New Offset"
+        })
 
         self.matched_snapshot = matched_snap
-        self.has_matching_snapshot = matched_snap is not None
-        snap_ref = matched_snap["data"].get("my_unit", {}) if matched_snap else {}
+        self.has_matching_snapshot = (matched_snap is not None and is_bound_ok)
+        snap_ref = matched_snap["data"].get("my_unit", {}) if (matched_snap and is_bound_ok) else {}
 
         if scanner and my_unit:
             # 1. Unit ID
@@ -233,9 +238,19 @@ class StepMyUnitModule(BaseStepModule):
             return False, "ยังไม่ได้เลือก Candidate"
         if not game_ctx.my_unit_ptr:
             return False, "ไม่พบ Player Unit Pointer"
+
+        # Unit Binding Guard
+        s_db = shared_state.get("snapshot_db") if shared_state else None
+        if not s_db:
+            from tools.offset_repair.core.snapshot_db import SnapshotDB
+            s_db = SnapshotDB()
+        ok_bind, binded_unit, bind_msg = self.check_unit_binding(game_ctx, s_db)
+        if not ok_bind:
+            return False, f"⛔ ไม่อนุญาตให้ Verify: {bind_msg} (ต้องใช้ยูนิตที่ผูกไว้ '{binded_unit}' ในการ Verify Offset เท่านั้น)"
+
         if not self.is_verified:
-            return False, self.verified_message or "ยูนิตนี้ยังไม่มี Snapshot ในระบบ กรุณากดปุ่ม [Mismatch / New sample] เพื่อยืนยันตัวอย่างใหม่"
-        return True, self.verified_message or f"ยืนยัน MyUnit สำเร็จ! (Address: {hex(game_ctx.my_unit_ptr)})"
+            return False, self.verified_message or f"ยูนิต '{binded_unit}' ยังไม่มี Snapshot ในระบบ กรุณากดปุ่ม [Mismatch / New sample] เพื่อยืนยันตัวอย่างใหม่"
+        return True, self.verified_message or f"ยืนยัน MyUnit สำหรับ '{binded_unit}' สำเร็จ! (Address: {hex(game_ctx.my_unit_ptr)})"
 
     def export_offsets(self, selected_candidate, shared_state) -> dict[str, int]:
         c = selected_candidate or {}
@@ -280,6 +295,9 @@ class StepMyUnitModule(BaseStepModule):
                     "ballistics": {"speed": 795.0, "mass": 9.2, "caliber": 0.085, "cx": 0.32},
                 }
             )
+            controller.snapshot_db.set_binded_unit(cur_name)
+            if hasattr(controller, "_refresh_unit_binding_ui"):
+                controller._refresh_unit_binding_ui(reload_step=False)
 
         if controller:
             controller._load_step(0)

@@ -8,6 +8,22 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(o
 DEFAULT_DB_PATH = os.path.join(PROJECT_ROOT, "snapshots", "samples.db")
 
 
+def normalize_unit_name(name: str) -> str:
+    """ลบอักขระพิเศษ เว้นวรรคที่ไม่เท่ากัน และแปลงเป็นตัวพิมพ์เล็ก"""
+    if not name:
+        return ""
+    return name.replace('\xa0', ' ').strip().lower()
+
+
+def is_unit_matched(name_a: str, name_b: str) -> bool:
+    """ตรวจสอบว่าชื่อยูนิตทั้งสองตรงกันหรือไม่"""
+    if not name_a or not name_b:
+        return False
+    norm_a = normalize_unit_name(name_a)
+    norm_b = normalize_unit_name(name_b)
+    return norm_a == norm_b or norm_a in norm_b or norm_b in norm_a
+
+
 class SnapshotDB:
     def __init__(self, db_path=DEFAULT_DB_PATH):
         self.db_path = db_path
@@ -34,8 +50,82 @@ class SnapshotDB:
                     raw_buffer BLOB
                 )
             """)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                )
+            """)
             conn.commit()
 
+    # ===================================================
+    # Unit Binding Management
+    # ===================================================
+    def get_binded_unit(self) -> str:
+        """
+        ดึงชื่อยูนิตที่ผูกไว้กับระบบ (Binded Unit)
+        ถ้ายังไม่มีการบันทึกใน settings จะอ่านจาก Snapshot ตัวล่าสุดเป็นค่าเริ่มต้น
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT value FROM settings WHERE key = 'binded_unit'")
+            row = cursor.fetchone()
+            if row and row["value"]:
+                return row["value"]
+
+            # Fallback: อ่าน vehicle_name จาก Snapshot ตัวล่าสุด
+            cursor.execute("SELECT vehicle_name FROM snapshots ORDER BY id DESC LIMIT 1")
+            snap_row = cursor.fetchone()
+            if snap_row and snap_row["vehicle_name"]:
+                binded = snap_row["vehicle_name"]
+                cursor.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('binded_unit', ?)", (binded,))
+                conn.commit()
+                return binded
+
+        return ""
+
+    def set_binded_unit(self, unit_name: str):
+        """กำหนดชื่อยูนิตที่ผูกไว้กับ Snapshot ในระบบ"""
+        cleaned = (unit_name or "").strip()
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('binded_unit', ?)", (cleaned,))
+            conn.commit()
+
+    def list_distinct_units(self) -> list[str]:
+        """คืนรายชื่อยูนิตทั้งหมดที่มี Snapshot ในระบบ (ไม่ซ้ำกัน)"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT DISTINCT vehicle_name FROM snapshots WHERE vehicle_name IS NOT NULL AND vehicle_name != '' ORDER BY vehicle_name ASC")
+            rows = cursor.fetchall()
+            return [r["vehicle_name"] for r in rows]
+
+    def get_binded_snapshot(self, unit_name: str = None) -> dict:
+        """
+        ดึง Snapshot ตัวล่าสุดของยูนิตที่ผูกไว้โดยเฉพาะ
+        (ถ้าไม่ระบุ unit_name จะใช้ get_binded_unit())
+        *หากไม่พบ Snapshot ของยูนิตนี้ จะคืน None เสมอ ไม่ fallback ข้ามยูนิต*
+        """
+        target_unit = unit_name or self.get_binded_unit()
+        if not target_unit:
+            return None
+
+        all_snaps = self.get_all_snapshots()
+        for s in reversed(all_snaps):
+            if is_unit_matched(s.get("vehicle_name", ""), target_unit):
+                return s
+        return None
+
+    def get_all_snapshots_for_unit(self, unit_name: str) -> list[dict]:
+        """ดึงรายการ Snapshot ทั้งหมดที่เป็นของยูนิตนี้"""
+        if not unit_name:
+            return []
+        all_snaps = self.get_all_snapshots()
+        return [s for s in all_snaps if is_unit_matched(s.get("vehicle_name", ""), unit_name)]
+
+    # ===================================================
+    # Snapshot CRUD
+    # ===================================================
     def save_snapshot(self, name, vehicle_name, vehicle_type, data_dict, raw_buffer=None, build_fingerprint=None):
         created_at = datetime.datetime.now().isoformat()
         data_json = json.dumps(data_dict, ensure_ascii=False)
@@ -48,6 +138,14 @@ class SnapshotDB:
                 VALUES (?, ?, ?, ?, ?, ?, ?)
             """, (name, vehicle_name, vehicle_type, created_at, fp_json, data_json, raw_buffer))
             conn.commit()
+
+            # Auto-bind to this vehicle if no binded_unit is set yet
+            cursor.execute("SELECT value FROM settings WHERE key = 'binded_unit'")
+            row = cursor.fetchone()
+            if not row or not row["value"]:
+                cursor.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('binded_unit', ?)", (vehicle_name,))
+                conn.commit()
+
             return cursor.lastrowid
 
     def delete_snapshot(self, snapshot_id_or_name):
@@ -65,6 +163,7 @@ class SnapshotDB:
             cursor = conn.cursor()
             cursor.execute("DELETE FROM snapshots")
             cursor.execute("DELETE FROM sqlite_sequence WHERE name = 'snapshots'")
+            cursor.execute("DELETE FROM settings WHERE key = 'binded_unit'")
             conn.commit()
             return cursor.rowcount
 
