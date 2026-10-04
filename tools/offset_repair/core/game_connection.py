@@ -119,13 +119,70 @@ class GameContext:
                 if self.my_unit_ptr:
                     dna = mul.get_unit_detailed_dna(self.scanner, self.my_unit_ptr) or {}
                     self.current_unit_name = dna.get("short_name") or dna.get("name_key") or "ActiveUnit"
-                    # Check air or ground
-                    raw_type = self.scanner.read_mem(self.my_unit_ptr + mul.OFF_UNIT_TYPE, 1)
-                    if raw_type and len(raw_type) == 1:
-                        t_val = raw_type[0]
-                        self.current_unit_type = "air" if t_val in (1, 2) else "ground"
-                    else:
-                        self.current_unit_type = "ground"
+                    # ✈️ Multi-Layer Unit Type Detection (Air vs Ground)
+                    detected_type = None
+
+                    # Layer 1: Unit Info Kind (แม่นยำสูงสุด 100% จาก Flight/Tank Model Blk & Tag)
+                    try:
+                        kind = mul.get_unit_kind_from_info(self.scanner, self.my_unit_ptr)
+                        if kind in ("air", "ground"):
+                            detected_type = kind
+                    except Exception:
+                        pass
+
+                    # Layer 2: Filter Profile (ตรวจสอบ Path blk หรือ Tag ใน Unit Info)
+                    if not detected_type:
+                        try:
+                            prof = mul.get_unit_filter_profile(self.scanner, self.my_unit_ptr)
+                            p_kind = prof.get("kind")
+                            if p_kind in ("air", "ground"):
+                                detected_type = p_kind
+                            else:
+                                path_l = (prof.get("path") or "").lower()
+                                tag_l = (prof.get("tag") or "").lower()
+                                if any(k in path_l for k in ("flightmodels", "aircraft", "plane", "helicopter")) or \
+                                   any(k in tag_l for k in ("fighter", "bomber", "helicopter", "attacker", "assault", "jet", "air")):
+                                    detected_type = "air"
+                                elif any(k in path_l for k in ("tankmodels", "ships", "air_defence")) or \
+                                     any(k in tag_l for k in ("tank", "spaa", "destroyer", "ship", "aaa")):
+                                    detected_type = "ground"
+                        except Exception:
+                            pass
+
+                    # Layer 3: Unit DNA Family Keywords
+                    if not detected_type:
+                        family_l = (dna.get("family") or "").lower()
+                        if any(k in family_l for k in ("fighter", "bomber", "helicopter", "attacker", "assault", "jet", "air", "plane")):
+                            detected_type = "air"
+                        elif any(k in family_l for k in ("tank", "spaa", "destroyer", "ship", "aaa")):
+                            detected_type = "ground"
+
+                    # Layer 4: CGame Active Air Units List Membership
+                    if not detected_type and self.cgame_ptr:
+                        try:
+                            air_list_off = mul.OFF_ACTIVE_UNITS[0]
+                            units_ptr = mul._read_ptr(self.scanner, self.cgame_ptr + air_list_off)
+                            count_raw = self.scanner.read_mem(self.cgame_ptr + air_list_off + mul.OFF_ACTIVE_UNITS[2], 4)
+                            if count_raw and units_ptr:
+                                cnt = struct.unpack("<I", count_raw)[0]
+                                for i in range(min(cnt, 256)):
+                                    u = mul._read_ptr(self.scanner, units_ptr + i * 8)
+                                    if u == self.my_unit_ptr:
+                                        detected_type = "air"
+                                        break
+                        except Exception:
+                            pass
+
+                    # Layer 5: Fallback to Raw Byte Discriminator
+                    if not detected_type:
+                        raw_type = self.scanner.read_mem(self.my_unit_ptr + mul.OFF_UNIT_TYPE, 1)
+                        if raw_type and len(raw_type) == 1:
+                            t_val = raw_type[0]
+                            detected_type = "air" if t_val in (1, 2) else "ground"
+                        else:
+                            detected_type = "ground"
+
+                    self.current_unit_type = detected_type
                     self.cached_status = f"Connected (PID {self.pid}) | Unit: {self.current_unit_name} [{self.current_unit_type.upper()}]"
                 else:
                     self.current_unit_name = "None (In Hangar / Not Spawned)"

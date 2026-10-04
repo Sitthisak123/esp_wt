@@ -467,7 +467,7 @@ def get_unit_kind_from_info(scanner, u_ptr):
                 kind = "ground"
             elif "ships/" in p or "/ships/" in p or "air_defence/" in p:
                 kind = "ground"
-            elif "helicopter" in p or "aircraft" in p or "plane" in p:
+            elif "helicopter" in p or "aircraft" in p or "plane" in p or "flightmodels" in p:
                 kind = "air"
 
     if kind:
@@ -2566,11 +2566,19 @@ def is_unit_air_fast(scanner, u_ptr) -> bool:
     if not u_ptr or not scanner:
         return False
     try:
+        # First check fast discriminator if matching legacy pattern
         raw = scanner.read_mem(u_ptr + OFF_UNIT_TYPE, 8)
-        if not raw or len(raw) < 8:
+        if raw and len(raw) >= 8:
+            val64 = struct.unpack("<Q", raw)[0]
+            if val64 == 0x0000000200000001:
+                return True
+        # Reliable fallback from unit info metadata (e.g. F8F-1, newer patches)
+        kind = get_unit_kind_from_info(scanner, u_ptr)
+        if kind == "air":
+            return True
+        elif kind == "ground":
             return False
-        val64 = struct.unpack("<Q", raw)[0]
-        return val64 == 0x0000000200000001
+        return False
     except Exception:
         return False
 

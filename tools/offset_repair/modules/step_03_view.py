@@ -1,7 +1,9 @@
+import time
 import struct
 import math
-from PyQt5.QtWidgets import QWidget, QHBoxLayout, QPushButton, QLabel
+from PyQt5.QtWidgets import QWidget, QHBoxLayout, QPushButton, QLabel, QMessageBox
 from tools.offset_repair.core.base_module import BaseStepModule
+from tools.offset_repair.core.snapshot_db import is_unit_matched
 from tools.offset_repair.ui.camera_overlay import CameraOverlayHUD
 import src.utils.mul as mul
 
@@ -314,3 +316,102 @@ class StepViewModule(BaseStepModule):
         layout.addWidget(btn_overlay)
         layout.addStretch()
         return widget
+
+    def capture_snapshot_from_step(self, controller, parent_widget=None):
+        """บันทึก View Matrix ลง Snapshot โดยทำ Smart Merge กับ Snapshot เดิม ไม่ลบ all_units ของสเต็ปก่อนหน้า"""
+        if not controller or not controller.game_ctx:
+            return
+        game_ctx = controller.game_ctx
+        game_ctx.refresh(force=True)
+        scanner = game_ctx.scanner
+        cgame = game_ctx.cgame_ptr
+        vname = game_ctx.current_unit_name or "Unknown"
+        vtype = game_ctx.current_unit_type or "ground"
+
+        if not scanner or not cgame:
+            QMessageBox.warning(parent_widget or controller, "ข้อผิดพลาด", "ไม่สามารถเชื่อมต่อ Game Memory Scanner หรือไม่พบ CGame Pointer")
+            return
+
+        selected = self.selected_candidate or (self.candidates[0] if self.candidates else None)
+        cam_off = selected.get("cam_off", mul.OFF_CAMERA_PTR) if selected else mul.OFF_CAMERA_PTR
+        mat_off = selected.get("matrix_off", mul.OFF_VIEW_MATRIX) if selected else mul.OFF_VIEW_MATRIX
+
+        cam_ptr = 0
+        raw_c = scanner.read_mem(cgame + cam_off, 8)
+        if raw_c and len(raw_c) == 8:
+            cam_ptr = struct.unpack("<Q", raw_c)[0]
+
+        if not mul.is_valid_ptr(cam_ptr):
+            QMessageBox.warning(parent_widget or controller, "ข้อผิดพลาด", f"Camera Pointer ไม่ถูกต้อง (Null หรือ Invalid Pointer @ cgame+{hex(cam_off)})")
+            return
+
+        raw_m = scanner.read_mem(cam_ptr + mat_off, 64)
+        if not raw_m or len(raw_m) != 64:
+            QMessageBox.warning(parent_widget or controller, "ข้อผิดพลาด", "ไม่สามารถอ่าน View Matrix (64 bytes) จาก Camera Struct ได้")
+            return
+
+        m = struct.unpack("<16f", raw_m)
+        dir_len = math.sqrt(m[3]**2 + m[7]**2 + m[11]**2)
+        r0_len = math.sqrt(m[0]**2 + m[1]**2 + m[2]**2)
+        r1_len = math.sqrt(m[4]**2 + m[5]**2 + m[6]**2)
+
+        view_dict = {
+            "cam_off": cam_off,
+            "matrix_off": mat_off,
+            "cam_ptr": cam_ptr,
+            "matrix": [round(float(v), 5) for v in m],
+            "dir_norm": round(float(dir_len), 4),
+            "aspect_scale": round(float(r0_len), 4),
+            "fov_scale": round(float(r1_len), 4),
+            "captured_at": time.time(),
+        }
+
+        # ดึง Snapshot ที่มีอยู่แล้วเพื่อทำ Smart Merge โดยไม่ลบ/ทำลาย all_units หรือ ballistics ของเดิม
+        all_snaps = controller.snapshot_db.get_all_snapshots()
+        matching_snaps = [s for s in all_snaps if is_unit_matched(s.get("vehicle_name", ""), vname)]
+
+        if matching_snaps:
+            for s in matching_snaps:
+                data_dict = s.get("data", {})
+                data_dict["view"] = view_dict
+                controller.snapshot_db.save_snapshot(
+                    name=s["name"],
+                    vehicle_name=s["vehicle_name"],
+                    vehicle_type=s["vehicle_type"],
+                    data_dict=data_dict
+                )
+            saved_name = matching_snaps[-1]["name"]
+        else:
+            saved_name = f"snapshot_{vname}_{len(all_snaps) + 1}"
+            data_dict = {
+                "my_unit": {"short_name": vname, "unit_id": 1, "state": 0, "team": 1},
+                "all_units": [],
+                "bbox": {"units": [{"short_name": vname, "dim": [3.0, 2.5, 6.0]}]},
+                "ballistics": {"speed": 795.0, "mass": 9.2, "caliber": 0.085, "cx": 0.32},
+                "view": view_dict,
+            }
+            controller.snapshot_db.save_snapshot(
+                name=saved_name,
+                vehicle_name=vname,
+                vehicle_type=vtype,
+                data_dict=data_dict
+            )
+
+        controller.snapshot_db.set_binded_unit(vname)
+        if hasattr(controller, "_refresh_snapshots_table"):
+            controller._refresh_snapshots_table()
+        if hasattr(controller, "_refresh_unit_binding_ui"):
+            controller._refresh_unit_binding_ui(reload_step=False)
+
+        self.is_verified = True
+        controller._load_step(2)
+
+        QMessageBox.information(
+            parent_widget or controller,
+            "สำเร็จ",
+            f"บันทึก View Matrix Snapshot ลงใน '{saved_name}' สำหรับยูนิต '{vname}' เรียบร้อยแล้ว!\n\n"
+            f"• W-Norm: {dir_len:.3f}\n"
+            f"• Scaling: X={r0_len:.2f}, Y={r1_len:.2f}\n"
+            f"• ข้อมูล All Units จากสเต็ปก่อนหน้าถูกเก็บรักษาไว้อย่างสมบูรณ์"
+        )
+

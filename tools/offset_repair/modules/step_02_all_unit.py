@@ -138,11 +138,22 @@ class StepAllUnitModule(BaseStepModule):
                 # แทรก My Unit เข้าไปที่ลำดับแรกสุด
                 ground_units.insert(0, (my_unit_ptr, False))
 
-        snap_ground = [su for su in snap_all_units if not su.get("is_air", False)]
-        snap_air = [su for su in snap_all_units if su.get("is_air", False)]
+        # แยกยูนิตตามประเภท (Ground vs Air) อย่างแม่นยำ รองรับทั้ง is_air และ is_ground
+        def is_snap_unit_air(su: dict) -> bool:
+            if "is_air" in su and su["is_air"] is not None:
+                return bool(su["is_air"])
+            if "is_ground" in su and su["is_ground"] is not None:
+                return not bool(su["is_ground"])
+            name = (su.get("short_name") or "").lower()
+            if any(k in name for k in ("mig", "il-", "su-", "f-", "ah.", "micro", "air", "plane", "helicopter", "jet")):
+                return True
+            return False
+
+        snap_ground = [su for su in snap_all_units if not is_snap_unit_air(su)]
+        snap_air = [su for su in snap_all_units if is_snap_unit_air(su)]
 
         # กำหนดลำดับประเภท: ถ้ายูนิตผู้เล่นปัจจุบันเป็น Air ให้นำ Air ขึ้นก่อน มิฉะนั้นนำ Ground ขึ้นก่อน
-        is_player_air = (game_ctx.current_unit_type == "AIR")
+        is_player_air = (str(game_ctx.current_unit_type or "").upper() == "AIR")
         if is_player_air:
             type_groups = [
                 ("AIR", "✈️ TYPE HEADER: AIR UNITS", air_units, snap_air, air_off, "Air Unit"),
@@ -169,7 +180,7 @@ class StepAllUnitModule(BaseStepModule):
             })
 
             # 2. รายการยูนิตในประเภทนี้
-            max_show = 12 if type_key == "GROUND" else 6
+            max_show = 12 if type_key == "GROUND" else 8
             # ดึงข้อมูล Live ของยูนิตในกลุ่มนี้ล่วงหน้าเพื่อทำ 1-to-1 Optimal Matching
             live_unit_infos = []
             for u_ptr, is_air in u_list[:max_show]:
@@ -182,7 +193,7 @@ class StepAllUnitModule(BaseStepModule):
                 ustate = struct.unpack("<H", raw_state)[0] if raw_state else 0
                 raw_team = scanner.read_mem(u_ptr + mul.OFF_UNIT_TEAM, 1)
                 uteam = raw_team[0] if raw_team else 0
-                pos = mul.get_unit_pos(scanner, u_ptr) if not is_air else None
+                pos = mul.get_unit_pos(scanner, u_ptr)
                 live_unit_infos.append({
                     "u_ptr": u_ptr,
                     "is_air": is_air,
@@ -192,7 +203,7 @@ class StepAllUnitModule(BaseStepModule):
                     "ustate": ustate,
                     "uteam": uteam,
                     "pos": pos,
-                    "pos_str": f"({pos[0]:.1f}, {pos[1]:.1f}, {pos[2]:.1f})" if pos else "N/A (Air/NoPos)"
+                    "pos_str": f"({pos[0]:.1f}, {pos[1]:.1f}, {pos[2]:.1f})" if pos else "N/A"
                 })
 
             # -------------------------------------------------------------
@@ -361,18 +372,21 @@ class StepAllUnitModule(BaseStepModule):
                 })
 
                 # Field 5: Position
-                if not is_air:
-                    pos_match = False
-                    if s_pos is not None and pos is not None:
+                pos_match = False
+                if s_pos is not None and pos is not None:
+                    if is_air:
+                        # เครื่องบินเคลื่อนที่ตลอดเวลา หากพิกัด Live อ่านได้ valid ให้ถือว่า match
+                        pos_match = bool(pos and any(abs(v) > 0.1 for v in pos))
+                    else:
                         dist = math.dist(pos, s_pos)
                         pos_match = (dist < 500.0)
-                    children.append({
-                        "field": "Position (X, Y, Z)",
-                        "live_val": pos_str,
-                        "snap_val": s_pos_str,
-                        "status": "match" if pos_match else "mismatch",
-                        "notes": "พิกัดยูนิตในฉาก World Position" if pos_match else "พิกัดไม่ตรงหรือไม่พบใน Snapshot"
-                    })
+                children.append({
+                    "field": "Position (X, Y, Z)",
+                    "live_val": pos_str,
+                    "snap_val": s_pos_str,
+                    "status": "match" if pos_match else "mismatch",
+                    "notes": "พิกัดยูนิตในฉาก World Position" if pos_match else "พิกัดไม่ตรงหรือไม่พบใน Snapshot"
+                })
 
                 # Parent Unit Header
                 if is_player:
@@ -414,10 +428,11 @@ class StepAllUnitModule(BaseStepModule):
         cur_snap_units_count = 0
         snap_ref_name = ""
         if controller and controller.snapshot_db:
+            from tools.offset_repair.core.snapshot_db import is_unit_matched
             cur_name = controller.game_ctx.current_unit_name
             snaps = controller.snapshot_db.get_all_snapshots()
             for s in snaps:
-                if s.get("vehicle_name") == cur_name or cur_name in s.get("vehicle_name", ""):
+                if is_unit_matched(s.get("vehicle_name", ""), cur_name):
                     cur_snap_units_count = len(s.get("data", {}).get("all_units", []))
                     snap_ref_name = s.get("name", "")
                     break
@@ -472,7 +487,7 @@ class StepAllUnitModule(BaseStepModule):
             ustate = struct.unpack("<H", raw_state)[0] if raw_state else 0
             raw_team = scanner.read_mem(u_ptr + mul.OFF_UNIT_TEAM, 1)
             uteam = raw_team[0] if raw_team else 0
-            pos = mul.get_unit_pos(scanner, u_ptr) if not is_air else None
+            pos = mul.get_unit_pos(scanner, u_ptr)
             pos_list = [round(pos[0], 2), round(pos[1], 2), round(pos[2], 2)] if pos else [0, 0, 0]
 
             is_player = (u_ptr == my_u)
@@ -484,6 +499,7 @@ class StepAllUnitModule(BaseStepModule):
                 "team": uteam,
                 "pos": pos_list,
                 "is_air": is_air,
+                "is_ground": not is_air,
                 "is_player": is_player,
                 "ptr": u_ptr
             }
@@ -499,9 +515,10 @@ class StepAllUnitModule(BaseStepModule):
                 }
 
         # บันทึกลงใน snapshot ที่มีอยู่แล้ว หรือสร้างใหม่
+        from tools.offset_repair.core.snapshot_db import is_unit_matched
         matched_snap = None
         for s in controller.snapshot_db.get_all_snapshots():
-            if s.get("vehicle_name") == cur_name or cur_name in s.get("vehicle_name", ""):
+            if is_unit_matched(s.get("vehicle_name", ""), cur_name):
                 matched_snap = s
                 break
 

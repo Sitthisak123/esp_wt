@@ -111,10 +111,22 @@ class SnapshotDB:
             return None
 
         all_snaps = self.get_all_snapshots()
-        for s in reversed(all_snaps):
-            if is_unit_matched(s.get("vehicle_name", ""), target_unit):
-                return s
-        return None
+        matching_snaps = [s for s in all_snaps if is_unit_matched(s.get("vehicle_name", ""), target_unit)]
+        if not matching_snaps:
+            return None
+
+        def snap_quality_score(s):
+            d = s.get("data", {})
+            au = d.get("all_units", [])
+            if not au:
+                return 0
+            # ข้อมูลที่เป็น dummy unit_id=1 ทั้งหมดให้คะแนนต่ำกว่าข้อมูลจริง
+            if all(u.get("unit_id") == 1 for u in au):
+                return 1
+            return 10 + len(au)
+
+        matching_snaps.sort(key=lambda s: (snap_quality_score(s), s.get("id", 0)))
+        return matching_snaps[-1]
 
     def get_all_snapshots_for_unit(self, unit_name: str) -> list[dict]:
         """ดึงรายการ Snapshot ทั้งหมดที่เป็นของยูนิตนี้"""
@@ -147,6 +159,25 @@ class SnapshotDB:
                 conn.commit()
 
             return cursor.lastrowid
+
+    def add_snapshot(self, snapshot_name=None, vehicle_name=None, vehicle_type=None, data=None, name=None, data_dict=None, bind_immediately=True, **kwargs):
+        """Helper / Alias method สำหรับเพิ่ม Snapshot พร้อมตั้งค่า Bind ทันที"""
+        final_name = snapshot_name or name or f"snap_{int(datetime.datetime.now().timestamp())}"
+        final_vname = vehicle_name or kwargs.get("unit_name", "Unknown")
+        final_vtype = vehicle_type or "unknown"
+        final_data = data if data is not None else (data_dict or {})
+        rowid = self.save_snapshot(
+            name=final_name,
+            vehicle_name=final_vname,
+            vehicle_type=final_vtype,
+            data_dict=final_data,
+            raw_buffer=kwargs.get("raw_buffer"),
+            build_fingerprint=kwargs.get("build_fingerprint")
+        )
+        if bind_immediately and final_vname and final_vname != "Unknown":
+            self.set_binded_unit(final_vname)
+        return rowid
+
 
     def delete_snapshot(self, snapshot_id_or_name):
         with self.get_connection() as conn:

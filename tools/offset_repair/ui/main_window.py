@@ -15,16 +15,19 @@ from tools.offset_repair.core.snapshot_db import SnapshotDB, is_unit_matched, no
 from tools.offset_repair.core.offset_exporter import OffsetExporter
 import src.utils.mul as mul
 
-# Import all 9 modules
+# Import all 12 modules
 from tools.offset_repair.modules.step_01_my_unit import StepMyUnitModule
 from tools.offset_repair.modules.step_02_all_unit import StepAllUnitModule
 from tools.offset_repair.modules.step_03_view import StepViewModule
 from tools.offset_repair.modules.step_04_bbox import StepBBoxModule
 from tools.offset_repair.modules.step_05_ballistics import StepBallisticsModule
 from tools.offset_repair.modules.step_06_ground_mov import StepGroundMovementsModule
-from tools.offset_repair.modules.step_07_air_mov_ccip import StepAirMovementsCCIPModule
-from tools.offset_repair.modules.step_08_get_rockets import StepGetRocketsModule
-from tools.offset_repair.modules.step_09_rocket import StepRocketStructModule
+from tools.offset_repair.modules.step_07_air_transition import StepAirTransitionModule
+from tools.offset_repair.modules.step_08_air_mov import StepAirMovementsModule
+from tools.offset_repair.modules.step_09_get_tickrate import StepGetTickrateModule
+from tools.offset_repair.modules.step_10_direct_ccip import StepDirectCCIPModule
+from tools.offset_repair.modules.step_11_get_rockets import StepGetRocketsModule
+from tools.offset_repair.modules.step_12_rocket import StepRocketStructModule
 
 
 class MainWindow(QMainWindow):
@@ -49,7 +52,10 @@ class MainWindow(QMainWindow):
             StepBBoxModule(),
             StepBallisticsModule(),
             StepGroundMovementsModule(),
-            StepAirMovementsCCIPModule(),
+            StepAirTransitionModule(),
+            StepAirMovementsModule(),
+            StepGetTickrateModule(),
+            StepDirectCCIPModule(),
             StepGetRocketsModule(),
             StepRocketStructModule(),
         ]
@@ -62,8 +68,8 @@ class MainWindow(QMainWindow):
         self.max_unlocked_step = 0
         self.step_short_names = [
             "1. MyUnit", "2. AllUnits", "3. View", "4. BBox",
-            "5. Ballistics", "6. GroundMov", "7. AirMov/CCIP",
-            "8. GetRockets", "9. Rocket"
+            "5. Ballistics", "6. GroundMov", "7. AirTransition", "8. AirMov",
+            "9. getTickrate", "10. DirectCCIP", "11. GetRockets", "12. Rocket"
         ]
 
         # UI Setup
@@ -559,13 +565,22 @@ class MainWindow(QMainWindow):
         if custom_w:
             self.custom_action_layout.addWidget(custom_w)
 
-        # If already scanned, populate UI
-        if mod.candidates:
-            self.split_widget.set_candidates(mod.candidates)
-            self.split_widget.set_comparison_data(mod.comparison_data)
-        elif ok:
-            # Auto scan once if ready
-            self._run_scan_for_current_step()
+        # Rework transition step: Hide split_widget so no stale GroundMove tables are visible
+        is_transition = (getattr(mod, "step_id", "") == "air_unit_transition")
+        self.split_widget.setVisible(not is_transition)
+        if is_transition:
+            self.split_widget.set_candidates([])
+            self.split_widget.set_comparison_data([])
+        else:
+            if mod.candidates:
+                self.split_widget.set_candidates(mod.candidates)
+                self.split_widget.set_comparison_data(mod.comparison_data)
+            elif ok:
+                # Auto scan once if ready
+                self._run_scan_for_current_step()
+            else:
+                self.split_widget.set_candidates([])
+                self.split_widget.set_comparison_data([])
 
     def _run_scan_for_current_step(self):
         mod = self.modules[self.current_step_idx]
@@ -677,6 +692,61 @@ class MainWindow(QMainWindow):
                 self.btn_next.setEnabled(False)
                 self.step_failed[5] = True
                 self.lbl_preflight_banner.setText(f"⚠️ ตรวจสอบ Ground Movements ไม่ผ่าน: {reason}")
+                self.lbl_preflight_banner.setStyleSheet("background-color: #3D2323; color: #E06C75; border: 1px solid #C62828;")
+        elif self.current_step_idx == 6:
+            if getattr(mod, "is_verified", False):
+                self.btn_next.setEnabled(True)
+                self.step_completed[6] = True
+                self.step_failed[6] = False
+                self.max_unlocked_step = max(self.max_unlocked_step, 7)
+                self.lbl_preflight_banner.setText(getattr(mod, "verified_message", "✅ บันทึก Air Snapshot และผูกเครื่องบินสำเร็จ"))
+                self.lbl_preflight_banner.setStyleSheet("background-color: #1E3A24; color: #98C379; border: 1px solid #2E7D32;")
+            else:
+                self.btn_next.setEnabled(False)
+                self.step_failed[6] = True
+                self.lbl_preflight_banner.setText("⚠️ กรุณากดปุ่ม [➕ บันทึก Air Snapshot & ผูกยูนิต] ด้านล่าง เพื่อยืนยันและไปต่อ")
+                self.lbl_preflight_banner.setStyleSheet("background-color: #3D3523; color: #E5C07B; border: 1px solid #C68228;")
+        elif self.current_step_idx == 7:
+            is_valid, reason = mod.verify(self.game_ctx, selected, self.shared_state)
+            if is_valid:
+                self.btn_next.setEnabled(True)
+                self.step_completed[7] = True
+                self.step_failed[7] = False
+                self.max_unlocked_step = max(self.max_unlocked_step, 8)
+                self.lbl_preflight_banner.setText(f"✅ {reason} [พร้อมไปยังขั้นตอนถัดไป]")
+                self.lbl_preflight_banner.setStyleSheet("background-color: #1E3A24; color: #98C379; border: 1px solid #2E7D32;")
+            else:
+                self.btn_next.setEnabled(False)
+                self.step_failed[7] = True
+                self.lbl_preflight_banner.setText(f"⚠️ ตรวจสอบ Air Movements ไม่ผ่าน: {reason}")
+                self.lbl_preflight_banner.setStyleSheet("background-color: #3D2323; color: #E06C75; border: 1px solid #C62828;")
+        elif self.current_step_idx == 8:
+            is_valid, reason = mod.verify(self.game_ctx, selected, self.shared_state)
+            if is_valid:
+                self.btn_next.setEnabled(True)
+                self.step_completed[8] = True
+                self.step_failed[8] = False
+                self.max_unlocked_step = max(self.max_unlocked_step, 9)
+                self.lbl_preflight_banner.setText(f"✅ {reason} [พร้อมไปยังขั้นตอนถัดไป]")
+                self.lbl_preflight_banner.setStyleSheet("background-color: #1E3A24; color: #98C379; border: 1px solid #2E7D32;")
+            else:
+                self.btn_next.setEnabled(False)
+                self.step_failed[8] = True
+                self.lbl_preflight_banner.setText(f"⚠️ ตรวจสอบ Tickrate ยังไม่ครบ 5 ช่วง: {reason}")
+                self.lbl_preflight_banner.setStyleSheet("background-color: #3D2323; color: #E06C75; border: 1px solid #C62828;")
+        elif self.current_step_idx == 9:
+            is_valid, reason = mod.verify(self.game_ctx, selected, self.shared_state)
+            if is_valid:
+                self.btn_next.setEnabled(True)
+                self.step_completed[9] = True
+                self.step_failed[9] = False
+                self.max_unlocked_step = max(self.max_unlocked_step, 10)
+                self.lbl_preflight_banner.setText(f"✅ {reason} [พร้อมไปยังขั้นตอนถัดไป]")
+                self.lbl_preflight_banner.setStyleSheet("background-color: #1E3A24; color: #98C379; border: 1px solid #2E7D32;")
+            else:
+                self.btn_next.setEnabled(False)
+                self.step_failed[9] = True
+                self.lbl_preflight_banner.setText(f"⚠️ ตรวจสอบ DirectCCIP ไม่ผ่าน: {reason}")
                 self.lbl_preflight_banner.setStyleSheet("background-color: #3D2323; color: #E06C75; border: 1px solid #C62828;")
         else:
             is_valid, reason = mod.verify(self.game_ctx, selected, self.shared_state)
@@ -799,6 +869,61 @@ class MainWindow(QMainWindow):
                 self.step_failed[5] = True
                 self.lbl_preflight_banner.setText(f"⚠️ ตรวจสอบ Ground Movements ไม่ผ่าน: {reason}")
                 self.lbl_preflight_banner.setStyleSheet("background-color: #3D2323; color: #E06C75; border: 1px solid #C62828;")
+        elif self.current_step_idx == 6:
+            if getattr(mod, "is_verified", False):
+                self.btn_next.setEnabled(True)
+                self.step_completed[6] = True
+                self.step_failed[6] = False
+                self.max_unlocked_step = max(self.max_unlocked_step, 7)
+                self.lbl_preflight_banner.setText(getattr(mod, "verified_message", "✅ บันทึก Air Snapshot และผูกเครื่องบินสำเร็จ"))
+                self.lbl_preflight_banner.setStyleSheet("background-color: #1E3A24; color: #98C379; border: 1px solid #2E7D32;")
+            else:
+                self.btn_next.setEnabled(False)
+                self.step_failed[6] = True
+                self.lbl_preflight_banner.setText("⚠️ กรุณากดปุ่ม [➕ บันทึก Air Snapshot & ผูกยูนิต] ด้านล่าง เพื่อยืนยันและไปต่อ")
+                self.lbl_preflight_banner.setStyleSheet("background-color: #3D3523; color: #E5C07B; border: 1px solid #C68228;")
+        elif self.current_step_idx == 7:
+            is_valid, reason = mod.verify(self.game_ctx, candidate, self.shared_state)
+            if is_valid:
+                self.btn_next.setEnabled(True)
+                self.step_completed[7] = True
+                self.step_failed[7] = False
+                self.max_unlocked_step = max(self.max_unlocked_step, 8)
+                self.lbl_preflight_banner.setText(f"✅ {reason} [พร้อมไปยังขั้นตอนถัดไป]")
+                self.lbl_preflight_banner.setStyleSheet("background-color: #1E3A24; color: #98C379; border: 1px solid #2E7D32;")
+            else:
+                self.btn_next.setEnabled(False)
+                self.step_failed[7] = True
+                self.lbl_preflight_banner.setText(f"⚠️ ตรวจสอบ Air Movements ไม่ผ่าน: {reason}")
+                self.lbl_preflight_banner.setStyleSheet("background-color: #3D2323; color: #E06C75; border: 1px solid #C62828;")
+        elif self.current_step_idx == 8:
+            is_valid, reason = mod.verify(self.game_ctx, candidate, self.shared_state)
+            if is_valid:
+                self.btn_next.setEnabled(True)
+                self.step_completed[8] = True
+                self.step_failed[8] = False
+                self.max_unlocked_step = max(self.max_unlocked_step, 9)
+                self.lbl_preflight_banner.setText(f"✅ {reason} [พร้อมไปยังขั้นตอนถัดไป]")
+                self.lbl_preflight_banner.setStyleSheet("background-color: #1E3A24; color: #98C379; border: 1px solid #2E7D32;")
+            else:
+                self.btn_next.setEnabled(False)
+                self.step_failed[8] = True
+                self.lbl_preflight_banner.setText(f"⚠️ ตรวจสอบ Tickrate ยังไม่ครบ 5 ช่วง: {reason}")
+                self.lbl_preflight_banner.setStyleSheet("background-color: #3D2323; color: #E06C75; border: 1px solid #C62828;")
+        elif self.current_step_idx == 9:
+            is_valid, reason = mod.verify(self.game_ctx, candidate, self.shared_state)
+            if is_valid:
+                self.btn_next.setEnabled(True)
+                self.step_completed[9] = True
+                self.step_failed[9] = False
+                self.max_unlocked_step = max(self.max_unlocked_step, 10)
+                self.lbl_preflight_banner.setText(f"✅ {reason} [พร้อมไปยังขั้นตอนถัดไป]")
+                self.lbl_preflight_banner.setStyleSheet("background-color: #1E3A24; color: #98C379; border: 1px solid #2E7D32;")
+            else:
+                self.btn_next.setEnabled(False)
+                self.step_failed[9] = True
+                self.lbl_preflight_banner.setText(f"⚠️ ตรวจสอบ DirectCCIP ไม่ผ่าน: {reason}")
+                self.lbl_preflight_banner.setStyleSheet("background-color: #3D2323; color: #E06C75; border: 1px solid #C62828;")
         else:
             is_valid, reason = mod.verify(self.game_ctx, candidate, self.shared_state)
             if is_valid:
@@ -821,6 +946,8 @@ class MainWindow(QMainWindow):
         mod = self.modules[self.current_step_idx]
         if hasattr(mod, "capture_snapshot_from_step"):
             mod.capture_snapshot_from_step(self)
+        elif hasattr(mod, "capture_air_snapshot"):
+            mod.capture_air_snapshot(self, self)
         else:
             self._on_capture_snapshot()
 
@@ -999,26 +1126,67 @@ class MainWindow(QMainWindow):
 
         vname = self.game_ctx.current_unit_name
         vtype = self.game_ctx.current_unit_type
-        snap_name = f"snapshot_{vname}_{len(self.snapshot_db.list_snapshots()) + 1}"
+        my_u = self.game_ctx.my_unit_ptr
 
         import src.utils.mul as mul
+        import struct
         scanner = self.game_ctx.scanner
         cgame = self.game_ctx.cgame_ptr
 
         live_units_data = []
+        my_unit_data = {
+            "short_name": vname,
+            "unit_id": 1,
+            "state": 0,
+            "team": 1,
+        }
+
         if scanner and cgame:
             units = mul.get_all_units(scanner, cgame)
-            for u_ptr, is_air in units:
+            # แยก ground กับ air และจัด My Unit เป็นลำดับแรกสุดของ Ground ให้ตรงกับ Step 2
+            ground_units = [u for u in units if not u[1]]
+            air_units = [u for u in units if u[1]]
+            if my_u:
+                found_idx = next((i for i, (up, _) in enumerate(ground_units) if up == my_u), None)
+                if found_idx is not None and found_idx > 0:
+                    my_tuple = ground_units.pop(found_idx)
+                    ground_units.insert(0, my_tuple)
+                elif found_idx is None:
+                    ground_units.insert(0, (my_u, False))
+
+            ordered_units = ground_units + air_units
+            for u_ptr, is_air in ordered_units:
                 dna = mul.get_unit_detailed_dna(scanner, u_ptr) or {}
-                pos = mul.get_unit_pos(scanner, u_ptr) if not is_air else [0, 0, 0]
-                live_units_data.append({
-                    "short_name": dna.get("short_name", ""),
-                    "unit_id": 1,
-                    "state": 0,
-                    "team": 1,
-                    "pos": pos,
-                    "is_ground": not is_air
-                })
+                raw_id = scanner.read_mem(u_ptr + mul.OFF_UNIT_ID, 2)
+                uid = struct.unpack("<H", raw_id)[0] if raw_id else 0
+                raw_state = scanner.read_mem(u_ptr + mul.OFF_UNIT_STATE, 2)
+                ustate = struct.unpack("<H", raw_state)[0] if raw_state else 0
+                raw_team = scanner.read_mem(u_ptr + mul.OFF_UNIT_TEAM, 1)
+                uteam = raw_team[0] if raw_team else 0
+                pos = mul.get_unit_pos(scanner, u_ptr) if not is_air else None
+                pos_list = [round(pos[0], 2), round(pos[1], 2), round(pos[2], 2)] if pos else [0, 0, 0]
+
+                is_player = (u_ptr == my_u)
+                uname = dna.get("short_name") or ("Player_Tank" if is_player else f"Unit_{len(live_units_data)+1}")
+                entry = {
+                    "short_name": uname,
+                    "unit_id": uid,
+                    "state": ustate,
+                    "team": uteam,
+                    "pos": pos_list,
+                    "is_air": is_air,
+                    "is_player": is_player,
+                    "ptr": u_ptr
+                }
+                live_units_data.append(entry)
+                if is_player:
+                    my_unit_data = {
+                        "short_name": uname,
+                        "unit_id": uid,
+                        "state": ustate,
+                        "team": uteam,
+                        "pos": pos_list,
+                    }
 
         # Read live ballistics if available
         dyn_sp, dyn_mass, dyn_cal_mm, dyn_cd = 0.0, 0.0, 0.0, 0.0
@@ -1028,49 +1196,70 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
 
-        data_dict = {
-            "my_unit": {
-                "short_name": vname,
-                "unit_id": 1,
-                "state": 0,
-                "team": 1,
-            },
-            "all_units": live_units_data,
-            "ballistics": {
-                "speed": round(float(dyn_sp), 2) if dyn_sp > 50.0 else 795.0,
-                "mass": round(float(dyn_mass), 3) if dyn_mass > 0.0 else 9.2,
-                "caliber": round(float(dyn_cal_mm) / 1000.0, 4) if dyn_cal_mm > 0.0 else 0.085,
-                "cx": round(float(dyn_cd), 4) if dyn_cd > 0.0 else 0.32,
-                "max_distance": 10000.0,
-            },
-            "bbox": {
-                "units": [
-                    {
-                        "short_name": vname,
-                        "dim": [3.0, 2.5, 6.0]
-                    }
-                ]
-            }
+        ballistics_dict = {
+            "speed": round(float(dyn_sp), 2) if dyn_sp > 50.0 else 795.0,
+            "mass": round(float(dyn_mass), 3) if dyn_mass > 0.0 else 9.2,
+            "caliber": round(float(dyn_cal_mm) / 1000.0, 4) if dyn_cal_mm > 0.0 else 0.085,
+            "cx": round(float(dyn_cd), 4) if dyn_cd > 0.0 else 0.32,
+            "max_distance": 10000.0,
         }
 
-        # Confirmation dialog before saving snapshot
-        existing_snaps = [s for s in self.snapshot_db.get_all_snapshots() if s.get("vehicle_name") == vname or vname in s.get("vehicle_name", "")]
+        bbox_dict = {
+            "units": [
+                {
+                    "short_name": vname,
+                    "dim": [3.0, 2.5, 6.0]
+                }
+            ]
+        }
+
+        # -------------------------------------------------------------
+        # 🧬 Smart Merge กับ Snapshot เดิมเพื่อไม่ให้ข้อมูล All Units พัง
+        # -------------------------------------------------------------
+        existing_snaps = [s for s in self.snapshot_db.get_all_snapshots() if is_unit_matched(s.get("vehicle_name", ""), vname)]
         if existing_snaps:
-            confirm_title = "ยืนยันการบันทึก Snapshot (Re-snap / New)"
+            target_snap = existing_snaps[-1]
+            snap_name = target_snap["name"]
+            data_dict = target_snap.get("data", {}).copy()
+
+            # อัปเดต my_unit เสมอ
+            data_dict["my_unit"] = my_unit_data
+
+            # อัปเดต all_units เฉพาะเมื่อของใหม่มีคุณภาพครบถ้วน หรือของเดิมว่างเปล่า
+            old_all_units = data_dict.get("all_units", [])
+            has_good_old_units = any("is_air" in u for u in old_all_units)
+            if live_units_data:
+                data_dict["all_units"] = live_units_data
+            elif not has_good_old_units:
+                data_dict["all_units"] = live_units_data
+
+            if "ballistics" not in data_dict or not data_dict["ballistics"]:
+                data_dict["ballistics"] = ballistics_dict
+            if "bbox" not in data_dict or not data_dict["bbox"]:
+                data_dict["bbox"] = bbox_dict
+
+            confirm_title = "ยืนยันการอัปเดต Snapshot (Smart Re-snap)"
             confirm_msg = (
-                f"พบ Snapshot ของยูนิต '{vname}' อยู่ในระบบแล้ว ({len(existing_snaps)} รายการ)\n\n"
-                f"ต้องการบันทึกจับภาพ Snapshot ใหม่ '{snap_name}' ใช่หรือไม่?\n"
+                f"พบ Snapshot เดิมของยูนิต '{vname}' ({snap_name})\n\n"
+                f"ต้องการอัปเดตข้อมูล Snapshot เดิมใช่หรือไม่?\n"
                 f"• ยูนิต: {vname} ({vtype})\n"
-                f"• ยูนิตในแมพที่ตรวจพบ: {len(live_units_data)} ยูนิต\n"
-                f"• ขีปนาวุธตรวจพบ: Speed={data_dict['ballistics']['speed']} m/s, Caliber={data_dict['ballistics']['caliber']*1000:.1f} mm"
+                f"• ยูนิตในแมพ: {len(data_dict.get('all_units', []))} ยูนิต (ตรวจจับ Air/Ground ชัดเจน)\n"
+                f"• ขีปนาวุธ: Speed={data_dict.get('ballistics', {}).get('speed')} m/s"
             )
         else:
+            snap_name = f"snapshot_{vname}_{len(self.snapshot_db.list_snapshots()) + 1}"
+            data_dict = {
+                "my_unit": my_unit_data,
+                "all_units": live_units_data,
+                "ballistics": ballistics_dict,
+                "bbox": bbox_dict
+            }
             confirm_title = "ยืนยันการบันทึก Snapshot ใหม่"
             confirm_msg = (
                 f"ต้องการบันทึกจับภาพ Snapshot ใหม่ '{snap_name}' ใช่หรือไม่?\n\n"
                 f"• ยูนิต: {vname} ({vtype})\n"
                 f"• ยูนิตในแมพที่ตรวจพบ: {len(live_units_data)} ยูนิต\n"
-                f"• ขีปนาวุธตรวจพบ: Speed={data_dict['ballistics']['speed']} m/s, Caliber={data_dict['ballistics']['caliber']*1000:.1f} mm"
+                f"• ขีปนาวุธตรวจพบ: Speed={ballistics_dict['speed']} m/s"
             )
 
         reply = QMessageBox.question(self, confirm_title, confirm_msg, QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
