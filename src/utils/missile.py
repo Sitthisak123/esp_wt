@@ -598,11 +598,11 @@ class MissileScanner:
         # All real unguided rockets (S-8, Hydra, Tiny Tim, etc.) HAVE proper .blk names in memory.
         # If an entity has NO weapon string in memory AND NO guidance struct:
         # It is an internal engine dummy node, particle emitter, debris, or memory garbage -> REJECT!
-        if not name:
-            if speed > 100.0 and state in (0, 1, 2, 3) and _is_valid_ptr(guid):
-                name = "guided_missile.blk"
-            else:
-                return None
+        # if not name:
+        #     if speed > 100.0 and state in (0, 1, 2, 3) and _is_valid_ptr(guid):
+        #         name = "guided_missile.blk"
+        #     else:
+        #         return None
         
         # 🚫 FINAL SAFETY FILTER: Ensure no countermeasure name ever passes through
         name_lower = name.lower()
