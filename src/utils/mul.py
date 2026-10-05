@@ -60,8 +60,15 @@ OFF_AIR_UNITS       = (0x310, True)
 OFF_AIR_MOVEMENT    = 0x0018      # 🎯 Air-specific movement ptr from air kinematics dumpers (Legacy net)
 OFF_AIR_VEL         = 0x0318      # 🎯 Velocity (FLOAT Vector 12-byte)
 OFF_AIR_OMEGA       = 0x0550      # 🌪️ Angular Velocity (Updated 2026-09: 0x0550 FLOAT vec3)
-OFF_AIR_HIGH_TICK_MOVEMENT = 0x20F0  # 🚀 High-Tick Target Air Movement pointer (41-43 Hz 3D World Vec)
-OFF_AIR_HIGH_TICK_VEL      = 0x07C0  # 🚀 High-Tick Air 3D Velocity (FLOAT vec3)
+OFF_AIR_HIGH_TICK_MOVEMENT = 0x24C0  # 🚀 Universal High-Tick Air Movement pointer (0x24C0, ~44-60 Hz)
+OFF_AIR_HIGH_TICK_VEL      = 0x0E90  # 🚀 Universal High-Tick Air Speed (SCALAR FLOAT at 0x24C0 + 0x0E90, ~44-48 Hz)
+OFF_AIR_HIGH_TICK_VEC3     = 0x17D8  # 🚀 Universal High-Tick Air 3D World Vector (0x17D8 primary ~44-60 Hz, 100% Match)
+OFF_AIR_HIGH_TICK_VEC3_CANDS = (0x17D8, 0x1D08, 0x2310, 0x2350, 0x2390, 0x2410, 0x2450, 0x1EBC)
+OFF_AIR_HIGH_TICK_POS_BUF  = 0x01A8  # 🚀 Client Interpolation Position Buffer (0x24C0 + 0x01A8, ~46.4 Hz)
+OFF_AIR_TARGET_HIGH_TICK_MOVEMENT = 0x20F0  # 🚀 High-Tick Target Air Movement pointer (41-60 Hz)
+OFF_AIR_TARGET_HIGH_TICK_VEL      = 0x07C0  # 🚀 High-Tick Air 3D Velocity (FLOAT vec3 at 0x20F0 + 0x07C0)
+OFF_AIR_ALT_HIGH_TICK_MOVEMENT    = OFF_AIR_TARGET_HIGH_TICK_MOVEMENT
+OFF_AIR_ALT_HIGH_TICK_VEL         = OFF_AIR_TARGET_HIGH_TICK_VEL
 OFF_MY_AIR_VEL      = 0x0068      # My air velocity: DOUBLE vec3 at move_ptr + 0x0068 (47.5Hz)
 OFF_MY_AIR_MOVEMENT = 0x0D48      # My air movement pointer (Updated 2026-09: 0x0D48 / 0x0D50)
 OFF_MY_AIR_OMEGA    = 0x0098      # 🌪️ My air angular velocity: DOUBLE vec3 at move_ptr + 0x0098 (Updated 2026-09)
@@ -484,16 +491,14 @@ VELOCITY_PROFILES = {
     "air": {
         "requested_label": "AIR",
         "primary": {
-            "label": "AIR_TARGET_HIGH_TICK",
+            "label": "AIR_HIGH_TICK_VEC3_17D8",
             "mov_off": lambda: OFF_AIR_HIGH_TICK_MOVEMENT,
-            "vel_off": lambda: OFF_AIR_HIGH_TICK_VEL,
+            "vel_off": lambda: OFF_AIR_HIGH_TICK_VEC3,
             "fmt": "fff",
             "max_speed": 15000.0,
         },
         "fallbacks": [
-            {"label": "AIR_UNIVERSAL_HIGH_TICK", "mov_off": lambda: 0x24C0, "vel_off": lambda: 0x0E90, "fmt": "fff", "max_speed": 15000.0},
-            {"label": "AIR_PLAYER", "mov_off": lambda: OFF_MY_AIR_MOVEMENT, "vel_off": lambda: OFF_MY_AIR_VEL, "fmt": "ddd", "max_speed": 15000.0},
-            {"label": "AIR_LEGACY_NET", "mov_off": lambda: OFF_AIR_MOVEMENT, "vel_off": lambda: OFF_AIR_VEL, "fmt": "fff", "max_speed": 15000.0},
+            {"label": "AIR_HIGH_TICK_SPEED", "mov_off": lambda: OFF_AIR_HIGH_TICK_MOVEMENT, "vel_off": lambda: OFF_AIR_HIGH_TICK_VEL, "fmt": "fff", "max_speed": 15000.0},
         ],
     },
     "ground": {
@@ -1870,13 +1875,12 @@ def get_unit_detailed_dna(scanner, u_ptr):
 # ==========================================
 def get_air_velocity_detailed(scanner, u_ptr):
     """
-    ดึงข้อมูล Air Velocity แบบละเอียดทุกช่องทาง (Candidates):
-    1. 🚀 Target High-Tick (41Hz 3D World Vec): OFF_AIR_HIGH_TICK_MOVEMENT (0x20F0) -> (0x07C0, 0x0CF0, 0x0EA4) Float
-    2. 🚀 Universal High-Tick (39-46Hz): 0x24C0 -> 0x0E90 Float
-    3. 🌟 Local Player High-Tick (57.5Hz): OFF_MY_AIR_MOVEMENT (0x0D48 / 0x0D50) -> 0x0068 Double
-    4. 🚀 Target High-Tick Alt 2 (43Hz): 0x14B8 -> 0x0F48 Float
-    5. ⚪ Legacy Network Fallback (0.1-5Hz): OFF_AIR_MOVEMENT (0x0018) -> 0x0318 Float
-
+    ดึงข้อมูล Air Velocity โดยใช้เฉพาะ Single Authority Movement Pointer:
+    🚀 Universal High-Tick (44-60 Hz): OFF_AIR_HIGH_TICK_MOVEMENT (0x24C0)
+       - World 3D Vector:   +0x17D8 (ความถี่ 44-60 Hz, คะแนน 100% ตรงกับ Ground Truth)
+       - AirSpeed (Scalar): +0x0E90 (ความถี่ 44-48 Hz)
+       - Position Buffer:   +0x01A8 (ความถี่ 46.4 Hz, พิกัดตำแหน่งในบัฟเฟอร์)
+    
     คืนค่า: ((vx, vy, vz), info_dict)
     """
     info = {
@@ -1890,94 +1894,69 @@ def get_air_velocity_detailed(scanner, u_ptr):
     }
 
     try:
-        # --- 1. Target High-Tick (0x20F0) ---
+        # --- Single Authority: Universal High-Tick Move (0x24C0) Only ---
         move_raw = scanner.read_mem(u_ptr + OFF_AIR_HIGH_TICK_MOVEMENT, 8)
         if move_raw and len(move_raw) == 8:
             m_ptr = struct.unpack("<Q", move_raw)[0]
             if is_valid_ptr(m_ptr):
-                for v_off, key in ((OFF_AIR_HIGH_TICK_VEL, "0x20F0_0x07C0"), (0x0CF0, "0x20F0_0x0CF0"), (0x0EA4, "0x20F0_0x0EA4")):
-                    v_raw = scanner.read_mem(m_ptr + v_off, 12)
-                    if v_raw and len(v_raw) == 12:
-                        vx, vy, vz = struct.unpack("<fff", v_raw)
-                        if all(math.isfinite(x) and abs(x) < 2500.0 for x in (vx, vy, vz)):
-                            info["all_raw"][key] = (vx, vy, vz)
-                            if info["source"] == "none" and any(abs(x) > 0.05 for x in (vx, vy, vz)):
-                                info["source"] = key
-                                info["move_off"] = OFF_AIR_HIGH_TICK_MOVEMENT
-                                info["vel_off"] = v_off
-                                info["move_ptr"] = m_ptr
-                                info["chosen_vel"] = (vx, vy, vz)
+                # 0. บันทึก Position Buffer 0x01A8
+                pos_raw = scanner.read_mem(m_ptr + OFF_AIR_HIGH_TICK_POS_BUF, 12)
+                if pos_raw and len(pos_raw) == 12:
+                    px, py, pz = struct.unpack("<fff", pos_raw)
+                    if all(math.isfinite(x) for x in (px, py, pz)):
+                        info["all_raw"]["0x24C0_0x01A8"] = (px, py, pz)
 
-        # --- 2. Universal High-Tick (0x24C0) ---
-        move_raw = scanner.read_mem(u_ptr + 0x24C0, 8)
-        if move_raw and len(move_raw) == 8:
-            m_ptr = struct.unpack("<Q", move_raw)[0]
-            if is_valid_ptr(m_ptr):
-                v_raw = scanner.read_mem(m_ptr + 0x0E90, 12)
-                if v_raw and len(v_raw) == 12:
-                    vx, vy, vz = struct.unpack("<fff", v_raw)
-                    if all(math.isfinite(x) and abs(x) < 2500.0 for x in (vx, vy, vz)):
-                        info["all_raw"]["0x24C0_0x0E90"] = (vx, vy, vz)
-                        if info["source"] == "none" and any(abs(x) > 0.05 for x in (vx, vy, vz)):
-                            info["source"] = "0x24C0_0x0E90"
-                            info["move_off"] = 0x24C0
-                            info["vel_off"] = 0x0E90
-                            info["move_ptr"] = m_ptr
-                            info["chosen_vel"] = (vx, vy, vz)
+                # 1. อ่าน AirSpeed Scalar Float จาก 0x0E90 (ความถี่สูงสุด ~44 - 48 Hz)
+                speed_scalar = 0.0
+                raw_speed = scanner.read_mem(m_ptr + OFF_AIR_HIGH_TICK_VEL, 4)
+                if raw_speed and len(raw_speed) == 4:
+                    s_val = struct.unpack("<f", raw_speed)[0]
+                    if math.isfinite(s_val) and 0.0 < abs(s_val) < 2500.0:
+                        speed_scalar = abs(s_val)
+                        info["all_raw"]["0x24C0_0x0E90"] = (speed_scalar, 0.0, 0.0)
 
-        # --- 3. Local Player High-Tick (0x0D48 / 0x0D50 Double) ---
-        for off_mov in (OFF_MY_AIR_MOVEMENT, 0x0D50, 0x0D28, 0x0D10):
-            move_raw = scanner.read_mem(u_ptr + off_mov, 8)
-            if move_raw and len(move_raw) == 8:
-                m_ptr = struct.unpack("<Q", move_raw)[0]
-                if is_valid_ptr(m_ptr):
-                    v_raw = scanner.read_mem(m_ptr + OFF_MY_AIR_VEL, 24)
-                    if v_raw and len(v_raw) == 24:
-                        vx, vy, vz = struct.unpack("<ddd", v_raw)
-                        if all(math.isfinite(x) and abs(x) < 2500.0 for x in (vx, vy, vz)):
-                            info["all_raw"]["0x0D48_0x0068"] = (vx, vy, vz)
-                            if info["source"] == "none" and any(abs(x) > 0.05 for x in (vx, vy, vz)):
-                                info["source"] = "0x0D48_0x0068"
-                                info["move_off"] = off_mov
-                                info["vel_off"] = OFF_MY_AIR_VEL
-                                info["move_ptr"] = m_ptr
-                                info["vel_type"] = "DOUBLE"
-                                info["chosen_vel"] = (vx, vy, vz)
-                            break
+                # 2. อ่าน World 3D Velocity Vector จาก Candidate Offsets ภายใต้ 0x24C0
+                v_3d = None
+                v3_found_off = 0
+                for v_cand_off in OFF_AIR_HIGH_TICK_VEC3_CANDS:
+                    v_3d_raw = scanner.read_mem(m_ptr + v_cand_off, 12)
+                    if v_3d_raw and len(v_3d_raw) == 12:
+                        v3x, v3y, v3z = struct.unpack("<fff", v_3d_raw)
+                        if all(math.isfinite(x) and abs(x) < 2500.0 for x in (v3x, v3y, v3z)):
+                            mag = math.sqrt(v3x**2 + v3y**2 + v3z**2)
+                            info["all_raw"][f"0x24C0_0x{v_cand_off:04X}"] = (v3x, v3y, v3z)
+                            if mag > 0.05:
+                                # หากขนาดความเร็วใกล้เคียง speed_scalar จาก 0x0E90 ให้เลือกทันที
+                                if speed_scalar > 0.1 and abs(mag - speed_scalar) <= max(10.0, speed_scalar * 0.35):
+                                    v_3d = (v3x, v3y, v3z)
+                                    v3_found_off = v_cand_off
+                                    break
+                                elif v_3d is None:
+                                    v_3d = (v3x, v3y, v3z)
+                                    v3_found_off = v_cand_off
 
-        # --- 4. Target High-Tick Alt 2 (0x14B8) ---
-        move_raw = scanner.read_mem(u_ptr + 0x14B8, 8)
-        if move_raw and len(move_raw) == 8:
-            m_ptr = struct.unpack("<Q", move_raw)[0]
-            if is_valid_ptr(m_ptr):
-                v_raw = scanner.read_mem(m_ptr + 0x0F48, 12)
-                if v_raw and len(v_raw) == 12:
-                    vx, vy, vz = struct.unpack("<fff", v_raw)
-                    if all(math.isfinite(x) and abs(x) < 2500.0 for x in (vx, vy, vz)):
-                        info["all_raw"]["0x14B8_0x0F48"] = (vx, vy, vz)
-                        if info["source"] == "none" and any(abs(x) > 0.05 for x in (vx, vy, vz)):
-                            info["source"] = "0x14B8_0x0F48"
-                            info["move_off"] = 0x14B8
-                            info["vel_off"] = 0x0F48
-                            info["move_ptr"] = m_ptr
-                            info["chosen_vel"] = (vx, vy, vz)
+                # 3. รวมเวกเตอร์ทิศทาง 3 มิติเข้ากับขนาดความเร็ว High-Tick 0x0E90
+                if v_3d is not None:
+                    v3x, v3y, v3z = v_3d
+                    mag = math.sqrt(v3x**2 + v3y**2 + v3z**2)
+                    if speed_scalar > 0.1 and mag > 0.01:
+                        # รักษาทิศทาง 3 มิติใน World Space พร้อมปรับขนาดความเร็วตาม 0x0E90 (High-Tick 46+ Hz)
+                        scale = speed_scalar / mag
+                        final_vel = (v3x * scale, v3y * scale, v3z * scale)
+                    else:
+                        final_vel = v_3d
 
-        # --- 5. Legacy Fallback (0x0018) ---
-        move_raw = scanner.read_mem(u_ptr + OFF_AIR_MOVEMENT, 8)
-        if move_raw and len(move_raw) == 8:
-            m_ptr = struct.unpack("<Q", move_raw)[0]
-            if is_valid_ptr(m_ptr):
-                v_raw = scanner.read_mem(m_ptr + OFF_AIR_VEL, 12)
-                if v_raw and len(v_raw) == 12:
-                    vx, vy, vz = struct.unpack("<fff", v_raw)
-                    if all(math.isfinite(x) and abs(x) < 2500.0 for x in (vx, vy, vz)):
-                        info["all_raw"]["0x0018_0x0318"] = (vx, vy, vz)
-                        if info["source"] == "none" and any(abs(x) > 0.05 for x in (vx, vy, vz)):
-                            info["source"] = "0x0018_0x0318"
-                            info["move_off"] = OFF_AIR_MOVEMENT
-                            info["vel_off"] = OFF_AIR_VEL
-                            info["move_ptr"] = m_ptr
-                            info["chosen_vel"] = (vx, vy, vz)
+                    info["source"] = f"0x24C0_0x{v3_found_off:04X}_high_tick"
+                    info["move_off"] = OFF_AIR_HIGH_TICK_MOVEMENT
+                    info["vel_off"] = v3_found_off
+                    info["move_ptr"] = m_ptr
+                    info["chosen_vel"] = final_vel
+                elif speed_scalar > 0.0:
+                    info["source"] = "0x24C0_0x0E90_scalar"
+                    info["move_off"] = OFF_AIR_HIGH_TICK_MOVEMENT
+                    info["vel_off"] = OFF_AIR_HIGH_TICK_VEL
+                    info["move_ptr"] = m_ptr
+                    info["chosen_vel"] = (speed_scalar, 0.0, 0.0)
 
         return info["chosen_vel"], info
     except Exception:

@@ -346,8 +346,8 @@ class TargetWatchSession:
         self.kin_omg = KinematicOmegaTracker()
         # 3. Raw Net Omega (Move_0x0018 + 0x0550 Float) - Local buffer
         self.net_omg = ChannelTracker("Raw Net Omega (0x0550)", OFF_AIR_OMEGA, "FLOAT", "rad/s", lambda v: vec_mag(v))
-        # 4. Hi-Tick Velocity (Move_0x20F0 + 0x07C0 Float, 41Hz)
-        self.hi_vel  = ChannelTracker("Hi AirVEL (0x20F0)", OFF_AIR_HIGH_TICK_VEL, "FLOAT", "km/h", lambda v: vec_mag(v) * 3.6)
+        # 4. Hi-Tick Velocity (Move_0x24C0 + 0x0E90 Float, ~42-60Hz)
+        self.hi_vel  = ChannelTracker("Hi AirVEL (0x24C0/0x0E90)", OFF_AIR_HIGH_TICK_VEL, "FLOAT", "km/h", lambda v: vec_mag(v) * 3.6)
 
         # Flight State
         self.cruising_count = 0
