@@ -72,6 +72,12 @@ class MainWindow(QMainWindow):
             "9. getTickrate", "10. DirectCCIP", "11. GetRockets", "12. Rocket"
         ]
 
+        # Re-match & Vehicle Change Tracking
+        self._last_spawned_unit_ptr = 0
+        self._last_spawned_unit_name = ""
+        self._last_cgame_ptr = 0
+        self._prompted_unknown_unit = ""
+
         # UI Setup
         self._init_ui()
 
@@ -512,6 +518,10 @@ class MainWindow(QMainWindow):
         # Check Preflight Guard & Unit Binding
         self.game_ctx.refresh()
         self.shared_state["snapshot_db"] = self.snapshot_db
+        self.shared_state["cgame_ptr"] = self.game_ctx.cgame_ptr
+        self.shared_state["my_unit_ptr"] = self.game_ctx.my_unit_ptr
+        self.shared_state["my_unit_name"] = self.game_ctx.current_unit_name
+        self.shared_state["my_unit_type"] = self.game_ctx.current_unit_type
         self._refresh_unit_binding_ui(reload_step=False)
         ok, msg = mod.check_preflight(self.game_ctx, self.snapshot_db)
 
@@ -567,6 +577,12 @@ class MainWindow(QMainWindow):
 
         # Rework transition step: Hide split_widget so no stale GroundMove tables are visible
         is_transition = (getattr(mod, "step_id", "") == "air_unit_transition")
+        # Configure table headers and analysis mode for custom modules (e.g. Step 9)
+        if hasattr(self.split_widget, "set_diff_header_labels"):
+            custom_headers = getattr(mod, "custom_table_headers", None)
+            self.split_widget.set_diff_header_labels(custom_headers)
+            self.split_widget.set_analysis_mode(getattr(mod, "is_analysis_mode", False))
+
         self.split_widget.setVisible(not is_transition)
         if is_transition:
             self.split_widget.set_candidates([])
@@ -940,6 +956,11 @@ class MainWindow(QMainWindow):
         self._update_navbar_appearance()
 
     def _on_rescan_clicked(self):
+        self.game_ctx.refresh(force=True)
+        mod = self.modules[self.current_step_idx]
+        mod.candidates = []
+        mod.selected_candidate = None
+        mod.comparison_data = []
         self._run_scan_for_current_step()
 
     def _on_quick_add_snap_clicked(self):
@@ -1089,6 +1110,32 @@ class MainWindow(QMainWindow):
         self.game_ctx.refresh()
         self.lbl_game_status.setText(f"🎮 สถานะเกม: {self.game_ctx.cached_status}")
 
+        cur_u = self.game_ctx.my_unit_ptr
+        cur_name = (self.game_ctx.current_unit_name or "").strip()
+        cur_cgame = self.game_ctx.cgame_ptr
+        is_spawned = bool(cur_u and cur_name and cur_name not in ("Unknown", "None (In Hangar / Not Spawned)"))
+
+        if is_spawned:
+            rematch_detected = False
+            # ตรวจจับเมื่อผู้เล่นเพิ่ง Spawn เข้าแมตช์ใหม่หลังจากเคยอยู่ใน Hangar หรือสลับพาหนะ/เปลี่ยน CGame
+            if not self._last_spawned_unit_ptr:
+                rematch_detected = True
+            elif (cur_u != self._last_spawned_unit_ptr) or (cur_cgame != self._last_cgame_ptr):
+                rematch_detected = True
+            elif self._last_spawned_unit_name and cur_name != self._last_spawned_unit_name:
+                rematch_detected = True
+
+            self._last_spawned_unit_ptr = cur_u
+            self._last_spawned_unit_name = cur_name
+            self._last_cgame_ptr = cur_cgame
+
+            if rematch_detected:
+                self._handle_rematch_event(cur_u, cur_name, cur_cgame)
+        else:
+            # อยู่ใน Hangar หรือยังไม่เกิดตัว
+            self._last_spawned_unit_ptr = 0
+            self._prompted_unknown_unit = ""
+
         # Update preflight button states if in repair mode
         if self.current_mode == "repair":
             self._refresh_unit_binding_ui(reload_step=False)
@@ -1101,6 +1148,61 @@ class MainWindow(QMainWindow):
                 self.lbl_preflight_banner.setText(f"⚠️ เงื่อนไขยังไม่พร้อม: {msg}")
                 self.lbl_preflight_banner.setStyleSheet("background-color: #3D2323; color: #E06C75; border: 1px solid #C62828;")
                 self._update_navbar_appearance()
+
+    def _handle_rematch_event(self, cur_u, cur_name, cur_cgame):
+        # 1. ตรวจสอบความถูกต้องของ CGame และอัปเดต shared_state ให้มีค่าพอยเตอร์สดใหม่ของแมตช์นี้เสมอ
+        if not cur_cgame or (self.game_ctx.scanner and not mul.is_valid_ptr(mul._read_ptr(self.game_ctx.scanner, cur_cgame))):
+            self.game_ctx.refresh(force=True)
+            cur_cgame = self.game_ctx.cgame_ptr
+            cur_u = self.game_ctx.my_unit_ptr
+            cur_name = (self.game_ctx.current_unit_name or "").strip()
+
+        self.shared_state["my_unit_ptr"] = cur_u
+        self.shared_state["cgame_ptr"] = cur_cgame
+        self.shared_state["my_unit_name"] = cur_name
+        self.shared_state["my_unit_type"] = self.game_ctx.current_unit_type
+
+        # 2. ล้าง Cached Candidates ของทุกขั้นตอน เพื่อบังคับให้สแกนหน่วยความจำสดใหม่
+        for m in self.modules:
+            m.candidates = []
+            m.selected_candidate = None
+            m.comparison_data = []
+
+        # 3. ตรวจสอบว่าในฐานข้อมูลมี Snapshot ของพาหนะใหม่นี้หรือไม่
+        all_snaps = self.snapshot_db.get_all_snapshots()
+        matching_snap = next((s for s in all_snaps if is_unit_matched(s.get("vehicle_name", ""), cur_name)), None)
+
+        if matching_snap:
+            # สลับการผูกยูนิตไปยังพาหนะใหม่อัตโนมัติ (Auto-Switch & Bind)
+            self.snapshot_db.set_binded_unit(cur_name)
+            self._refresh_unit_binding_ui(reload_step=False)
+
+            # Re-scan ขั้นตอนปัจจุบันทันที
+            if self.current_mode == "repair":
+                self._run_scan_for_current_step()
+                self.lbl_preflight_banner.setText(
+                    f"🔄 ตรวจพบการเกิดใหม่ (Re-match): '{cur_name}' | เชื่อมโยง Snapshot '{matching_snap['name']}' และ Re-scan เรียบร้อยแล้ว"
+                )
+                self.lbl_preflight_banner.setStyleSheet("background-color: #1E3A24; color: #98C379; border: 1px solid #2E7D32;")
+        else:
+            # พาหนะใหม่ยังไม่มี Snapshot -> แสดง Pop-up Dialog ถามผู้ใช้ทันที
+            if getattr(self, "_prompted_unknown_unit", "") != cur_name:
+                self._prompted_unknown_unit = cur_name
+                reply = QMessageBox.question(
+                    self,
+                    "🚗 ตรวจพบพาหนะใหม่ (New Vehicle Spawned)",
+                    f"ตรวจพบว่าคุณเปลี่ยนพาหนะเป็น '{cur_name}' ({self.game_ctx.current_unit_type})\n"
+                    f"แต่ยังไม่มีข้อมูล Snapshot บันทึกอยู่ในระบบ\n\n"
+                    f"ต้องการสร้าง Snapshot ใหม่สำหรับ '{cur_name}' เดี๋ยวนี้หรือไม่?",
+                    QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.Yes
+                )
+                if reply == QMessageBox.Yes:
+                    self._on_capture_snapshot()
+                else:
+                    self._refresh_unit_binding_ui(reload_step=False)
+                    if self.current_mode == "repair":
+                        self._run_scan_for_current_step()
 
     # ===================================================
     # Snapshot Mode Methods
@@ -1143,18 +1245,33 @@ class MainWindow(QMainWindow):
 
         if scanner and cgame:
             units = mul.get_all_units(scanner, cgame)
-            # แยก ground กับ air และจัด My Unit เป็นลำดับแรกสุดของ Ground ให้ตรงกับ Step 2
+            # แยก ground กับ air และจัด My Unit เป็นลำดับแรกสุดของกลุ่มตนเองให้ตรงกับ Step 2
             ground_units = [u for u in units if not u[1]]
             air_units = [u for u in units if u[1]]
-            if my_u:
-                found_idx = next((i for i, (up, _) in enumerate(ground_units) if up == my_u), None)
-                if found_idx is not None and found_idx > 0:
-                    my_tuple = ground_units.pop(found_idx)
-                    ground_units.insert(0, my_tuple)
-                elif found_idx is None:
-                    ground_units.insert(0, (my_u, False))
 
-            ordered_units = ground_units + air_units
+            is_player_air = (str(vtype).upper() == "AIR")
+            if not is_player_air and my_u and scanner:
+                try:
+                    kind = mul.get_unit_kind_from_info(scanner, my_u)
+                    if kind == "air" or any(u[0] == my_u for u in air_units):
+                        is_player_air = True
+                except Exception:
+                    pass
+
+            if my_u:
+                if is_player_air:
+                    ground_units = [u for u in ground_units if u[0] != my_u]
+                    air_units = [u for u in air_units if u[0] != my_u]
+                    air_units.insert(0, (my_u, True))
+                    ordered_units = air_units + ground_units
+                else:
+                    air_units = [u for u in air_units if u[0] != my_u]
+                    ground_units = [u for u in ground_units if u[0] != my_u]
+                    ground_units.insert(0, (my_u, False))
+                    ordered_units = ground_units + air_units
+            else:
+                ordered_units = (air_units + ground_units) if is_player_air else (ground_units + air_units)
+
             for u_ptr, is_air in ordered_units:
                 dna = mul.get_unit_detailed_dna(scanner, u_ptr) or {}
                 raw_id = scanner.read_mem(u_ptr + mul.OFF_UNIT_ID, 2)
@@ -1163,11 +1280,12 @@ class MainWindow(QMainWindow):
                 ustate = struct.unpack("<H", raw_state)[0] if raw_state else 0
                 raw_team = scanner.read_mem(u_ptr + mul.OFF_UNIT_TEAM, 1)
                 uteam = raw_team[0] if raw_team else 0
-                pos = mul.get_unit_pos(scanner, u_ptr) if not is_air else None
+                pos = mul.get_unit_pos(scanner, u_ptr)
                 pos_list = [round(pos[0], 2), round(pos[1], 2), round(pos[2], 2)] if pos else [0, 0, 0]
 
                 is_player = (u_ptr == my_u)
-                uname = dna.get("short_name") or ("Player_Tank" if is_player else f"Unit_{len(live_units_data)+1}")
+                default_name = "Player_Air" if (is_player and is_player_air) else ("Player_Tank" if is_player else f"Unit_{len(live_units_data)+1}")
+                uname = dna.get("short_name") or default_name
                 entry = {
                     "short_name": uname,
                     "unit_id": uid,
@@ -1186,6 +1304,8 @@ class MainWindow(QMainWindow):
                         "state": ustate,
                         "team": uteam,
                         "pos": pos_list,
+                        "is_air": is_player_air,
+                        "unit_type": "air" if is_player_air else "ground"
                     }
 
         # Read live ballistics if available

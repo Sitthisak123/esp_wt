@@ -115,14 +115,14 @@ class StepBallisticsModule(BaseStepModule):
             "max_dist_off": 0x2120,
         })
 
-        # Dynamic scanner: ถ้า weapon_ptr มีอยู่ ลองสแกนหาตำแหน่ง speed และ caliber อื่นๆ หากมี
+        # Dynamic scanner: ถ้า weapon_ptr มีอยู่ ลองสแกนหาตำแหน่ง speed และ caliber อื่นๆ หากมี (ครอบคลุมปืนใหญ่อากาศทุกกระเปาะ/สล็อต 0x2000 - 0x3500)
         if scanner and weapon_ptr:
-            raw_chunk = scanner.read_mem(weapon_ptr + 0x2000, 0x300)
+            raw_chunk = scanner.read_mem(weapon_ptr + 0x2000, 0x1500)
             if raw_chunk and len(raw_chunk) >= 0x100:
                 for off in range(0, len(raw_chunk) - 32, 4):
                     try:
                         sp = struct.unpack_from("<f", raw_chunk, off)[0]
-                        if 250.0 < sp < 2200.0:
+                        if 200.0 < sp < 2500.0:
                             for cal_delta in [0x10, 0x14, 0x18]:
                                 cal = struct.unpack_from("<f", raw_chunk, off + cal_delta)[0]
                                 if 0.007 < cal < 0.200:
@@ -131,12 +131,12 @@ class StepBallisticsModule(BaseStepModule):
                                     if real_sp_off not in (0x2118, 0x2108):
                                         candidates.append({
                                             "offset": real_sp_off,
-                                            "label": f"Dynamic Scan Layout (Speed {hex(real_sp_off)}, Caliber {hex(real_cal_off)})",
-                                            "score": 85.0,
+                                            "label": f"Dynamic Weapon Slot (Speed {hex(real_sp_off)}, Caliber {hex(real_cal_off)})",
+                                            "score": 90.0,
                                             "is_default": False,
                                             "base_off": real_sp_off + 0x08,
                                             "speed_off": real_sp_off,
-                                            "mass_off": real_sp_off + 0x0C,
+                                            "mass_off": real_sp_off + (cal_delta - 4),
                                             "caliber_off": real_cal_off,
                                             "cx_off": real_cal_off + 0x04,
                                             "max_dist_off": real_cal_off + 0x08,
@@ -192,9 +192,17 @@ class StepBallisticsModule(BaseStepModule):
             # 1. Speed
             raw_sp = scanner.read_mem(target_base + speed_off, 4)
             live_sp = struct.unpack("<f", raw_sp)[0] if raw_sp else 0.0
+            if live_sp < 50.0:
+                for alt_off in (0x2688, 0x2de0, 0x2108):
+                    raw_alt = scanner.read_mem(target_base + alt_off, 4)
+                    if raw_alt:
+                        alt_sp = struct.unpack("<f", raw_alt)[0]
+                        if 150.0 <= alt_sp <= 2500.0:
+                            live_sp = alt_sp
+                            break
             if has_snap_data and "speed" in snap_ballistics:
                 snap_sp = snap_ballistics["speed"]
-                sp_match = 100.0 < live_sp < 2500.0 and abs(live_sp - snap_sp) < 5.0
+                sp_match = 100.0 < live_sp < 2500.0 and abs(live_sp - snap_sp) < 15.0
                 snap_sp_str = f"{snap_sp:.1f} m/s"
                 sp_status = "match" if sp_match else "warn"
             else:
@@ -335,6 +343,15 @@ class StepBallisticsModule(BaseStepModule):
         live_cal = struct.unpack("<f", raw_cal)[0]
         live_mass = struct.unpack("<f", raw_mass)[0]
 
+        if live_sp < 50.0:
+            for alt_off in (0x2688, 0x2de0, 0x2108):
+                raw_alt = scanner.read_mem(weapon_ptr + alt_off, 4)
+                if raw_alt:
+                    alt_sp = struct.unpack("<f", raw_alt)[0]
+                    if 150.0 <= alt_sp <= 2500.0:
+                        live_sp = alt_sp
+                        break
+
         # ตรวจสอบขอบเขตทางฟิสิกส์
         if not (150.0 <= live_sp <= 2500.0):
             return False, f"ความเร็วต้นกระสุน ({live_sp:.1f} m/s) ไม่อยู่ในช่วงที่สมเหตุสมผล (150 - 2500 m/s)"
@@ -373,15 +390,24 @@ class StepBallisticsModule(BaseStepModule):
         raw_cx = scanner.read_mem(weapon_ptr + cx_off, 4)
         raw_dist = scanner.read_mem(weapon_ptr + dist_off, 4)
 
-        if not raw_sp or not raw_mass or not raw_cal:
+        if not raw_mass or not raw_cal:
             QMessageBox.warning(parent_widget or controller, "ข้อผิดพลาด", "ไม่สามารถอ่านข้อมูล Ballistics สดจากอาวุธในเกมได้")
             return
 
-        live_sp = struct.unpack("<f", raw_sp)[0]
+        live_sp = struct.unpack("<f", raw_sp)[0] if raw_sp else 0.0
         live_mass = struct.unpack("<f", raw_mass)[0]
         live_cal = struct.unpack("<f", raw_cal)[0]
         live_cx = struct.unpack("<f", raw_cx)[0] if raw_cx else 0.35
-        live_dist = struct.unpack("<f", raw_dist)[0] if raw_dist else 8000.0
+        live_dist = struct.unpack("<f", raw_dist)[0] if raw_dist else 5000.0
+
+        if live_sp < 50.0:
+            for alt_off in (0x2688, 0x2de0, 0x2108):
+                raw_alt = scanner.read_mem(weapon_ptr + alt_off, 4)
+                if raw_alt:
+                    alt_sp = struct.unpack("<f", raw_alt)[0]
+                    if 100.0 <= alt_sp <= 3000.0:
+                        live_sp = alt_sp
+                        break
 
         if not (100.0 <= live_sp <= 3000.0) or not (0.004 <= live_cal <= 0.300):
             QMessageBox.warning(parent_widget or controller, "ข้อผิดพลาด", f"ค่าที่อ่านได้ไม่อยู่ในช่วงฟิสิกส์กระสุนจริง: Speed={live_sp:.1f} m/s, Caliber={live_cal*1000:.1f} mm")

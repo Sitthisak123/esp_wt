@@ -41,22 +41,61 @@ class StepAllUnitModule(BaseStepModule):
         scanner = game_ctx.scanner
         cgame = game_ctx.cgame_ptr or shared_state.get("cgame_ptr", 0)
 
+        # 🛡️ Layer 1 & 2: ตรวจสอบความสมบูรณ์ของ CGame และกู้คืนอัตโนมัติหากพบ Pointer ขยะ
+        if scanner:
+            cgame_ok = mul.is_valid_ptr(cgame) and mul.is_valid_ptr(mul._read_ptr(scanner, cgame))
+            if not cgame_ok:
+                base_addr = game_ctx.base_address
+                if base_addr:
+                    recovered_cg = mul.get_cgame_base(scanner, base_addr)
+                    if mul.is_valid_ptr(recovered_cg):
+                        cgame = recovered_cg
+                        game_ctx.cgame_ptr = recovered_cg
+                        shared_state["cgame_ptr"] = recovered_cg
+
         ground_ptr = 0
+        ground_cnt = 0
+        air_ptr = 0
+        air_cnt = 0
         if scanner and cgame:
-            raw_g = scanner.read_mem(cgame + 0x328, 8)
-            if raw_g and len(raw_g) == 8:
-                ground_ptr = struct.unpack("<Q", raw_g)[0]
+            raw_g = scanner.read_mem(cgame + 0x328, 24)
+            if raw_g and len(raw_g) >= 20:
+                ground_ptr = struct.unpack("<Q", raw_g[:8])[0]
+                ground_cnt = struct.unpack("<I", raw_g[16:20])[0]
+
+            raw_a = scanner.read_mem(cgame + 0x310, 24)
+            if raw_a and len(raw_a) >= 20:
+                air_ptr = struct.unpack("<Q", raw_a[:8])[0]
+                air_cnt = struct.unpack("<I", raw_a[16:20])[0]
+
+        is_g_valid = mul.is_valid_ptr(ground_ptr) and (0 <= ground_cnt <= 256)
+        is_a_valid = mul.is_valid_ptr(air_ptr) and (0 <= air_cnt <= 256)
+
+        # กำหนด display value ให้แสดง Pointer ที่ valid เสมอ (ป้องกันไม่ให้แสดงค่าขยะ เช่น 0x21)
+        display_val = ground_ptr if is_g_valid else (air_ptr if is_a_valid else ground_ptr)
+
+        if is_g_valid and is_a_valid:
+            std_score = 98.0
+            std_label = f"Standard Unit Lists (Air 0x310 cnt={air_cnt}, Ground 0x328 cnt={ground_cnt})"
+        elif is_g_valid or is_a_valid:
+            std_score = 88.0
+            std_label = f"Standard Unit Lists (Partial: Air={air_cnt}, Ground={ground_cnt})"
+        else:
+            std_score = 15.0
+            std_label = f"Standard Unit Lists (⚠️ Invalid Pointer: {hex(ground_ptr)})"
 
         candidates = []
         # Candidate 1: โครงสร้างมาตรฐานจาก mul.py (Air 0x310, Ground 0x328)
         candidates.append({
             "offset": (0x310, 0x328),
-            "label": "Standard Unit Lists (Air 0x310, Ground 0x328)",
-            "score": 96.0,
-            "is_default": True,
+            "label": std_label,
+            "score": std_score,
+            "is_default": (std_score >= 88.0),
             "air_off": 0x310,
             "ground_off": 0x328,
-            "value": ground_ptr,
+            "value": display_val,
+            "air_cnt": air_cnt,
+            "ground_cnt": ground_cnt,
         })
 
         # ตรวจสอบ pointer offsets รอบๆ 0x300 - 0x350
@@ -87,6 +126,18 @@ class StepAllUnitModule(BaseStepModule):
         diffs = []
         scanner = game_ctx.scanner
         cgame = game_ctx.cgame_ptr or shared_state.get("cgame_ptr", 0)
+
+        # 🛡️ ตรวจสอบและกู้คืน CGame ใน compare เช่นกัน
+        if scanner:
+            cgame_ok = mul.is_valid_ptr(cgame) and mul.is_valid_ptr(mul._read_ptr(scanner, cgame))
+            if not cgame_ok:
+                base_addr = game_ctx.base_address
+                if base_addr:
+                    recovered_cg = mul.get_cgame_base(scanner, base_addr)
+                    if mul.is_valid_ptr(recovered_cg):
+                        cgame = recovered_cg
+                        game_ctx.cgame_ptr = recovered_cg
+                        shared_state["cgame_ptr"] = recovered_cg
 
         if not scanner or not cgame:
             return diffs
@@ -125,17 +176,28 @@ class StepAllUnitModule(BaseStepModule):
         my_unit_ptr = game_ctx.my_unit_ptr or shared_state.get("my_unit_ptr", 0)
 
         # -------------------------------------------------------------
-        # 🎯 ข้อ 2: จัดให้ My Unit อยู่ตำแหน่งแรกสุดของ Ground Units เสมอ
+        # 🎯 ตรวจสอบประเภทของผู้เล่น (Air vs Ground)
+        # -------------------------------------------------------------
+        is_player_air = (str(game_ctx.current_unit_type or "").upper() == "AIR")
+        if not is_player_air and my_unit_ptr and scanner:
+            try:
+                kind = mul.get_unit_kind_from_info(scanner, my_unit_ptr)
+                if kind == "air" or any(u[0] == my_unit_ptr for u in air_units):
+                    is_player_air = True
+            except Exception:
+                pass
+
+        # -------------------------------------------------------------
+        # 🎯 จัดให้ My Unit อยู่ตำแหน่งแรกสุดของกลุ่มตนเองเสมอ และป้องกันการโผล่ผิดกลุ่ม
         # -------------------------------------------------------------
         if my_unit_ptr:
-            # ค้นหาว่า my_unit_ptr อยู่ใน ground_units หรือไม่
-            found_idx = next((i for i, (up, _) in enumerate(ground_units) if up == my_unit_ptr), None)
-            if found_idx is not None and found_idx > 0:
-                # สลับมาอยู่หน้าสุด
-                my_tuple = ground_units.pop(found_idx)
-                ground_units.insert(0, my_tuple)
-            elif found_idx is None:
-                # แทรก My Unit เข้าไปที่ลำดับแรกสุด
+            if is_player_air:
+                ground_units = [u for u in ground_units if u[0] != my_unit_ptr]
+                air_units = [u for u in air_units if u[0] != my_unit_ptr]
+                air_units.insert(0, (my_unit_ptr, True))
+            else:
+                air_units = [u for u in air_units if u[0] != my_unit_ptr]
+                ground_units = [u for u in ground_units if u[0] != my_unit_ptr]
                 ground_units.insert(0, (my_unit_ptr, False))
 
         # แยกยูนิตตามประเภท (Ground vs Air) อย่างแม่นยำ รองรับทั้ง is_air และ is_ground
@@ -153,7 +215,6 @@ class StepAllUnitModule(BaseStepModule):
         snap_air = [su for su in snap_all_units if is_snap_unit_air(su)]
 
         # กำหนดลำดับประเภท: ถ้ายูนิตผู้เล่นปัจจุบันเป็น Air ให้นำ Air ขึ้นก่อน มิฉะนั้นนำ Ground ขึ้นก่อน
-        is_player_air = (str(game_ctx.current_unit_type or "").upper() == "AIR")
         if is_player_air:
             type_groups = [
                 ("AIR", "✈️ TYPE HEADER: AIR UNITS", air_units, snap_air, air_off, "Air Unit"),
@@ -464,18 +525,33 @@ class StepAllUnitModule(BaseStepModule):
             QMessageBox.warning(parent_widget or controller, "ข้อผิดพลาด", "ยังไม่พบยูนิตใน Memory (จำนวนยูนิตเป็น 0)")
             return
 
-        # จัดเรียงให้ My Unit อยู่ตัวแรกสุดของ Ground Units ให้ตรงกับ compare()
+        # จัดเรียงประเภท Air vs Ground ให้ตรงกับ compare()
         ground_units = [u for u in live_units if not u[1]]
         air_units = [u for u in live_units if u[1]]
-        if my_u:
-            found_idx = next((i for i, (up, _) in enumerate(ground_units) if up == my_u), None)
-            if found_idx is not None and found_idx > 0:
-                my_tuple = ground_units.pop(found_idx)
-                ground_units.insert(0, my_tuple)
-            elif found_idx is None:
-                ground_units.insert(0, (my_u, False))
 
-        ordered_units = ground_units + air_units
+        is_player_air = (str(cur_type).upper() == "AIR")
+        if not is_player_air and my_u and scanner:
+            try:
+                kind = mul.get_unit_kind_from_info(scanner, my_u)
+                if kind == "air" or any(u[0] == my_u for u in air_units):
+                    is_player_air = True
+            except Exception:
+                pass
+
+        if my_u:
+            if is_player_air:
+                ground_units = [u for u in ground_units if u[0] != my_u]
+                air_units = [u for u in air_units if u[0] != my_u]
+                air_units.insert(0, (my_u, True))
+                ordered_units = air_units + ground_units
+            else:
+                air_units = [u for u in air_units if u[0] != my_u]
+                ground_units = [u for u in ground_units if u[0] != my_u]
+                ground_units.insert(0, (my_u, False))
+                ordered_units = ground_units + air_units
+        else:
+            ordered_units = (air_units + ground_units) if is_player_air else (ground_units + air_units)
+
         units_sample_data = []
         my_unit_sample = None
 
@@ -491,7 +567,8 @@ class StepAllUnitModule(BaseStepModule):
             pos_list = [round(pos[0], 2), round(pos[1], 2), round(pos[2], 2)] if pos else [0, 0, 0]
 
             is_player = (u_ptr == my_u)
-            uname = dna.get("short_name") or ("Player_Tank" if is_player else f"Unit_{len(units_sample_data)+1}")
+            default_name = "Player_Air" if (is_player and is_player_air) else ("Player_Tank" if is_player else f"Unit_{len(units_sample_data)+1}")
+            uname = dna.get("short_name") or default_name
             unit_entry = {
                 "short_name": uname,
                 "unit_id": uid,
@@ -512,6 +589,8 @@ class StepAllUnitModule(BaseStepModule):
                     "state": ustate,
                     "team": uteam,
                     "pos": pos_list,
+                    "is_air": is_player_air,
+                    "unit_type": "air" if is_player_air else "ground"
                 }
 
         # บันทึกลงใน snapshot ที่มีอยู่แล้ว หรือสร้างใหม่

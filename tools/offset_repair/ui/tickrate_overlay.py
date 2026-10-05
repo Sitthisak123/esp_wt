@@ -114,8 +114,9 @@ class TickrateVerificationOverlay(QWidget):
             {"0x24C0": 0, "0x20F0": 0, "0x0018": 0, "0x0D14": 0} for _ in range(5)
         ]
 
-        # Active Air Units for 3D ESP Rendering
+        # Active Air Units & Smart Nav Target for 3D ESP Rendering
         self.active_air_units = []
+        self.smart_target = None
         self.my_pos = (0.0, 0.0, 0.0)
         self.vmat = None
         self.anim_time = 0.0
@@ -181,9 +182,14 @@ class TickrateVerificationOverlay(QWidget):
         card_layout.addLayout(top_row)
 
         # 2. Target & Active Bracket Status Row
-        self.lbl_target_info = QLabel("🎯 กำลังค้นหาเครื่องบินเป้าหมายในฉาก Test Drive...", self.hud_card)
-        self.lbl_target_info.setStyleSheet("color: #E5C07B; font-size: 13px; font-weight: bold; border: none; background: transparent;")
+        self.lbl_target_info = QLabel("✈️ <b>Air Units Harvester</b>: กำลังค้นหาเครื่องบินในฉาก Test Drive...", self.hud_card)
+        self.lbl_target_info.setStyleSheet("color: #E5C07B; font-size: 12px; font-weight: bold; border: none; background: transparent;")
         card_layout.addWidget(self.lbl_target_info)
+
+        # 2.1 Smart Nav Target Guidance Row
+        self.lbl_smart_nav = QLabel("🧭 <b>Smart Nav Target</b>: กำลังคำนวณเป้าหมายนำทาง...", self.hud_card)
+        self.lbl_smart_nav.setStyleSheet("color: #00E5FF; font-size: 12px; font-weight: bold; border: none; background: transparent;")
+        card_layout.addWidget(self.lbl_smart_nav)
 
         # 3. Overall Progress Bar
         overall_box = QHBoxLayout()
@@ -277,6 +283,9 @@ class TickrateVerificationOverlay(QWidget):
             enable_x11_click_through(int(self.winId()))
         except Exception:
             pass
+        # ทำการตั้งค่าซ้ำหลัง X11 Window Manager แมปหน้าต่างเสร็จสิ้น เพื่อให้คลิกทะลุ 100% เสมอ
+        QTimer.singleShot(100, lambda: enable_x11_click_through(int(self.winId())))
+        QTimer.singleShot(500, lambda: enable_x11_click_through(int(self.winId())))
 
     def mousePressEvent(self, event):
         event.ignore()
@@ -311,12 +320,14 @@ class TickrateVerificationOverlay(QWidget):
         self.lbl_overall_txt.setText("ความคืบหน้าภาพรวม (0 / 5 ช่วงระยะทาง):")
         self.is_completed = False
         self.active_air_units = []
+        self.smart_target = None
 
     def _find_and_classify_air_units(self, scanner, cgame, my_unit):
-        """ค้นหาและจัดหมวดหมู่เฉพาะ Air Units ในฉากลงใน 5 ช่วงระยะทาง (Air-Only Harvester)"""
+        """ค้นหาและจัดหมวดหมู่เฉพาะ Air Units ในฉากลงใน 5 ช่วงระยะทาง (Air-Only Harvester) พร้อมเลือก Smart Nav Target"""
         units = mul.get_all_units(scanner, cgame)
         my_pos = mul.get_unit_pos(scanner, my_unit)
         if not my_pos:
+            self.smart_target = None
             return [[] for _ in range(5)], []
 
         bracket_units = [[] for _ in range(5)]
@@ -376,6 +387,17 @@ class TickrateVerificationOverlay(QWidget):
         for b_i in range(5):
             bracket_units[b_i].sort(key=lambda u: u["dist"])
         air_candidates.sort(key=lambda u: u["dist"])
+
+        # Smart Nav Target Selection: เลือกเป้าหมายเพื่อนำทางผู้เล่นไปยังช่วงระยะที่ยังไม่ครบ
+        smart_target = None
+        incomplete_b_indices = [i for i, b in enumerate(self.brackets_data) if not b["is_complete"]]
+        for b_i in incomplete_b_indices:
+            if bracket_units[b_i]:
+                smart_target = bracket_units[b_i][0]
+                break
+        if not smart_target and air_candidates:
+            smart_target = air_candidates[0]
+        self.smart_target = smart_target
 
         return bracket_units, air_candidates
 
@@ -587,6 +609,45 @@ class TickrateVerificationOverlay(QWidget):
                 "✈️ <b>Air Units Harvester</b>: กำลังค้นหาเครื่องบินในฉาก Test Drive..."
             )
 
+        # อัปเดต Smart Nav Guidance Bar
+        if self.smart_target and self.vmat:
+            st = self.smart_target
+            tx, ty, tz = st["pos"]
+            v = self.vmat
+            w = (tx * v[3]) + (ty * v[7]) + (tz * v[11]) + v[15]
+            clip_x = (tx * v[0]) + (ty * v[4]) + (tz * v[8]) + v[12]
+            target_b_name = st["bracket_cfg"]["name"] if st.get("bracket_cfg") else "Out of Range"
+
+            if w > 0.1:
+                norm_x = clip_x / w
+                if abs(norm_x) < 0.25:
+                    dir_hint = "⬆ เป้าหมายอยู่ตรงหน้า (มุ่งหน้าตรง)"
+                elif norm_x > 0.25:
+                    dir_hint = "➜ เลี้ยวขวาเข้าหาเป้าหมาย"
+                else:
+                    dir_hint = "⬅ เลี้ยวซ้ายเข้าหาเป้าหมาย"
+            else:
+                if clip_x > 0:
+                    dir_hint = "⮌ เป้าหมายอยู่ข้างหลัง (เลี้ยวกลับตัวทางซ้าย)"
+                else:
+                    dir_hint = "⮎ เป้าหมายอยู่ข้างหลัง (เลี้ยวกลับตัวทางขวา)"
+
+            b_idx = st.get("bracket_idx", -1)
+            b_status = ""
+            if b_idx >= 0:
+                b_data = self.brackets_data[b_idx]
+                if b_data["is_complete"]:
+                    b_status = "✅ ช่วงนี้ครบแล้ว"
+                else:
+                    b_status = f"⚡ กำลังเก็บ {b_data['progress_pct']}%"
+
+            self.lbl_smart_nav.setText(
+                f"🧭 <b>Smart Nav Target</b>: <b>{st['name']}</b> ({st['dist']:.0f}m) [{target_b_name}] "
+                f"• {b_status} ➜ <span style='color: #FFD700;'>{dir_hint}</span>"
+            )
+        else:
+            self.lbl_smart_nav.setText("🧭 <b>Smart Nav Target</b>: กำลังค้นหาเป้าหมายที่เหมาะสม...")
+
         completed_count = 0
         for i, b in enumerate(self.brackets_data):
             w = self.bracket_widgets[i]
@@ -657,78 +718,176 @@ class TickrateVerificationOverlay(QWidget):
         self.verifiedSignal.emit(summary)
 
     def paintEvent(self, event):
-        """วาด 3D ESP Box พร้อมชื่อและความเร็ว (Name / Speed) บนเครื่องบิน (Air Units) ที่อยู่ในระยะสายตา <= 10,000m"""
+        """วาด 3D ESP Box, Smart Nav Reticle, และ Off-Screen Direction Arrow สำหรับเครื่องบินในฉาก"""
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-        painter.setRenderHint(QPainter.TextAntialiasing)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setRenderHint(QPainter.TextAntialiasing, True)
 
         if not self.vmat or not self.active_air_units or not self.my_pos:
             return
 
         screen_w = self.width()
         screen_h = self.height()
+        cx = screen_w * 0.5
+        cy = screen_h * 0.5
+
+        # ฟอนต์มาตรฐานระบบ Linux ชัดเจน อ่านง่าย
+        font_title = QFont("DejaVu Sans", 9, QFont.Bold)
+        font_sub = QFont("DejaVu Sans", 8, QFont.Bold)
+        font_arrow = QFont("DejaVu Sans", 8, QFont.Bold)
+        fm_title = QFontMetrics(font_title)
+        fm_sub = QFontMetrics(font_sub)
+        fm_arrow = QFontMetrics(font_arrow)
+
+        off_screen_units = []
 
         for u in self.active_air_units:
-            # วาด ESP Box เฉพาะเครื่องบินในระยะใกล้ / ระยะสายตา (<= 10,000m) เพื่อไม่ให้รกจอ
-            if u["dist"] > 10000.0:
+            # ครอบคลุมเครื่องบินในระยะสายตาและระยะตรวจจับ <= 35,000m
+            if u["dist"] > 35000.0:
                 continue
 
-            tx, ty, tz = u["pos"]
-            scr = mul.world_to_screen(self.vmat, tx, ty, tz, screen_w, screen_h)
-            if not scr or scr[2] <= 0.1:
-                continue
-
-            sx, sy, sz = int(scr[0]), int(scr[1]), scr[2]
-            # กรองตำแหน่งที่หลุดขอบหน้าจอมากเกินไป
-            if sx < -80 or sx > screen_w + 80 or sy < -80 or sy > screen_h + 80:
-                continue
-
+            is_smart = (self.smart_target is not None and u["ptr"] == self.smart_target["ptr"])
             b_cfg = u.get("bracket_cfg")
-            color_hex = b_cfg["color"] if b_cfg else "#61AFEF"
+            color_hex = "#FFD700" if is_smart else (b_cfg["color"] if b_cfg else "#61AFEF")
             theme_color = QColor(color_hex)
 
-            # ขนาดของ Box ปรับตามระยะทาง sz
-            box_w = max(20, min(64, int(550.0 / sz)))
-            box_h = max(14, min(48, int(380.0 / sz)))
+            tx, ty, tz = u["pos"]
+            v = self.vmat
+            w = (tx * v[3]) + (ty * v[7]) + (tz * v[11]) + v[15]
+            clip_x = (tx * v[0]) + (ty * v[4]) + (tz * v[8]) + v[12]
+            clip_y = (tx * v[1]) + (ty * v[5]) + (tz * v[9]) + v[13]
 
-            # 1. วาด 3D ESP Box
-            pen_box = QPen(theme_color, 2)
-            painter.setPen(pen_box)
-            painter.setBrush(Qt.NoBrush)
-            painter.drawRect(sx - box_w // 2, sy - box_h // 2, box_w, box_h)
+            is_behind = (w <= 0.1)
+            is_on_screen = False
+            sx, sy = 0, 0
 
-            # จุดศูนย์กลางเป้า
-            painter.fillRect(sx - 1, sy - 1, 3, 3, theme_color)
+            if not is_behind:
+                sx = cx * (1.0 + clip_x / w)
+                sy = cy * (1.0 - clip_y / w)
+                if (20 <= sx <= screen_w - 20) and (20 <= sy <= screen_h - 20):
+                    is_on_screen = True
 
-            # เตรียมข้อความ Name & Speed & Distance
-            speed_txt = f"{u['speed_kmh']:.0f} km/h" if u['speed_kmh'] > 0 else "0 km/h"
-            line1 = f"[AIR] {u['name']} • {speed_txt}"
-            b_label = b_cfg["id"] if b_cfg else "Out of Range"
-            line2 = f"{u['dist']:.0f}m [{b_label}]"
+            if is_on_screen:
+                sz = max(10.0, w)
+                box_w = max(24, min(80, int(1500.0 / math.sqrt(sz))))
+                box_h = max(18, min(60, int(1000.0 / math.sqrt(sz))))
+                bx = int(sx - box_w // 2)
+                by = int(sy - box_h // 2)
 
-            # ฟอนต์มาตรฐานระบบ Linux ชัดเจน อ่านง่าย
-            font_title = QFont("DejaVu Sans", 9, QFont.Bold)
-            font_sub = QFont("DejaVu Sans", 8, QFont.Bold)
-            fm_title = QFontMetrics(font_title)
-            fm_sub = QFontMetrics(font_sub)
+                # 1. วาด 3D ESP Box หรือ Smart Nav Reticle
+                if is_smart:
+                    # Smart Nav Reticle: Corner brackets & Crosshair
+                    pen_smart = QPen(theme_color, 2)
+                    painter.setPen(pen_smart)
+                    c_len = max(6, box_w // 4)
+                    # Top-Left
+                    painter.drawLine(bx, by, bx + c_len, by)
+                    painter.drawLine(bx, by, bx, by + c_len)
+                    # Top-Right
+                    painter.drawLine(bx + box_w, by, bx + box_w - c_len, by)
+                    painter.drawLine(bx + box_w, by, bx + box_w, by + c_len)
+                    # Bottom-Left
+                    painter.drawLine(bx, by + box_h, bx + c_len, by + box_h)
+                    painter.drawLine(bx, by + box_h, bx, by + box_h - c_len)
+                    # Bottom-Right
+                    painter.drawLine(bx + box_w, by + box_h, bx + box_w - c_len, by + box_h)
+                    painter.drawLine(bx + box_w, by + box_h, bx + box_w, by + box_h - c_len)
+                    # Center Crosshair
+                    painter.drawLine(int(sx - 4), int(sy), int(sx + 4), int(sy))
+                    painter.drawLine(int(sx), int(sy - 4), int(sx), int(sy + 4))
+                else:
+                    pen_box = QPen(theme_color, 1.5)
+                    painter.setPen(pen_box)
+                    painter.setBrush(Qt.NoBrush)
+                    painter.drawRect(bx, by, box_w, box_h)
+                    painter.fillRect(int(sx - 1), int(sy - 1), 3, 3, theme_color)
 
-            w1 = fm_title.horizontalAdvance(line1) if hasattr(fm_title, "horizontalAdvance") else fm_title.width(line1)
-            w2 = fm_sub.horizontalAdvance(line2) if hasattr(fm_sub, "horizontalAdvance") else fm_sub.width(line2)
-            badge_w = max(w1, w2) + 16
-            badge_h = 36
-            badge_x = sx + box_w // 2 + 8
-            badge_y = sy - badge_h // 2
+                # 2. ข้อมูลชื่อ ความเร็ว และระยะทาง
+                speed_txt = f"{u['speed_kmh']:.0f} km/h" if u['speed_kmh'] > 0 else "0 km/h"
+                prefix = "🎯 [TARGET] " if is_smart else "✈️ "
+                line1 = f"{prefix}{u['name']} • {speed_txt}"
+                b_label = b_cfg["id"] if b_cfg else "Out of Range"
+                line2 = f"{u['dist']:.0f}m [{b_label}]"
 
-            # 2. วาด Dark Background Badge (แก้ปัญหาตัวหนังสือกลืนกับท้องฟ้า อ่านไม่ออก 100%)
+                w1 = fm_title.horizontalAdvance(line1) if hasattr(fm_title, "horizontalAdvance") else fm_title.width(line1)
+                w2 = fm_sub.horizontalAdvance(line2) if hasattr(fm_sub, "horizontalAdvance") else fm_sub.width(line2)
+                badge_w = max(w1, w2) + 16
+                badge_h = 36
+                badge_x = bx + box_w + 8
+                badge_y = by
+
+                # ป้องกันป้ายหลุดขอบขวาของจอ
+                if badge_x + badge_w > screen_w - 10:
+                    badge_x = bx - badge_w - 8
+
+                painter.setPen(QPen(theme_color, 1.2 if is_smart else 1.0))
+                painter.setBrush(QBrush(QColor(16, 20, 26, 230)))
+                painter.drawRoundedRect(badge_x, badge_y, badge_w, badge_h, 4, 4)
+
+                painter.setFont(font_title)
+                painter.setPen(QColor("#FFFFFF") if not is_smart else QColor("#FFD700"))
+                painter.drawText(badge_x + 8, badge_y + 15, line1)
+
+                painter.setFont(font_sub)
+                painter.setPen(theme_color)
+                painter.drawText(badge_x + 8, badge_y + 30, line2)
+
+            else:
+                # Off-screen candidate (เก็บไว้สำหรับวาดตัวชี้ทิศทางขอบจอ)
+                if is_smart or u["dist"] <= 12000.0:
+                    off_screen_units.append((u, is_smart, theme_color, clip_x, clip_y, w, is_behind, b_cfg))
+
+        # 3. วาด Off-Screen Directional Indicators (ลูกศรขอบจอชี้ทิศทางเป้าหมาย)
+        for u, is_smart, theme_color, clip_x, clip_y, w, is_behind, b_cfg in off_screen_units[:4]:
+            inv_cx = -clip_x if is_behind else clip_x
+            inv_cy = -clip_y if is_behind else clip_y
+            inv_w = abs(w) if abs(w) > 0.1 else 0.1
+
+            ndc_x = inv_cx / inv_w
+            ndc_y = inv_cy / inv_w
+            raw_sx = cx * (1.0 + ndc_x)
+            raw_sy = cy * (1.0 - ndc_y)
+
+            dx = raw_sx - cx
+            dy = raw_sy - cy
+            if abs(dx) < 1e-3 and abs(dy) < 1e-3:
+                dx, dy = 0.0, 1.0
+
+            margin = 55
+            half_w = (screen_w * 0.5) - margin
+            half_h = (screen_h * 0.5) - margin
+            scale = min(half_w / abs(dx), half_h / abs(dy))
+            edge_x = cx + dx * scale
+            edge_y = cy + dy * scale
+            angle = math.atan2(dy, dx)
+
+            # วาดรูปสามเหลี่ยมชี้ทิศทาง
+            arrow_size = 18.0 if is_smart else 13.0
+            p1 = QPointF(edge_x, edge_y)
+            p2 = QPointF(edge_x - arrow_size * math.cos(angle - 0.45), edge_y - arrow_size * math.sin(angle - 0.45))
+            p3 = QPointF(edge_x - arrow_size * math.cos(angle + 0.45), edge_y - arrow_size * math.sin(angle + 0.45))
+
+            painter.setPen(QPen(theme_color, 2 if is_smart else 1))
+            painter.setBrush(QBrush(theme_color))
+            painter.drawPolygon(QPolygonF([p1, p2, p3]))
+
+            # วาด Badge กำกับระยะข้างลูกศร
+            b_label = b_cfg["id"] if b_cfg else ""
+            prefix = "🎯 " if is_smart else "◀ "
+            edge_txt = f"{prefix}{u['name']} {u['dist']:.0f}m [{b_label}]"
+            tw = fm_arrow.horizontalAdvance(edge_txt) if hasattr(fm_arrow, "horizontalAdvance") else fm_arrow.width(edge_txt)
+            eb_w = tw + 14
+            eb_h = 24
+
+            eb_x = edge_x - (eb_w / 2.0) - (35 * math.cos(angle))
+            eb_y = edge_y - (eb_h / 2.0) - (25 * math.sin(angle))
+            eb_x = max(10, min(screen_w - eb_w - 10, eb_x))
+            eb_y = max(10, min(screen_h - eb_h - 10, eb_y))
+
             painter.setPen(QPen(theme_color, 1))
-            painter.setBrush(QBrush(QColor(16, 20, 26, 225)))
-            painter.drawRoundedRect(badge_x, badge_y, badge_w, badge_h, 4, 4)
+            painter.setBrush(QBrush(QColor(16, 20, 26, 235)))
+            painter.drawRoundedRect(int(eb_x), int(eb_y), eb_w, eb_h, 4, 4)
 
-            # 3. วาดข้อความสีขาวและสีไฮไลต์ ชัดเจน 100%
-            painter.setFont(font_title)
-            painter.setPen(QColor("#FFFFFF"))
-            painter.drawText(badge_x + 8, badge_y + 15, line1)
-
-            painter.setFont(font_sub)
-            painter.setPen(theme_color)
-            painter.drawText(badge_x + 8, badge_y + 30, line2)
+            painter.setFont(font_arrow)
+            painter.setPen(QColor("#FFFFFF") if not is_smart else QColor("#FFD700"))
+            painter.drawText(int(eb_x + 7), int(eb_y + 16), edge_txt)

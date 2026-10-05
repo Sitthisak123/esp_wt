@@ -85,10 +85,14 @@ class StepMyUnitModule(BaseStepModule):
                     if raw and len(raw) == 8:
                         cand_cg = struct.unpack("<Q", raw)[0]
                         if mul.is_valid_ptr(cand_cg):
+                            # บังคับตรวจ Vtable ของ CGame เสมอ (ห้ามใช้ object ปลอมที่ vtable ผิด)
+                            vt = mul._read_ptr(scanner, cand_cg)
+                            if not mul.is_valid_ptr(vt):
+                                continue
                             units = mul.get_all_units(scanner, cand_cg)
                             cam_valid = mul.is_valid_ptr(mul._read_ptr(scanner, cand_cg + 0x660))
                             if len(units) > 0 and cam_valid:
-                                score = 100.0 if len(units) >= 8 else 92.0
+                                score = 95.0 if len(units) >= 8 else 85.0
                                 candidates.append({
                                     "offset": diff,
                                     "label": f"DNA CGameManager: {hex(diff)} ({len(units)} Live Units)",

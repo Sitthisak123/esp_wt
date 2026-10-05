@@ -955,7 +955,10 @@ def get_cgame_base(scanner, base_addr):
         return best_candidate
 
     if is_valid_ptr(LAST_CGAME_PTR):
-        return LAST_CGAME_PTR
+        raw_v = _read_ptr(scanner, LAST_CGAME_PTR)
+        if is_valid_ptr(raw_v):
+            return LAST_CGAME_PTR
+        LAST_CGAME_PTR = 0
     return 0
 
 def get_view_matrix(scanner, cgame_base):

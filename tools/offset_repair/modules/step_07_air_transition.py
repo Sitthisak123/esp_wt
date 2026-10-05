@@ -94,6 +94,39 @@ class StepAirTransitionModule(BaseStepModule):
         pos = mul.get_unit_pos(scanner, my_unit)
         bmin, bmax = mul.get_unit_bbox(scanner, my_unit)
 
+        # เก็บข้อมูล all_units จากฉากสดในแมพ
+        cgame = game_ctx.cgame_ptr
+        live_units_sample = []
+        if cgame and scanner:
+            raw_units = mul.get_all_units(scanner, cgame)
+            air_u = [u for u in raw_units if u[1]]
+            gnd_u = [u for u in raw_units if not u[1]]
+            air_u = [u for u in air_u if u[0] != my_unit]
+            gnd_u = [u for u in gnd_u if u[0] != my_unit]
+            air_u.insert(0, (my_unit, True))
+            for u_ptr, is_air in (air_u + gnd_u):
+                dna = mul.get_unit_detailed_dna(scanner, u_ptr) or {}
+                raw_id = scanner.read_mem(u_ptr + mul.OFF_UNIT_ID, 2)
+                uid = struct.unpack("<H", raw_id)[0] if raw_id else 0
+                raw_state = scanner.read_mem(u_ptr + mul.OFF_UNIT_STATE, 2)
+                ustate = struct.unpack("<H", raw_state)[0] if raw_state else 0
+                raw_team = scanner.read_mem(u_ptr + mul.OFF_UNIT_TEAM, 1)
+                uteam = raw_team[0] if raw_team else 0
+                u_pos = mul.get_unit_pos(scanner, u_ptr)
+                pos_list = [round(u_pos[0], 2), round(u_pos[1], 2), round(u_pos[2], 2)] if u_pos else [0, 0, 0]
+                is_p = (u_ptr == my_unit)
+                live_units_sample.append({
+                    "short_name": dna.get("short_name") or ("Player_Air" if is_p else f"Unit_{len(live_units_sample)+1}"),
+                    "unit_id": uid,
+                    "state": ustate,
+                    "team": uteam,
+                    "pos": pos_list,
+                    "is_air": is_air,
+                    "is_ground": not is_air,
+                    "is_player": is_p,
+                    "ptr": u_ptr
+                })
+
         # บันทึกลง Snapshot Database
         all_snaps = controller.snapshot_db.get_all_snapshots()
         matching_snaps = [s for s in all_snaps if is_unit_matched(s.get("vehicle_name", ""), vname)]
@@ -101,12 +134,14 @@ class StepAirTransitionModule(BaseStepModule):
         if matching_snaps:
             for s in matching_snaps:
                 data_dict = s.get("data", {})
-                data_dict["my_unit"] = {"short_name": vname, "unit_id": 1, "state": 0, "team": 1, "unit_type": "air"}
+                data_dict["my_unit"] = {"short_name": vname, "unit_id": 1, "state": 0, "team": 1, "unit_type": "air", "is_air": True}
                 data_dict["pos"] = pos
                 data_dict["bbox_min"] = bmin
                 data_dict["bbox_max"] = bmax
                 data_dict["unit_type"] = "air"
                 data_dict["captured_at"] = time.time()
+                if live_units_sample:
+                    data_dict["all_units"] = live_units_sample
                 controller.snapshot_db.save_snapshot(
                     name=s["name"],
                     vehicle_name=s["vehicle_name"],
@@ -118,8 +153,8 @@ class StepAirTransitionModule(BaseStepModule):
             saved_name = f"AirSnapshot_{vname}_{len(all_snaps) + 1}"
             dim = [float(bmax[0]-bmin[0]), float(bmax[1]-bmin[1]), float(bmax[2]-bmin[2])] if (bmin and bmax) else [3.0, 2.5, 6.0]
             snap_data = {
-                "my_unit": {"short_name": vname, "unit_id": 1, "state": 0, "team": 1, "unit_type": "air"},
-                "all_units": [],
+                "my_unit": {"short_name": vname, "unit_id": 1, "state": 0, "team": 1, "unit_type": "air", "is_air": True},
+                "all_units": live_units_sample,
                 "bbox": {"units": [{"short_name": vname, "dim": dim}]},
                 "ballistics": {"speed": 850.0, "mass": 0.05, "caliber": 0.0127, "cx": 0.3},
                 "ground_mov": {},

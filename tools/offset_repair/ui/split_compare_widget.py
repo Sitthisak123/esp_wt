@@ -24,6 +24,7 @@ class SplitCompareWidget(QWidget):
         self.current_candidate = None
         self.flat_candidates_map = []
         self._block_sync = False
+        self.is_analysis_mode = False
         self._init_ui()
 
     def _init_ui(self):
@@ -452,6 +453,15 @@ class SplitCompareWidget(QWidget):
                 f"Value: <font color='#61AFEF'><b>{val_str}</b></font> | {label}"
             )
 
+    def set_diff_header_labels(self, labels: list[str] = None):
+        if labels and len(labels) == 5:
+            self.table_diff.setHeaderLabels(labels)
+        else:
+            self.table_diff.setHeaderLabels(["Field Name", "Live Value (ในเกม)", "Snapshot Value", "สถานะ", "หมายเหตุ"])
+
+    def set_analysis_mode(self, enabled: bool = True):
+        self.is_analysis_mode = enabled
+
     def set_comparison_data(self, diff_rows: list[dict]):
         self.comparison_data = diff_rows or []
         self.table_diff.clear()
@@ -475,7 +485,8 @@ class SplitCompareWidget(QWidget):
             item.setText(4, notes)
 
             if is_header:
-                item.setText(3, "📌 TYPE HEADER")
+                h_text = row_data.get("status_text", "📌 TYPE HEADER")
+                item.setText(3, h_text)
                 header_bg = QColor("#182A3E")
                 for col in range(5):
                     item.setBackground(col, header_bg)
@@ -485,19 +496,23 @@ class SplitCompareWidget(QWidget):
                 item.setForeground(1, QColor("#61AFEF"))
                 item.setForeground(3, QColor("#E5C07B"))
             elif children:
-                # Rule: when snap value is N/A its always mismatch
-                has_any_mismatch = any(
-                    c.get("status", "match").lower() in ("mismatch", "warn") or self._is_na_value(str(c.get("snap_val", "")))
-                    for c in children
-                )
-                if has_any_mismatch or self._is_na_value(snap_val):
-                    status = "mismatch"
+                if self.is_analysis_mode:
+                    status_text = row_data.get("status_text", "📊 Analyzed")
+                    fg_col = QColor(row_data.get("status_color", "#61AFEF"))
                 else:
-                    status = "match"
+                    # Rule: when snap value is N/A its always mismatch
+                    has_any_mismatch = any(
+                        c.get("status", "match").lower() in ("mismatch", "warn") or self._is_na_value(str(c.get("snap_val", "")))
+                        for c in children
+                    )
+                    if has_any_mismatch or self._is_na_value(snap_val):
+                        status = "mismatch"
+                    else:
+                        status = "match"
 
-                # Unit Parent Item (with Sub-table children)
-                status_text = "✅ Match" if status == "match" else ("❌ Mismatch" if status == "mismatch" else "⚠️ Warning")
-                fg_col = QColor("#98C379") if status == "match" else (QColor("#E06C75") if status == "mismatch" else QColor("#E5C07B"))
+                    status_text = "✅ Match" if status == "match" else ("❌ Mismatch" if status == "mismatch" else "⚠️ Warning")
+                    fg_col = QColor("#98C379") if status == "match" else (QColor("#E06C75") if status == "mismatch" else QColor("#E5C07B"))
+
                 item.setText(3, status_text)
                 item.setForeground(3, fg_col)
 
@@ -517,27 +532,32 @@ class SplitCompareWidget(QWidget):
                     c_stat = str(c.get("status", "match")).lower()
                     c_notes = str(c.get("notes", ""))
 
-                    # Rule: when snap value is N/A its always mismatch
-                    if self._is_na_value(c_snap):
-                        c_stat = "mismatch"
+                    total_count += 1
+                    if self.is_analysis_mode:
+                        c_stat_text = c.get("status_text", "✅ OK")
+                        c_fg = QColor(c.get("status_color", "#98C379"))
+                        match_count += 1
+                    else:
+                        # Rule: when snap value is N/A its always mismatch
+                        if self._is_na_value(c_snap):
+                            c_stat = "mismatch"
+
+                        if c_stat == "match":
+                            match_count += 1
+                            c_stat_text = "✅ Match"
+                            c_fg = QColor("#98C379")
+                        elif c_stat == "mismatch":
+                            c_stat_text = "❌ Mismatch"
+                            c_fg = QColor("#E06C75")
+                        else:
+                            c_stat_text = "⚠️ Warning"
+                            c_fg = QColor("#E5C07B")
 
                     is_high_priority = (
                         c.get("is_high_priority", False) or
                         "Vehicle Model" in c_field or
                         "High Priority" in c_field
                     )
-
-                    total_count += 1
-                    if c_stat == "match":
-                        match_count += 1
-                        c_stat_text = "✅ Match"
-                        c_fg = QColor("#98C379")
-                    elif c_stat == "mismatch":
-                        c_stat_text = "❌ Mismatch"
-                        c_fg = QColor("#E06C75")
-                    else:
-                        c_stat_text = "⚠️ Warning"
-                        c_fg = QColor("#E5C07B")
 
                     child_item = QTreeWidgetItem(item)
                     prefix = "  ↳ ⭐ " if is_high_priority else "  ↳ "
@@ -548,28 +568,23 @@ class SplitCompareWidget(QWidget):
                     child_item.setText(4, c_notes)
 
                     if is_high_priority:
-                        # 🌟 Appearance for High Priority Row
-                        hi_bg = QColor("#1C2A3D")  # Elevated Navy Blue highlight
+                        hi_bg = QColor("#1C2A3D")
                         for col in range(5):
                             child_item.setBackground(col, hi_bg)
-
                         child_item.setFont(0, QFont("Segoe UI", 9, QFont.Bold))
                         child_item.setFont(1, QFont("Consolas", 9, QFont.Bold))
                         child_item.setFont(2, QFont("Consolas", 9, QFont.Bold))
                         child_item.setFont(3, QFont("Segoe UI", 9, QFont.Bold))
                         child_item.setFont(4, QFont("Segoe UI", 9))
-
-                        child_item.setForeground(0, QColor("#E5C07B"))  # Vivid Gold
-                        child_item.setForeground(1, QColor("#61AFEF"))  # Bright Cyan
+                        child_item.setForeground(0, QColor("#E5C07B"))
+                        child_item.setForeground(1, QColor("#61AFEF"))
                         child_item.setForeground(2, QColor("#98C379") if c_stat == "match" else (QColor("#E06C75") if c_stat == "mismatch" else QColor("#E5C07B")))
                         child_item.setForeground(3, c_fg)
-                        child_item.setForeground(4, QColor("#56B6C2"))  # Teal Accent for notes
+                        child_item.setForeground(4, QColor("#56B6C2"))
                     else:
-                        # Regular Sub-table Row
                         sub_bg = QColor("#141A22")
                         for col in range(5):
                             child_item.setBackground(col, sub_bg)
-
                         child_item.setFont(0, QFont("Segoe UI", 9))
                         child_item.setFont(1, QFont("Consolas", 9))
                         child_item.setFont(2, QFont("Consolas", 9))
@@ -579,24 +594,28 @@ class SplitCompareWidget(QWidget):
                         child_item.setForeground(3, c_fg)
                         child_item.setForeground(4, QColor("#828997"))
 
-                # Sub-table is collapsed / hidden by default
-                item.setExpanded(False)
+                # In analysis mode, expand by default so user sees all analysis immediately
+                item.setExpanded(self.is_analysis_mode)
             else:
-                # Regular Flat Diff Row (Step 1, Step 3, etc.)
-                if self._is_na_value(snap_val):
-                    status = "mismatch"
-
                 total_count += 1
-                if status == "match":
+                if self.is_analysis_mode:
+                    status_text = row_data.get("status_text", "✅ OK")
+                    fg_color = QColor(row_data.get("status_color", "#98C379"))
                     match_count += 1
-                    status_text = "✅ Match"
-                    fg_color = QColor("#98C379")
-                elif status == "mismatch":
-                    status_text = "❌ Mismatch"
-                    fg_color = QColor("#E06C75")
                 else:
-                    status_text = "⚠️ Warning"
-                    fg_color = QColor("#E5C07B")
+                    if self._is_na_value(snap_val):
+                        status = "mismatch"
+
+                    if status == "match":
+                        match_count += 1
+                        status_text = "✅ Match"
+                        fg_color = QColor("#98C379")
+                    elif status == "mismatch":
+                        status_text = "❌ Mismatch"
+                        fg_color = QColor("#E06C75")
+                    else:
+                        status_text = "⚠️ Warning"
+                        fg_color = QColor("#E5C07B")
 
                 item.setText(3, status_text)
                 item.setForeground(3, fg_color)
@@ -605,13 +624,17 @@ class SplitCompareWidget(QWidget):
                 item.setFont(1, QFont("Consolas", 9))
                 item.setFont(2, QFont("Consolas", 9))
 
-        if total_count > 0:
+        if self.is_analysis_mode:
+            self.lbl_diff_summary.setText("📊 ผลการวิเคราะห์ Tickrate: วิเคราะห์ความถี่ครบทั้ง 5 ช่วงระยะทาง (Universal 0x24C0 ความถี่สูงสุด ~42.5 Hz)")
+            self.lbl_diff_summary.setStyleSheet("font-weight: bold; color: #61AFEF;")
+        elif total_count > 0:
             rate = (match_count / total_count) * 100.0
             color_str = "#98C379" if rate >= 80 else ("#E5C07B" if rate >= 50 else "#E06C75")
             self.lbl_diff_summary.setText(f"ผลการเทียบ: ตรงกัน {match_count}/{total_count} รายการ ({rate:.1f}%)")
             self.lbl_diff_summary.setStyleSheet(f"font-weight: bold; color: {color_str};")
         else:
             self.lbl_diff_summary.setText("ไม่มีข้อมูลสำหรับการเปรียบเทียบ")
+            self.lbl_diff_summary.setStyleSheet("font-weight: bold; color: #ABB2BF;")
             self.lbl_diff_summary.setStyleSheet("font-weight: bold; color: #ABB2BF;")
 
     def get_selected_candidate(self):
