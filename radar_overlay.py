@@ -228,9 +228,9 @@ COLOR_RELOAD_READY              = (255, 255, 255, 255)
 COLOR_RELOAD_LOADING            = (255, 165, 0, 200)    
 COLOR_PREDICTION                = (255, 255, 255, 255)    
 COLOR_PREDICTION_GROUND_STATIC  = (64, 220, 255, 120)
-ENABLE_ALT_AIR_POS_LEADMARK        = False                 # 🎯 แสดงผลเป้าเล็งสำรอง Alt Air Lead Mark (คำนวณจาก Pos-Vel ผ่าน Kinematics)
+ENABLE_ALT_AIR_POS_LEADMARK        = True                 # 🎯 แสดงผลเป้าเล็งสำรอง Alt Air Lead Mark (คำนวณจาก Pos-Vel ผ่าน Kinematics)
 COLOR_ALT_POS_LEADMARK             = (0, 230, 255, 230)    # 🔵 สีฟ้า Cyan เด่นชัดสำหรับ Alt Pos Leadmark
-ENABLE_DEBUG_RAW_LEADMARK          = False                 # 🐛 แสดงผลเป้าเล็ง Debug RAW Vel Lead Mark (ค่าเริ่มต้นปิด; เปิดเพื่อตรวจสอบ RAW vel)
+ENABLE_DEBUG_RAW_LEADMARK          = True                 # 🐛 แสดงผลเป้าเล็ง Debug RAW Vel Lead Mark (ค่าเริ่มต้นปิด; เปิดเพื่อตรวจสอบ RAW vel)
 COLOR_DEBUG_RAW_LEADMARK           = (255, 140, 0, 230)    # 🟠 สีส้มอำพันเด่นชัดสำหรับ Debug RAW Vel Leadmark
 COLOR_FLIGHT_PATH               = (255, 200, 0, 150)    
 COLOR_FPS_GOOD                  = (0, 255, 0, 255)
@@ -588,7 +588,12 @@ BALLISTIC_SUBCALIBER_CX_CLAMP = 0.20  # APFSDS ต่ำไป -> เพิ่�
 BALLISTIC_FAST_ROUND_CX_FALLBACK = 0.24  # ใช้เมื่ออ่าน cx ของกระสุนเร็วไม่ได้น่าเชื่อถือ
 BALLISTIC_FULLCAL_CX_FALLBACK = 0.35  # ใช้เมื่ออ่าน cx ของ HE/AP/HEAT ไม่ได้น่าเชื่อถือ
 BALLISTIC_MODEL0_USE_DIRECT_DRAG_K = True  # model_0_direct ใน build ล่าสุดควรใช้ drag_k จาก memread-derived seed เป็นหลัก
-BALLISTIC_MODEL0_DIRECT_FACTOR = 1.0  # factor สำหรับ model_0_direct; 1.0 = ใช้ drag_k ตรงโดยไม่ผ่าน VRange shaping
+BALLISTIC_MODEL0_DIRECT_FACTOR = 0.75  # factor สำหรับ model_0_direct; 1.0 = ใช้ drag_k ตรงโดยไม่ผ่าน VRange shaping
+BALLISTIC_MODEL0_AUTOCANNON_FACTOR = 0.40  # [Close Range <600m] factor สำหรับ SPAA/Autocannon ในระยะใกล้ (Match 100%)
+BALLISTIC_MODEL0_AUTOCANNON_MID_BOOST = 1.05  # [Mid Range 800m-2000m] ชดเชย TOF ระยะกลาง (>800m) เพิ่ม +5% ถึง +8% (แก้ Straight Heading TOF Too Low)
+BALLISTIC_MODEL0_AUTOCANNON_FAR_GAIN = 0.0008  # [Far Range >2000m] ชดเชยความเร็วตกในระยะไกลสุด
+AIR_ZENITH_TOF_REDUCTION = 0.08  # [Zenith 90deg] อัตราลด TOF เมื่อเป้าหมายอยู่มุมเงย 90 องศาเหนือหัว (Fade ด้วย sin^2 สู่ 0% ที่แนวราบ)
+AIR_ZENITH_AWAY_BOOST = 0.065    # [Mid-Range Zenith Away] บูสต์การลด TOF เพิ่มขึ้นสูงสุด ~4% เมื่อเป้าหมายบินหนีออกจากมุมสูง (แก้ Mid-Range Away TOF Too High 4%)
 BALLISTIC_MODEL0_SUBCAL_SPEED_REF = 1500.0  # speed อ้างอิงของ APFSDS ที่ match ใกล้เคียงอยู่แล้ว
 BALLISTIC_MODEL0_SUBCAL_SPEED_GAIN = 0.0118  # กระสุนเร็วกว่า ref จะได้ effective drag เพิ่มขึ้นเล็กน้อย
 BALLISTIC_MODEL0_SUBCAL_CALIBER_REF = 0.016  # caliber อ้างอิงของ 2S38 APFSDS
@@ -610,7 +615,7 @@ DRAG_BAND_SUPERSONIC_MIN = 1.15
 DRAG_BAND_SUPERSONIC_MAX = 2.6
 DRAG_M0_TRANSONIC_MACH_LO = 0.85  # Mach ที่เริ่ม transonic drag rise สำหรับ model0_direct
 DRAG_M0_TRANSONIC_MACH_HI = 1.15  # Mach ที่ transonic drag rise เต็มที่
-DRAG_M0_TRANSONIC_PEAK = 0.22     # drag เพิ่มขึ้นสูงสุดกี่ % เมื่อเข้า transonic (0.22 = +22%)
+DRAG_M0_TRANSONIC_PEAK = 0     # drag เพิ่มขึ้นสูงสุดกี่ % เมื่อเข้า transonic (0.22 = +22%)
 PROJECTILE_SIM_MAX_TIME = 12.0  # เพิ่มถ้าจะรองรับยิงไกลมาก
 PROJECTILE_SIM_MIN_SPEED = 25.0  # ต่ำลง = sim ต่อได้นานขึ้น
 PROJECTILE_SIM_DT_MIN = 0.008  # adaptive dt ขั้นต่ำ (สมดุลความแม่นยำระดับเซนติเมตรและ FPS สูง)
@@ -2746,6 +2751,20 @@ def _drag_band_factor(model, speed):
                 (caliber_bias * BALLISTIC_MODEL0_SUBCAL_CALIBER_GAIN)
             )
             factor = max(BALLISTIC_MODEL0_SUBCAL_MIN, min(BALLISTIC_MODEL0_SUBCAL_MAX, factor))
+        elif (model.get("caliber", 0.0) <= 0.060) and (model.get("speed", 0.0) >= 850.0):
+            # 🎯 High-Velocity Autocannon / SPAA Shells (20mm - 57mm, e.g. 35mm DM13, 30mm, 40mm)
+            # 1. ฐาน Drag สำหรับระยะใกล้ (Close Range Match < 600m)
+            factor = BALLISTIC_MODEL0_AUTOCANNON_FACTOR
+            speed_loss = max(0.0, model.get("speed", 0.0) - speed)
+            # 2. ปรับเพิ่ม Drag สำหรับระยะกลาง (>800m) ชดเชย TOF +5% ถึง +8% โดยไม่ให้ระยะใกล้เพี้ยน
+            if BALLISTIC_MODEL0_AUTOCANNON_MID_BOOST > 0.0:
+                mid_rise = _smoothstep(15.0, 60.0, speed_loss)
+                mid_fall = 1.0 - _smoothstep(110.0, 320.0, speed_loss)
+                mid_window = mid_rise * (0.20 + 0.80 * mid_fall)
+                factor += (BALLISTIC_MODEL0_AUTOCANNON_MID_BOOST * mid_window)
+            # 3. ชดเชย Drag สำหรับระยะไกลสุด (>2000m) ตาม Speed Loss
+            factor += (speed_loss * BALLISTIC_MODEL0_AUTOCANNON_FAR_GAIN)
+            factor = min(3.5, factor)
         # Transonic drag rise: กระสุนที่เข้าสู่ transonic regime (Mach 0.8–1.2)
         # จะมี drag coefficient เพิ่มขึ้นมาก ทำให้ช้าลงเร็วกว่า linear
         # สำคัญมากสำหรับ SPAA small-caliber ที่ระยะไกล
@@ -2842,6 +2861,59 @@ def _simulate_projectile_range(horizontal_range, model, zero_pitch=0.0):
         _BALLISTIC_SIM_CACHE.clear()
     _BALLISTIC_SIM_CACHE[cache_key] = res
     return res
+
+def _predict_air_target_kinematics(t_pos, vel, acc, t):
+    """
+    ทำนายตำแหน่งอากาศยานในอนาคตที่เวลา t (Coordinated Turn Kinematics)
+    - กรณีบินตรง: เคลื่อนที่ตามแนวเวกเตอร์ความเร็ว
+    - กรณีเลี้ยวโค้ง (Turning): เคลื่อนที่ตามส่วนโค้งของวงเลี้ยว (Circular Arc) อย่างสมจริง
+      ป้องกันการหลุดแนวเลี้ยว (Mismatch) ในระยะไกล และป้องกันพาราโบลาระเบิดออกนอกจอ
+    """
+    vx, vy, vz = vel
+    v_mag = math.hypot(vx, vy, vz)
+    if v_mag < 1.0 or t <= 0.001:
+        return (t_pos[0] + vx * t, t_pos[1] + vy * t, t_pos[2] + vz * t)
+        
+    ax, ay, az = acc
+    uvx, uvy, uvz = vx / v_mag, vy / v_mag, vz / v_mag
+    
+    # แยกความเร่งตามแนวการเคลื่อนที่ (Tangential) และความเร่งเลี้ยว (Centripetal / Normal)
+    a_par = (ax * uvx) + (ay * uvy) + (az * uvz)
+    a_perp_x = ax - (a_par * uvx)
+    a_perp_y = ay - (a_par * uvy)
+    a_perp_z = az - (a_par * uvz)
+    a_perp_mag = math.hypot(a_perp_x, a_perp_y, a_perp_z)
+    
+    # หากเลี้ยวน้อยมาก (a_perp < 0.8 m/s^2) ให้เคลื่อนที่เกือบเส้นตรง
+    if a_perp_mag < 0.8:
+        eff_a_par = a_par / (1.0 + 0.2 * t)
+        dist_par = (v_mag * t) + (0.5 * eff_a_par * (t ** 2))
+        return (
+            t_pos[0] + (uvx * dist_par),
+            t_pos[1] + (uvy * dist_par),
+            t_pos[2] + (uvz * dist_par)
+        )
+        
+    # Coordinated Turn: เคลื่อนที่บนส่วนโค้งของวงเลี้ยวจริง (Circular Arc)
+    un_x = a_perp_x / a_perp_mag
+    un_y = a_perp_y / a_perp_mag
+    un_z = a_perp_z / a_perp_mag
+    
+    omega = a_perp_mag / v_mag
+    theta = min(math.pi, omega * t) # จำกัดมุมเลี้ยวไม่เกิน 180 องศาในช่วงเวลาบิน
+    
+    radius = v_mag / omega
+    dist_par = radius * math.sin(theta)
+    dist_perp = radius * (1.0 - math.cos(theta))
+    
+    # ชดเชยการเร่งเครื่อง/ผ่อนเครื่องในแนวขนาน
+    dist_par += 0.5 * (a_par / (1.0 + 0.4 * t)) * (t ** 2)
+    
+    return (
+        t_pos[0] + (uvx * dist_par) + (un_x * dist_perp),
+        t_pos[1] + (uvy * dist_par) + (un_y * dist_perp),
+        t_pos[2] + (uvz * dist_par) + (un_z * dist_perp)
+    )
 
 def _simulate_bomb_impact(my_pos, my_vel, ground_y, drag_k=0.0000):
     """
@@ -5985,13 +6057,17 @@ class ESPOverlay(QOpenGLWidget):
                     origin_y = my_pos[1] + (gun_up_offset * up_y)
                     origin_z = my_pos[2] + (gun_up_offset * up_z)
 
-                    # 🔄 Fast Iterative TOF Solver (วนลูป 2 รอบ พร้อม Early Exit เมื่อระยะลู่เข้า)
+                    # 🔄 Precision Iterative TOF Solver (วนลูป 6 รอบ พร้อม Early Exit เมื่อลู่เข้าสมบูรณ์)
                     prev_range = -999.0
-                    for _ in range(2):
+                    prev_best_t = -999.0
+                    for _ in range(6):
                         if physics_is_air:
-                            pred_x = t_x + (vx * best_t) + (0.5 * ax * (best_t ** 2))
-                            pred_y = t_y + (vy * best_t) + (0.5 * ay * (best_t ** 2))
-                            pred_z = t_z + (vz * best_t) + (0.5 * az * (best_t ** 2))
+                            # ✈️ Coordinated Turn Kinematics:
+                            # คำนวณส่วนโค้งวงเลี้ยวจริง (Circular Arc) เมื่อเครื่องบินหักเลี้ยว
+                            # ป้องกัน Leadmark Mismatch เมื่อเป้าหมายบินมุ่งหน้าเข้ามาแล้วหักเลี้ยวออกด้านข้าง
+                            pred_x, pred_y, pred_z = _predict_air_target_kinematics(
+                                (t_x, t_y, t_z), (vx, vy, vz), (ax, ay, az), best_t
+                            )
                         else:
                             pred_x = t_x + (vx * best_t)
                             pred_y = t_y + (vy * best_t)
@@ -6015,14 +6091,26 @@ class ESPOverlay(QOpenGLWidget):
                                 blend_t = max(0.0, min((elev_ratio - 0.77) / 0.20, 1.0))
                                 air_tof_range = horizontal_imp + ((slant_imp - horizontal_imp) * blend_t)
                         
-                        if abs(air_tof_range - prev_range) < 0.5:
+                        if abs(air_tof_range - prev_range) < 0.15 and abs(best_t - prev_best_t) < 0.001:
                             final_x, final_y, final_z = pred_x, pred_y, pred_z
                             break
                         prev_range = air_tof_range
+                        prev_best_t = best_t
 
                         if current_bullet_speed > 0:
                             if physics_is_air:
                                 best_t, bullet_drop_sim, _ = _simulate_projectile_range(air_tof_range, ballistic_model, zero_pitch)
+                                if slant_imp > 1e-6 and AIR_ZENITH_TOF_REDUCTION > 0.0:
+                                    sin_elev = min(1.0, max(0.0, dy_imp / slant_imp))
+                                    rel_vx = vx - my_vx
+                                    rel_vy = vy - my_vy
+                                    rel_vz = vz - my_vz
+                                    rel_v_mag = math.hypot(rel_vx, rel_vy, rel_vz)
+                                    v_radial = ((rel_vx * dx_imp) + (rel_vy * dy_imp) + (rel_vz * dz_imp)) / slant_imp
+                                    away_ratio = max(0.0, min(1.0, v_radial / max(rel_v_mag, 1e-6)))
+                                    away_boost = AIR_ZENITH_AWAY_BOOST * sin_elev * away_ratio
+                                    total_reduct = min(AIR_ZENITH_TOF_REDUCTION, (AIR_ZENITH_TOF_REDUCTION * (sin_elev ** 2)) + away_boost)
+                                    best_t *= (1.0 - total_reduct)
                             elif k > 0.000001:
                                 kx = min(k * horizontal_imp, 5.0) 
                                 best_t = (math.exp(kx) - 1.0) / (k * current_bullet_speed)
@@ -6033,21 +6121,19 @@ class ESPOverlay(QOpenGLWidget):
                             
                         final_x, final_y, final_z = pred_x, pred_y, pred_z
 
-
-
-
-                    # ให้ตำแหน่งสุดท้ายใช้ TOF ล่าสุดจริง
+                    # ให้ตำแหน่งสุดท้ายใช้ TOF ล่าสุดจริง ผ่าน Coordinated Turn Kinematics
                     if physics_is_air:
-                        final_x = t_x + (vx * best_t) + (0.5 * ax * (best_t ** 2))
-                        final_y = t_y + (vy * best_t) + (0.5 * ay * (best_t ** 2))
-                        final_z = t_z + (vz * best_t) + (0.5 * az * (best_t ** 2))
+                        final_x, final_y, final_z = _predict_air_target_kinematics(
+                            (t_x, t_y, t_z), (vx, vy, vz), (ax, ay, az), best_t
+                        )
                     else:
                         final_x = t_x + (vx * best_t)
                         final_y = t_y + (vy * best_t)
                         final_z = t_z + (vz * best_t)
 
-                    # 📉 Gravity Drop Compensation: 0.5 * g * t^2
-                    gravity_offset = bullet_drop_sim if physics_is_air else (0.5 * BULLET_GRAVITY * (best_t ** 2))
+                    # 📉 Gravity Drop Compensation: Rifleman's Rule สำหรับมุมเงยสูง (cos θ)
+                    cos_elev = min(1.0, max(0.0, horizontal_imp / max(slant_imp, 1e-6))) if physics_is_air else 1.0
+                    gravity_offset = (bullet_drop_sim * cos_elev) if physics_is_air else (0.5 * BULLET_GRAVITY * (best_t ** 2))
                     
                     # 🎯 แรงโน้มถ่วงดึงลงตรงๆ แกน Y ของโลกเท่านั้น!
                     final_y += gravity_offset                  
@@ -6074,28 +6160,44 @@ class ESPOverlay(QOpenGLWidget):
                         alt_best_t = dist / current_bullet_speed if current_bullet_speed > 0 else 0.1
                         alt_drop_sim = 0.0
                         alt_prev_range = -999.0
-                        for _ in range(2):
-                            alt_pred_x = alt_tx + (alt_vx * alt_best_t) + (0.5 * alt_ax * (alt_best_t ** 2))
-                            alt_pred_y = alt_ty + (alt_vy * alt_best_t) + (0.5 * alt_ay * (alt_best_t ** 2))
-                            alt_pred_z = alt_tz + (alt_vz * alt_best_t) + (0.5 * alt_az * (alt_best_t ** 2))
+                        alt_prev_best_t = -999.0
+                        for _ in range(6):
+                            alt_pred_x, alt_pred_y, alt_pred_z = _predict_air_target_kinematics(
+                                (alt_tx, alt_ty, alt_tz), (alt_vx, alt_vy, alt_vz), (alt_ax, alt_ay, alt_az), alt_best_t
+                            )
 
                             alt_dx = alt_pred_x - (origin_x + my_vx * alt_best_t)
                             alt_dy = alt_pred_y - (origin_y + my_vy * alt_best_t)
                             alt_dz = alt_pred_z - (origin_z + my_vz * alt_best_t)
+                            alt_horizontal = math.hypot(alt_dx, alt_dz)
                             alt_slant = math.sqrt(alt_dx * alt_dx + alt_dy * alt_dy + alt_dz * alt_dz)
-                            if abs(alt_slant - alt_prev_range) < 0.5:
+                            if abs(alt_slant - alt_prev_range) < 0.15 and abs(alt_best_t - alt_prev_best_t) < 0.001:
                                 break
                             alt_prev_range = alt_slant
+                            alt_prev_best_t = alt_best_t
                             if current_bullet_speed > 0:
                                 alt_best_t, alt_drop_sim, _ = _simulate_projectile_range(alt_slant, ballistic_model, zero_pitch)
+                                if alt_slant > 1e-6 and AIR_ZENITH_TOF_REDUCTION > 0.0:
+                                    alt_sin_elev = min(1.0, max(0.0, alt_dy / alt_slant))
+                                    alt_rel_vx = alt_vx - my_vx
+                                    alt_rel_vy = alt_vy - my_vy
+                                    alt_rel_vz = alt_vz - my_vz
+                                    alt_rel_v_mag = math.hypot(alt_rel_vx, alt_rel_vy, alt_rel_vz)
+                                    alt_v_radial = ((alt_rel_vx * alt_dx) + (alt_rel_vy * alt_dy) + (alt_rel_vz * alt_dz)) / alt_slant
+                                    alt_away_ratio = max(0.0, min(1.0, alt_v_radial / max(alt_rel_v_mag, 1e-6)))
+                                    alt_away_boost = AIR_ZENITH_AWAY_BOOST * alt_sin_elev * alt_away_ratio
+                                    alt_total_reduct = min(AIR_ZENITH_TOF_REDUCTION, (AIR_ZENITH_TOF_REDUCTION * (alt_sin_elev ** 2)) + alt_away_boost)
+                                    alt_best_t *= (1.0 - alt_total_reduct)
                             else:
                                 alt_best_t = 999.0
 
-                        alt_fx = alt_tx + (alt_vx * alt_best_t) + (0.5 * alt_ax * (alt_best_t ** 2))
-                        alt_fy = alt_ty + (alt_vy * alt_best_t) + (0.5 * alt_ay * (alt_best_t ** 2))
-                        alt_fz = alt_tz + (alt_vz * alt_best_t) + (0.5 * alt_az * (alt_best_t ** 2))
+                        alt_fx, alt_fy, alt_fz = _predict_air_target_kinematics(
+                            (alt_tx, alt_ty, alt_tz), (alt_vx, alt_vy, alt_vz), (alt_ax, alt_ay, alt_az), alt_best_t
+                        )
 
-                        alt_fy += alt_drop_sim
+                        alt_horizontal = math.hypot(alt_dx, alt_dz)
+                        alt_cos_elev = min(1.0, max(0.0, alt_horizontal / max(alt_slant, 1e-6)))
+                        alt_fy += (alt_drop_sim * alt_cos_elev)
                         alt_fy -= sight_drop_comp
                         alt_fx -= (my_vx * alt_best_t)
                         alt_fy -= (my_vy * alt_best_t)
@@ -6104,43 +6206,62 @@ class ESPOverlay(QOpenGLWidget):
                         if all(math.isfinite(c) for c in (alt_fx, alt_fy, alt_fz)):
                             alt_final_coords = (alt_fx, alt_fy, alt_fz, alt_best_t, alt_is_turning, alt_smoothed_vel)
 
-                    # 🐛 Debug RAW Air Ballistics Solver (คำนวณวิถีกระสุนจาก Ground Truth RAW Vel เพียวๆ เพื่อ Debug ในอนาคต)
+                    # 🐛 Debug RAW Air Ballistics Solver (คำนวณวิถีกระสุนจาก Ground Truth RAW Vel + Kinematics)
                     debug_raw_final_coords = None
                     if physics_is_air and getattr(self, 'show_debug_raw_leadmark', ENABLE_DEBUG_RAW_LEADMARK) and (debug_raw_pos is not None) and (debug_raw_vel is not None) and any(abs(v) > 0.01 for v in debug_raw_vel):
                         raw_tx, raw_ty, raw_tz = debug_raw_pos
                         raw_vx, raw_vy, raw_vz = debug_raw_vel
+                        raw_ax, raw_ay, raw_az = (ax, ay, az) if ('ax' in locals() and ax is not None) else (0.0, 0.0, 0.0)
+                        raw_a_mag = math.hypot(raw_ax, raw_ay, raw_az)
+                        raw_is_turning = (raw_a_mag > 1.5)
                         raw_best_t = dist / current_bullet_speed if current_bullet_speed > 0 else 0.1
                         raw_drop_sim = 0.0
                         raw_prev_range = -999.0
-                        for _ in range(2):
-                            raw_pred_x = raw_tx + (raw_vx * raw_best_t)
-                            raw_pred_y = raw_ty + (raw_vy * raw_best_t)
-                            raw_pred_z = raw_tz + (raw_vz * raw_best_t)
+                        raw_prev_best_t = -999.0
+                        for _ in range(6):
+                            raw_pred_x, raw_pred_y, raw_pred_z = _predict_air_target_kinematics(
+                                (raw_tx, raw_ty, raw_tz), (raw_vx, raw_vy, raw_vz), (raw_ax, raw_ay, raw_az), raw_best_t
+                            )
 
                             raw_dx = raw_pred_x - (origin_x + my_vx * raw_best_t)
                             raw_dy = raw_pred_y - (origin_y + my_vy * raw_best_t)
                             raw_dz = raw_pred_z - (origin_z + my_vz * raw_best_t)
+                            raw_horizontal = math.hypot(raw_dx, raw_dz)
                             raw_slant = math.sqrt(raw_dx * raw_dx + raw_dy * raw_dy + raw_dz * raw_dz)
-                            if abs(raw_slant - raw_prev_range) < 0.5:
+                            if abs(raw_slant - raw_prev_range) < 0.15 and abs(raw_best_t - raw_prev_best_t) < 0.001:
                                 break
                             raw_prev_range = raw_slant
+                            raw_prev_best_t = raw_best_t
                             if current_bullet_speed > 0:
                                 raw_best_t, raw_drop_sim, _ = _simulate_projectile_range(raw_slant, ballistic_model, zero_pitch)
+                                if raw_slant > 1e-6 and AIR_ZENITH_TOF_REDUCTION > 0.0:
+                                    raw_sin_elev = min(1.0, max(0.0, raw_dy / raw_slant))
+                                    raw_rel_vx = raw_vx - my_vx
+                                    raw_rel_vy = raw_vy - my_vy
+                                    raw_rel_vz = raw_vz - my_vz
+                                    raw_rel_v_mag = math.hypot(raw_rel_vx, raw_rel_vy, raw_rel_vz)
+                                    raw_v_radial = ((raw_rel_vx * raw_dx) + (raw_rel_vy * raw_dy) + (raw_rel_vz * raw_dz)) / raw_slant
+                                    raw_away_ratio = max(0.0, min(1.0, raw_v_radial / max(raw_rel_v_mag, 1e-6)))
+                                    raw_away_boost = AIR_ZENITH_AWAY_BOOST * raw_sin_elev * raw_away_ratio
+                                    raw_total_reduct = min(AIR_ZENITH_TOF_REDUCTION, (AIR_ZENITH_TOF_REDUCTION * (raw_sin_elev ** 2)) + raw_away_boost)
+                                    raw_best_t *= (1.0 - raw_total_reduct)
                             else:
                                 raw_best_t = 999.0
 
-                        raw_fx = raw_tx + (raw_vx * raw_best_t)
-                        raw_fy = raw_ty + (raw_vy * raw_best_t)
-                        raw_fz = raw_tz + (raw_vz * raw_best_t)
+                        raw_fx, raw_fy, raw_fz = _predict_air_target_kinematics(
+                            (raw_tx, raw_ty, raw_tz), (raw_vx, raw_vy, raw_vz), (raw_ax, raw_ay, raw_az), raw_best_t
+                        )
 
-                        raw_fy += raw_drop_sim
+                        raw_horizontal = math.hypot(raw_dx, raw_dz)
+                        raw_cos_elev = min(1.0, max(0.0, raw_horizontal / max(raw_slant, 1e-6)))
+                        raw_fy += (raw_drop_sim * raw_cos_elev)
                         raw_fy -= sight_drop_comp
                         raw_fx -= (my_vx * raw_best_t)
                         raw_fy -= (my_vy * raw_best_t)
                         raw_fz -= (my_vz * raw_best_t)
 
                         if all(math.isfinite(c) for c in (raw_fx, raw_fy, raw_fz)):
-                            debug_raw_final_coords = (raw_fx, raw_fy, raw_fz, raw_best_t, False, debug_raw_vel)
+                            debug_raw_final_coords = (raw_fx, raw_fy, raw_fz, raw_best_t, raw_is_turning, debug_raw_vel)
 
                     leadmark_min_tof_ok = (
                         physics_is_air
@@ -6455,7 +6576,7 @@ class ESPOverlay(QOpenGLWidget):
                                         'sx': raw_draw_sx, 'sy': raw_draw_sy,
                                         'px': raw_cpx, 'py': raw_cpy,
                                         'is_air': True,
-                                        'is_turning': False,
+                                        'is_turning': bool(rf_turn),
                                         'style': 'debug_raw',
                                         'is_clamped': False,
                                         'u_ptr': u_ptr,
@@ -7060,6 +7181,9 @@ class ESPOverlay(QOpenGLWidget):
                         painter.drawLine(*line_pts)
                     
                     raw_color = QColor(*COLOR_DEBUG_RAW_LEADMARK)
+                    if lm.get('is_air') and lm.get('is_turning'):
+                        blink_alpha = int(((math.sin(time.time() * 25.0) + 1.0) / 2.0) * 150 + 105)
+                        raw_color.setAlpha(blink_alpha)
                     _draw_debug_raw_leadmark_glyph(painter, center_pts[0], center_pts[1], raw_color, outer_radius=8, pen_width=2)
                     
                     _draw_outlined_text(
