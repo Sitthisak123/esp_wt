@@ -62,8 +62,8 @@ OFF_AIR_VEL         = 0x0318      # 🎯 Velocity (FLOAT Vector 12-byte)
 OFF_AIR_OMEGA       = 0x0550      # 🌪️ Angular Velocity (Updated 2026-09: 0x0550 FLOAT vec3)
 OFF_AIR_HIGH_TICK_MOVEMENT = 0x24C0  # 🚀 Universal High-Tick Air Movement pointer (0x24C0, ~44-60 Hz)
 OFF_AIR_HIGH_TICK_VEL      = 0x0E90  # 🚀 Universal High-Tick Air Speed (SCALAR FLOAT at 0x24C0 + 0x0E90, ~44-48 Hz)
-OFF_AIR_HIGH_TICK_VEC3     = 0x17D8  # 🚀 Universal High-Tick Air 3D World Vector (0x17D8 primary ~44-60 Hz, 100% Match)
-OFF_AIR_HIGH_TICK_VEC3_CANDS = (0x17D8, 0x1D08, 0x2310, 0x2350, 0x2390, 0x2410, 0x2450, 0x1EBC)
+OFF_AIR_HIGH_TICK_VEC3     = 0x17D8  # 🚀 Universal High-Tick Air 3D World Vector (0x17D8 primary, 100% Match in Real Match & Ground Truth)
+OFF_AIR_HIGH_TICK_VEC3_CANDS = (0x17D8, 0x1D08, 0x1EBC, 0x1E8C, 0x1E5C, 0x2310, 0x22D0, 0x2350, 0x2390)
 OFF_AIR_HIGH_TICK_POS_BUF  = 0x01A8  # 🚀 Client Interpolation Position Buffer (0x24C0 + 0x01A8, ~46.4 Hz)
 OFF_AIR_TARGET_HIGH_TICK_MOVEMENT = 0x20F0  # 🚀 High-Tick Target Air Movement pointer (41-60 Hz)
 OFF_AIR_TARGET_HIGH_TICK_VEL      = 0x07C0  # 🚀 High-Tick Air 3D Velocity (FLOAT vec3 at 0x20F0 + 0x07C0)
@@ -1915,9 +1915,10 @@ def get_air_velocity_detailed(scanner, u_ptr):
                         speed_scalar = abs(s_val)
                         info["all_raw"]["0x24C0_0x0E90"] = (speed_scalar, 0.0, 0.0)
 
-                # 2. อ่าน World 3D Velocity Vector จาก Candidate Offsets ภายใต้ 0x24C0
+                # 2. ค้นหา Candidate World 3D Velocity Vector ที่ตรงกับสเกลาร์ 0x0E90 ที่สุด
                 v_3d = None
                 v3_found_off = 0
+                best_diff = 999999.0
                 for v_cand_off in OFF_AIR_HIGH_TICK_VEC3_CANDS:
                     v_3d_raw = scanner.read_mem(m_ptr + v_cand_off, 12)
                     if v_3d_raw and len(v_3d_raw) == 12:
@@ -1926,21 +1927,24 @@ def get_air_velocity_detailed(scanner, u_ptr):
                             mag = math.sqrt(v3x**2 + v3y**2 + v3z**2)
                             info["all_raw"][f"0x24C0_0x{v_cand_off:04X}"] = (v3x, v3y, v3z)
                             if mag > 0.05:
-                                # หากขนาดความเร็วใกล้เคียง speed_scalar จาก 0x0E90 ให้เลือกทันที
-                                if speed_scalar > 0.1 and abs(mag - speed_scalar) <= max(10.0, speed_scalar * 0.35):
+                                diff = abs(mag - speed_scalar) if speed_scalar > 0.1 else abs(mag)
+                                if diff < best_diff:
+                                    best_diff = diff
                                     v_3d = (v3x, v3y, v3z)
                                     v3_found_off = v_cand_off
-                                    break
-                                elif v_3d is None:
-                                    v_3d = (v3x, v3y, v3z)
-                                    v3_found_off = v_cand_off
+                                    # หากตรงกับสเกลาร์ 0x0E90 แทบสนิท (< 0.05 m/s) ให้เลือกทันที
+                                    if diff < 0.05:
+                                        break
+
+                # หากเวกเตอร์จาก 0x24C0 คลาดเคลื่อนเกินเกณฑ์ ให้ตัดทิ้งเพื่อเปิดทางให้ Fallback
+                if speed_scalar > 1.0 and best_diff > max(5.0, speed_scalar * 0.35):
+                    v_3d = None
 
                 # 3. รวมเวกเตอร์ทิศทาง 3 มิติเข้ากับขนาดความเร็ว High-Tick 0x0E90
                 if v_3d is not None:
                     v3x, v3y, v3z = v_3d
                     mag = math.sqrt(v3x**2 + v3y**2 + v3z**2)
                     if speed_scalar > 0.1 and mag > 0.01:
-                        # รักษาทิศทาง 3 มิติใน World Space พร้อมปรับขนาดความเร็วตาม 0x0E90 (High-Tick 46+ Hz)
                         scale = speed_scalar / mag
                         final_vel = (v3x * scale, v3y * scale, v3z * scale)
                     else:
@@ -1951,12 +1955,43 @@ def get_air_velocity_detailed(scanner, u_ptr):
                     info["vel_off"] = v3_found_off
                     info["move_ptr"] = m_ptr
                     info["chosen_vel"] = final_vel
-                elif speed_scalar > 0.0:
-                    info["source"] = "0x24C0_0x0E90_scalar"
-                    info["move_off"] = OFF_AIR_HIGH_TICK_MOVEMENT
-                    info["vel_off"] = OFF_AIR_HIGH_TICK_VEL
-                    info["move_ptr"] = m_ptr
-                    info["chosen_vel"] = (speed_scalar, 0.0, 0.0)
+                    return final_vel, info
+
+        # --- 2. Fallback to Target High-Tick Movement (0x20F0 + 0x07C0) ---
+        m20_raw = scanner.read_mem(u_ptr + OFF_AIR_TARGET_HIGH_TICK_MOVEMENT, 8)
+        if m20_raw and len(m20_raw) == 8:
+            m20_ptr = struct.unpack("<Q", m20_raw)[0]
+            if is_valid_ptr(m20_ptr):
+                v20_raw = scanner.read_mem(m20_ptr + OFF_AIR_TARGET_HIGH_TICK_VEL, 12)
+                if v20_raw and len(v20_raw) == 12:
+                    v20x, v20y, v20z = struct.unpack("<fff", v20_raw)
+                    if all(math.isfinite(x) and abs(x) < 2500.0 for x in (v20x, v20y, v20z)):
+                        mag20 = math.sqrt(v20x**2 + v20y**2 + v20z**2)
+                        if mag20 > 0.05:
+                            info["source"] = "0x20F0_0x07C0_high_tick"
+                            info["move_off"] = OFF_AIR_TARGET_HIGH_TICK_MOVEMENT
+                            info["vel_off"] = OFF_AIR_TARGET_HIGH_TICK_VEL
+                            info["move_ptr"] = m20_ptr
+                            info["chosen_vel"] = (v20x, v20y, v20z)
+                            return (v20x, v20y, v20z), info
+
+        # --- 3. Fallback to Legacy Rigid-Body Movement (0x18 + 0x0318) ---
+        m18_raw = scanner.read_mem(u_ptr + OFF_AIR_MOVEMENT, 8)
+        if m18_raw and len(m18_raw) == 8:
+            m18_ptr = struct.unpack("<Q", m18_raw)[0]
+            if is_valid_ptr(m18_ptr):
+                v18_raw = scanner.read_mem(m18_ptr + OFF_AIR_VEL, 12)
+                if v18_raw and len(v18_raw) == 12:
+                    v18x, v18y, v18z = struct.unpack("<fff", v18_raw)
+                    if all(math.isfinite(x) and abs(x) < 2500.0 for x in (v18x, v18y, v18z)):
+                        mag18 = math.sqrt(v18x**2 + v18y**2 + v18z**2)
+                        if mag18 > 0.05:
+                            info["source"] = "0x0018_0x0318_rigid_body"
+                            info["move_off"] = OFF_AIR_MOVEMENT
+                            info["vel_off"] = OFF_AIR_VEL
+                            info["move_ptr"] = m18_ptr
+                            info["chosen_vel"] = (v18x, v18y, v18z)
+                            return (v18x, v18y, v18z), info
 
         return info["chosen_vel"], info
     except Exception:

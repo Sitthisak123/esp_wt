@@ -36,7 +36,7 @@ from src.utils.scanner import *
 from src.utils.mul import *
 _is_valid_ptr = is_valid_ptr
 from src.utils.debug import *
-from src.utils.kalman import KinematicKalmanFilter
+from src.utils.kalman import KinematicKalmanFilter, OneEuroFilter2D
 from src.utils.ammo_family import resolve_ammo_family, classify_weapon_caliber, get_unarmed_ballistic_profile
 from src.utils.missile import MissileScanner, get_all_missiles
 from src.utils.missile_telemetry import MissileTelemetryBridge
@@ -228,6 +228,8 @@ COLOR_RELOAD_READY              = (255, 255, 255, 255)
 COLOR_RELOAD_LOADING            = (255, 165, 0, 200)    
 COLOR_PREDICTION                = (255, 255, 255, 255)    
 COLOR_PREDICTION_GROUND_STATIC  = (64, 220, 255, 120)
+ENABLE_ALT_AIR_POS_LEADMARK        = True                  # 🎯 แสดงผลเป้าเล็งสำรอง Alt Air Lead Mark (คำนวณจาก Pos-Vel ผ่าน Kinematics)
+COLOR_ALT_POS_LEADMARK             = (0, 230, 255, 230)    # 🔵 สีฟ้า Cyan เด่นชัดสำหรับ Alt Pos Leadmark
 COLOR_FLIGHT_PATH               = (255, 200, 0, 150)    
 COLOR_FPS_GOOD                  = (0, 255, 0, 255)
 COLOR_THREAD_TEXT               = (255, 0, 0, 50)
@@ -1913,6 +1915,19 @@ def _draw_leadmark_glyph(painter, center_x, center_y, color, outer_radius=8, cor
     painter.setBrush(Qt.NoBrush)
 
 
+def _draw_alt_pos_leadmark_glyph(painter, center_x, center_y, color, outer_radius=9, core_radius=3, pen_width=2):
+    painter.setPen(QPen(color, pen_width))
+    # วงแหวนรอบนอก (Cyan Outer Ring)
+    painter.drawEllipse(int(center_x - outer_radius), int(center_y - outer_radius), int(outer_radius * 2), int(outer_radius * 2))
+    # กากบาทเล็งกลางเป้า (Crosshair Reticle)
+    painter.drawLine(int(center_x - core_radius), int(center_y), int(center_x + core_radius), int(center_y))
+    painter.drawLine(int(center_x), int(center_y - core_radius), int(center_x), int(center_y + core_radius))
+    # จุดแกนกลาง (Center Dot)
+    painter.setBrush(color)
+    painter.drawEllipse(int(center_x - 1), int(center_y - 1), 2, 2)
+    painter.setBrush(Qt.NoBrush)
+
+
 def _blend_ground_lead_x(center_x, solver_x, target_vel_mag, distance_to_target, box_width):
     try:
         center_x = float(center_x)
@@ -3091,6 +3106,11 @@ class ESPOverlay(QOpenGLWidget):
         self.vel_window = {} 
         self.velocity_cache = {}
         self.kalman_filters = {}
+        self.alt_pos_kalman_filters = {}
+        self.alt_air_screen_smooth = {}
+        self.air_pos_history = {}
+        self.raw_vel_tracker = {}
+        self.show_alt_air_pos_leadmark = ENABLE_ALT_AIR_POS_LEADMARK
         self.last_frame_time = time.time()
         self.current_fps = 0.0
         self.cached_matrix_offset = 0x1C0
@@ -3967,10 +3987,80 @@ class ESPOverlay(QOpenGLWidget):
         prev_meta = self.last_velocity_meta.get(u_ptr, {})
         pos_vel = None
 
-        if cached and pos:
+        if is_air and pos:
+            air_hist = self.air_pos_history.setdefault(u_ptr, [])
+
+            # 🛡️ Stage 1 Denoise: Event-driven Unique Tick Tracker
+            # ข้าม Duplicate Ticks (ที่พิกัดขยับน้อยกว่า 8 มม. จากเฟรมซ้ำของเกม)
+            is_new_sample = True
+            if air_hist:
+                last_t, last_p = air_hist[-1]
+                d_sq = (pos[0] - last_p[0])**2 + (pos[1] - last_p[1])**2 + (pos[2] - last_p[2])**2
+                if d_sq < (0.008 ** 2):
+                    is_new_sample = False
+
+            if is_new_sample:
+                air_hist.append((curr_t, pos))
+
+            # รักษาประวัติ Unique Ticks ในกรอบเวลา 0.16s หรือไม่เกิน 8 จุดล่าสุด
+            air_hist = [(t, p) for t, p in air_hist if curr_t - t <= 0.16]
+            if len(air_hist) > 8:
+                air_hist = air_hist[-8:]
+            self.air_pos_history[u_ptr] = air_hist
+
+            # 🛡️ Stage 2 Denoise: Moving Linear Regression (Closed-form Least Squares)
+            if len(air_hist) >= 3:
+                t_span = air_hist[-1][0] - air_hist[0][0]
+                if t_span >= 0.035:
+                    mean_t = sum(t for t, _ in air_hist) / len(air_hist)
+                    denom = sum((t - mean_t) ** 2 for t, _ in air_hist)
+                    if denom > 1e-7:
+                        raw_pv = (
+                            sum((t - mean_t) * p[0] for t, p in air_hist) / denom,
+                            sum((t - mean_t) * p[1] for t, p in air_hist) / denom,
+                            sum((t - mean_t) * p[2] for t, p in air_hist) / denom,
+                        )
+                        prev_pv = prev_meta.get("pos_vel")
+                        if prev_pv and len(prev_pv) == 3:
+                            # 70% ค่าเดิม + 30% ค่า Linear Regression ใหม่ เพื่อตัด Micro-Jitter
+                            pos_vel = (
+                                prev_pv[0] * 0.70 + raw_pv[0] * 0.30,
+                                prev_pv[1] * 0.70 + raw_pv[1] * 0.30,
+                                prev_pv[2] * 0.70 + raw_pv[2] * 0.30,
+                            )
+                        else:
+                            pos_vel = raw_pv
+            elif len(air_hist) >= 2:
+                t_old, p_old = air_hist[0]
+                t_new, p_new = air_hist[-1]
+                dt_win = t_new - t_old
+                if dt_win >= 0.020:
+                    dp_mag = math.hypot(p_new[0] - p_old[0], p_new[1] - p_old[1], p_new[2] - p_old[2])
+                    if dp_mag > 0.02:
+                        raw_pv = (
+                            (p_new[0] - p_old[0]) / dt_win,
+                            (p_new[1] - p_old[1]) / dt_win,
+                            (p_new[2] - p_old[2]) / dt_win,
+                        )
+                        prev_pv = prev_meta.get("pos_vel")
+                        if prev_pv and len(prev_pv) == 3:
+                            pos_vel = (
+                                prev_pv[0] * 0.70 + raw_pv[0] * 0.30,
+                                prev_pv[1] * 0.70 + raw_pv[1] * 0.30,
+                                prev_pv[2] * 0.70 + raw_pv[2] * 0.30,
+                            )
+                        else:
+                            pos_vel = raw_pv
+
+            if pos_vel is None:
+                if air_hist and (curr_t - air_hist[-1][0] > 0.25):
+                    pos_vel = (0.0, 0.0, 0.0)
+                elif prev_meta.get("pos_vel"):
+                    pos_vel = prev_meta.get("pos_vel")
+        elif cached and pos:
             dt = curr_t - cached['time']
-            min_dt = 0.005 if is_air else 0.008
-            max_dt = 0.75 if is_air else 0.60
+            min_dt = 0.008
+            max_dt = 0.60
             if min_dt <= dt <= max_dt:
                 dx = pos[0] - cached['pos'][0]
                 dy = pos[1] - cached['pos'][1]
@@ -3994,18 +4084,54 @@ class ESPOverlay(QOpenGLWidget):
         raw_mag = math.sqrt(raw_vel[0]**2 + raw_vel[1]**2 + raw_vel[2]**2) if raw_vel else 0.0
         pos_mag = math.sqrt(pos_vel[0]**2 + pos_vel[1]**2 + pos_vel[2]**2) if pos_vel else 0.0
 
+        is_raw_fresh = True
+        is_new_raw_tick = True
+
         if is_air:
-            # ✈️ AIR & HELI: ใช้ความเร็วจาก Physics ของเกม (raw_vel) 100% เสมอหากอ่านค่าได้
+            # ✈️ AIR & HELI: HYBRID SENSOR FUSION ENGINE
             # ตรวจสอบความสมเหตุสมผล: ป้องกันกรณีได้ค่าหลอกขนาดเล็ก (< 2 m/s) ทั้งที่เครื่องบินกำลังบินเร็ว (> 25 m/s)
             raw_is_abnormal_low = bool(pos_vel and pos_mag > 25.0 and raw_mag < 2.0)
-            if raw_vel and raw_mag > 0.0001 and not raw_is_abnormal_low:
-                chosen_vel = raw_vel
-                source = air_vel_info.get("source", "raw_air_trusted")
-            elif pos_vel:
-                chosen_vel = pos_vel
-                source = "pos_air_fallback"
+            raw_valid = bool(raw_vel and raw_mag > 0.0001 and not raw_is_abnormal_low)
+
+            # ติดตามความสดใหม่ของ RAW Vel และตรวจจับการมาถึงของ Tick ใหม่
+            tracker = self.raw_vel_tracker.setdefault(u_ptr, {
+                'last_val': None,
+                'last_change_t': 0.0,
+                'last_read_t': 0.0,
+            })
+
+            if raw_valid:
+                last_v = tracker['last_val']
+                # ตรวจว่าค่าเวกเตอร์ RAW มีการขยับเปลี่ยน Tick จริงหรือไม่ (> 0.005 m/s)
+                if last_v is None or any(abs(raw_vel[i] - last_v[i]) > 0.005 for i in range(3)):
+                    tracker['last_val'] = raw_vel
+                    tracker['last_change_t'] = curr_t
+                    is_new_raw_tick = True
+                else:
+                    # ค่าเดิมในเฟรมนี้ (Sub-tick frame)
+                    is_new_raw_tick = False
+                tracker['last_read_t'] = curr_t
+
+                dt_raw_stale = curr_t - tracker['last_change_t']
+                # ถือว่าสดใหม่ถ้ามีการอัปเดต Tick ภายใน 0.15s (>= 6.6 Hz)
+                is_raw_fresh = (dt_raw_stale <= 0.15)
             else:
+                is_raw_fresh = False
+                is_new_raw_tick = False
+
+            # HYBRID FUSION DISPATCH
+            if raw_valid and is_raw_fresh:
                 chosen_vel = raw_vel
+                source = "hybrid_air_fusion"
+            elif pos_vel and pos_mag > 0.01:
+                # เข้าสู่โหมด Smooth Dynamic Degradation: รันด้วย POS Vel 100% แบบไร้รอยต่อ
+                chosen_vel = pos_vel
+                source = "hybrid_pos_degraded"
+            elif raw_valid:
+                chosen_vel = raw_vel
+                source = "hybrid_air_stale"
+            else:
+                chosen_vel = raw_vel if raw_vel else (0.0, 0.0, 0.0)
                 source = air_vel_info.get("source", "raw_air_default")
         else:
             # 🛡️ GROUND: ใช้ความเร็วจาก Physics ของเกม (raw_vel) 100% เสมอหากอ่านค่าได้
@@ -4052,6 +4178,8 @@ class ESPOverlay(QOpenGLWidget):
             'pos_vel_filtered': pos_vel if (pos_vel and not is_air) else None,
             'pos_mag': pos_mag,
             'chosen_vel': chosen_vel,
+            'is_raw_fresh': is_raw_fresh if is_air else True,
+            'is_new_raw_tick': is_new_raw_tick if is_air else True,
             'ground_motion_state': "move" if not is_air else "",
             'air_vel_info': air_vel_info,
         }
@@ -4083,6 +4211,13 @@ class ESPOverlay(QOpenGLWidget):
             if hasattr(self, 'profiler'):
                 self.profiler.show_osd = not self.profiler.show_osd
         self.f10_pressed_last = f10_now
+
+        # 🎯 Toggle Alt Air POS Leadmark with F8
+        f8_now = self._keyboard_down("f8")
+        if f8_now and not getattr(self, 'f8_pressed_last', False):
+            self.show_alt_air_pos_leadmark = not getattr(self, 'show_alt_air_pos_leadmark', ENABLE_ALT_AIR_POS_LEADMARK)
+            print(f"[*] Alt Air POS Leadmark toggled: {'ON' if self.show_alt_air_pos_leadmark else 'OFF'}")
+        self.f8_pressed_last = f8_now
 
         self._update_screen_metrics()
         if self.width() != self.screen_width or self.height() != self.screen_height:
@@ -4256,6 +4391,10 @@ class ESPOverlay(QOpenGLWidget):
                 self.my_unit_spawn_grace_until = curr_t + 0.40
                 self.ecs_work_start_time = None
                 self.kalman_filters = {}
+                self.alt_pos_kalman_filters = {}
+                self.alt_air_screen_smooth = {}
+                self.air_pos_history = {}
+                self.raw_vel_tracker = {}
                 if hasattr(self, "missile_tracks"): self.missile_tracks.clear()
                 self.missile_cache = []
                 if hasattr(self, "missile_scanner"): self.missile_scanner.clear_cache()
@@ -5712,24 +5851,35 @@ class ESPOverlay(QOpenGLWidget):
                     ax, ay, az = 0.0, 0.0, 0.0
                     ac_x, ac_y, ac_z = 0.0, 0.0, 0.0
                     
+                    alt_smoothed_pos = None
+                    alt_smoothed_vel = None
+                    alt_smoothed_acc = None
+                    alt_is_turning = False
+
                     if physics_is_air:
+                        raw_air_pos = pos
                         # 🌪️ ใช้ Angular Velocity (Omega) ที่อ่านมาแล้ว
 
                         if u_ptr not in self.kalman_filters:
                             self.kalman_filters[u_ptr] = KinematicKalmanFilter(pos, vel)
                             self.vel_window[u_ptr] = {'turn_time': 0.0} # ใช้เก็บแค่ Timestamp ตอนเครื่องบินหักเลี้ยว
                         else:
-                            # 1. ป้อนข้อมูลใหม่ (pos, vel) ให้ Filter
-                            smoothed_pos, smoothed_vel, smoothed_acc = self.kalman_filters[u_ptr].update(pos, vel)
+                            # 1. ป้อนข้อมูลแบบ Hybrid Sensor Fusion ให้ Filter
+                            vel_meta = self.last_velocity_meta.get(u_ptr, {})
+                            raw_v = vel_meta.get("raw_vel", vel)
+                            pos_v = vel_meta.get("pos_vel")
+                            is_fresh = vel_meta.get("is_raw_fresh", True)
+                            is_tick = vel_meta.get("is_raw_tick", True)
+
+                            smoothed_pos, smoothed_vel, smoothed_acc = self.kalman_filters[u_ptr].update_hybrid(
+                                pos, raw_v, pos_v, is_raw_fresh=is_fresh, is_new_raw_tick=is_tick
+                            )
                             
                             # 2. นำข้อมูลที่ผ่านการกรอง (Smoothed) ไปใช้คำนวณ Leadmark ต่อไป
                             pos = smoothed_pos
                             vel = smoothed_vel
                             vx, vy, vz = smoothed_vel
                             ax, ay, az = smoothed_acc
-
-
-
 
                             # 3. คำนวณความเร่งรวมเพื่อใช้ประเมินว่า "เครื่องบินกำลังเลี้ยวหรือไม่"
                             a_mag = math.sqrt(ax**2 + ay**2 + az**2)
@@ -5743,9 +5893,29 @@ class ESPOverlay(QOpenGLWidget):
                                 else:
                                     is_turning = False 
                                     
-                            # 4. Limit Acceleration ป้องกันเป้ากระตุกหลุดจอเวลา Memory อ่านค่าเพี้ยนฉับพลัน
-                            if a_mag > 150.0: 
-                                ax, ay, az = (ax/a_mag)*150.0, (ay/a_mag)*150.0, (az/a_mag)*150.0
+                            # 4. Limit Acceleration ป้องกันเป้ากระตุกหลุดจอเวลา Memory อ่านค่าเพี้ยนฉับพลัน (max 25 m/s²)
+                            if a_mag > 25.0: 
+                                ax, ay, az = (ax/a_mag)*25.0, (ay/a_mag)*25.0, (az/a_mag)*25.0
+
+                        # 🚀 ALT AIR KINEMATICS (Pass POS-vel through dedicated KinematicKalmanFilter)
+                        if getattr(self, 'show_alt_air_pos_leadmark', ENABLE_ALT_AIR_POS_LEADMARK):
+                            air_pos_vel = self.last_velocity_meta.get(u_ptr, {}).get("pos_vel")
+                            if air_pos_vel and any(abs(v) > 0.01 for v in air_pos_vel):
+                                if u_ptr not in self.alt_pos_kalman_filters:
+                                    self.alt_pos_kalman_filters[u_ptr] = KinematicKalmanFilter(raw_air_pos, air_pos_vel)
+                                    alt_smoothed_pos = raw_air_pos
+                                    alt_smoothed_vel = air_pos_vel
+                                    alt_smoothed_acc = (0.0, 0.0, 0.0)
+                                else:
+                                    alt_smoothed_pos, alt_smoothed_vel, alt_smoothed_acc = self.alt_pos_kalman_filters[u_ptr].update(raw_air_pos, air_pos_vel)
+                                
+                                alt_ax_k, alt_ay_k, alt_az_k = alt_smoothed_acc
+                                alt_a_mag = math.sqrt(alt_ax_k**2 + alt_ay_k**2 + alt_az_k**2)
+                                alt_is_turning = (alt_a_mag > 1.5)
+                                # 🛡️ Stage 3 Denoise: Damped Acceleration Limit (max 25.0 m/s² ~ 2.5G)
+                                if alt_a_mag > 25.0:
+                                    alt_ax_k, alt_ay_k, alt_az_k = (alt_ax_k/alt_a_mag)*25.0, (alt_ay_k/alt_a_mag)*25.0, (alt_az_k/alt_a_mag)*25.0
+                                    alt_smoothed_acc = (alt_ax_k, alt_ay_k, alt_az_k)
                         
                         t_x, t_y, t_z = pos[0], pos[1], pos[2]
                         
@@ -5910,7 +6080,51 @@ class ESPOverlay(QOpenGLWidget):
                     final_y -= (my_vy * best_t)
                     final_z -= (my_vz * best_t)
 
+                    # 🔄 Alt Air POS Ballistics Solver (คำนวณวิถีกระสุนสำหรับ Alt Pos-Vel)
+                    alt_final_coords = None
+                    if physics_is_air and getattr(self, 'show_alt_air_pos_leadmark', ENABLE_ALT_AIR_POS_LEADMARK) and (alt_smoothed_pos is not None) and (alt_smoothed_vel is not None):
+                        alt_tx, alt_ty, alt_tz = alt_smoothed_pos
+                        alt_vx, alt_vy, alt_vz = alt_smoothed_vel
+                        alt_ax, alt_ay, alt_az = alt_smoothed_acc or (0.0, 0.0, 0.0)
+                        # 🛡️ Stage 3 Denoise: Damped Acceleration Limit (max 25.0 m/s²)
+                        alt_acc_mag = math.hypot(alt_ax, alt_ay, alt_az)
+                        if alt_acc_mag > 25.0:
+                            scale_a = 25.0 / alt_acc_mag
+                            alt_ax *= scale_a
+                            alt_ay *= scale_a
+                            alt_az *= scale_a
+                        alt_best_t = dist / current_bullet_speed if current_bullet_speed > 0 else 0.1
+                        alt_drop_sim = 0.0
+                        alt_prev_range = -999.0
+                        for _ in range(2):
+                            alt_pred_x = alt_tx + (alt_vx * alt_best_t) + (0.5 * alt_ax * (alt_best_t ** 2))
+                            alt_pred_y = alt_ty + (alt_vy * alt_best_t) + (0.5 * alt_ay * (alt_best_t ** 2))
+                            alt_pred_z = alt_tz + (alt_vz * alt_best_t) + (0.5 * alt_az * (alt_best_t ** 2))
 
+                            alt_dx = alt_pred_x - (origin_x + my_vx * alt_best_t)
+                            alt_dy = alt_pred_y - (origin_y + my_vy * alt_best_t)
+                            alt_dz = alt_pred_z - (origin_z + my_vz * alt_best_t)
+                            alt_slant = math.sqrt(alt_dx * alt_dx + alt_dy * alt_dy + alt_dz * alt_dz)
+                            if abs(alt_slant - alt_prev_range) < 0.5:
+                                break
+                            alt_prev_range = alt_slant
+                            if current_bullet_speed > 0:
+                                alt_best_t, alt_drop_sim, _ = _simulate_projectile_range(alt_slant, ballistic_model, zero_pitch)
+                            else:
+                                alt_best_t = 999.0
+
+                        alt_fx = alt_tx + (alt_vx * alt_best_t) + (0.5 * alt_ax * (alt_best_t ** 2))
+                        alt_fy = alt_ty + (alt_vy * alt_best_t) + (0.5 * alt_ay * (alt_best_t ** 2))
+                        alt_fz = alt_tz + (alt_vz * alt_best_t) + (0.5 * alt_az * (alt_best_t ** 2))
+
+                        alt_fy += alt_drop_sim
+                        alt_fy -= sight_drop_comp
+                        alt_fx -= (my_vx * alt_best_t)
+                        alt_fy -= (my_vy * alt_best_t)
+                        alt_fz -= (my_vz * alt_best_t)
+
+                        if all(math.isfinite(c) for c in (alt_fx, alt_fy, alt_fz)):
+                            alt_final_coords = (alt_fx, alt_fy, alt_fz, alt_best_t, alt_is_turning, alt_smoothed_vel)
 
                     leadmark_min_tof_ok = (
                         physics_is_air
@@ -6008,6 +6222,9 @@ class ESPOverlay(QOpenGLWidget):
                         )
                         out += f"📏 Distance   : {dist:>6.1f} m      | TOF: {best_t:>6.3f} s\n"
                         out += f"🚀 Velocity   : {target_speed:>6.1f} km/h | V:({vx:>6.2f}, {vy:>6.2f}, {vz:>6.2f}) | SRC:{vel_source}\n"
+                        if physics_is_air and alt_smoothed_vel:
+                            alt_spd = math.hypot(*alt_smoothed_vel) * 3.6
+                            out += f"🌐 Alt Pos-Vel: {alt_spd:>6.1f} km/h | V:({alt_smoothed_vel[0]:>6.2f}, {alt_smoothed_vel[1]:>6.2f}, {alt_smoothed_vel[2]:>6.2f}) | Δspd:{abs(target_speed - alt_spd):>5.1f} km/h\n"
                         out += f"📡 Vel Check  : raw={raw_mag:>6.1f} km/h | pos={pos_mag:>6.1f} km/h | PTR:{hex(u_ptr)}\n"
                         out += f"🌪️ Accel      : {accel_mag:>6.2f} m/s² | A:({ax:>6.2f}, {ay:>6.2f}, {az:>6.2f})\n"
                         out += f"🎯 Lead Limit : {range_limit_text} | RangeOK:{'Y' if leadmark_range_ok else 'N'} | TOFMin:{tof_min_text} | TOFLimit:{tof_limit_text} | TOFOK:{'Y' if leadmark_tof_ok else 'N'} | InRange:{'Y' if leadmark_in_range else 'N'}\n"
@@ -6163,6 +6380,45 @@ class ESPOverlay(QOpenGLWidget):
                                     if is_leadmark_valid:
                                         self.target_leadmark_is_valid = True
                                         self.last_valid_leadmark_time = curr_t
+
+                    # 🎯 Alt Air POS Leadmark Screen Projection (พยากรณ์พิกัดหน้าจอสำหรับ Alt Leadmark)
+                    if alt_final_coords and leadmark_in_range and view_matrix:
+                        af_x, af_y, af_z, af_t, af_turn, af_vel = alt_final_coords
+                        alt_scr = world_to_screen(view_matrix, af_x, af_y, af_z, self.screen_width, self.screen_height)
+                        if alt_scr and alt_scr[2] > 0:
+                            alt_cpx, alt_cpy = alt_scr[0], alt_scr[1]
+                            # 🛡️ Stage 4 Denoise: Adaptive One-Euro Filter (1€ Filter) for Screen Coordinates
+                            filter_obj = self.alt_air_screen_smooth.get(u_ptr)
+                            if not isinstance(filter_obj, OneEuroFilter2D):
+                                filter_obj = OneEuroFilter2D(min_cutoff=1.5, beta=0.015, d_cutoff=1.0)
+                                self.alt_air_screen_smooth[u_ptr] = filter_obj
+                            alt_cpx, alt_cpy = filter_obj.filter(alt_cpx, alt_cpy, curr_t)
+
+                            if (0 <= alt_cpx <= self.screen_width and 0 <= alt_cpy <= self.screen_height):
+                                # ใช้จุดกำเนิดลากเส้นจากเครื่องบินเป้าหมาย
+                                if target_box_rect:
+                                    alt_draw_sx = (target_box_rect[0] + target_box_rect[2]) * 0.5
+                                    alt_draw_sy = (target_box_rect[1] + target_box_rect[3]) * 0.5
+                                else:
+                                    alt_draw_sx, alt_draw_sy = avg_x, avg_y
+                                pos_scr = world_to_screen(view_matrix, pos[0], pos[1], pos[2], self.screen_width, self.screen_height)
+                                if pos_scr and pos_scr[2] > 0 and (0 <= pos_scr[0] <= self.screen_width and 0 <= pos_scr[1] <= self.screen_height):
+                                    alt_draw_sx, alt_draw_sy = pos_scr[0], pos_scr[1]
+                                elif u_ptr in self.offscreen_indicator_state:
+                                    alt_draw_sx = float(self.offscreen_indicator_state[u_ptr]["x"])
+                                    alt_draw_sy = float(self.offscreen_indicator_state[u_ptr]["y"])
+                                
+                                if math.isfinite(alt_draw_sx) and math.isfinite(alt_draw_sy):
+                                    lead_marks_to_draw.append({
+                                        'sx': alt_draw_sx, 'sy': alt_draw_sy,
+                                        'px': alt_cpx, 'py': alt_cpy,
+                                        'is_air': True,
+                                        'is_turning': af_turn,
+                                        'style': 'alt_pos',
+                                        'is_clamped': False,
+                                        'u_ptr': u_ptr,
+                                        'speed_kmh': math.hypot(*af_vel) * 3.6,
+                                    })
 
                     ground_reference_screen = None
                     if (not physics_is_air) and leadmark_in_range and ground_reference_final and all(math.isfinite(c) for c in ground_reference_final):
@@ -6753,33 +7009,71 @@ class ESPOverlay(QOpenGLWidget):
                 center_pts = _screen_int_tuple(lm['px'], lm['py'])
                 if not line_pts or not center_pts:
                     continue
-                if math.hypot(line_pts[2] - line_pts[0], line_pts[3] - line_pts[1]) > 6:
-                    painter.setPen(QPen(QColor(255, 100, 100, 150), 2, Qt.DashLine))
-                    painter.drawLine(*line_pts)
-                
-                pred_color = QColor(*COLOR_PREDICTION)
-                if lm['is_air'] and lm['is_turning']:
-                    blink_alpha = int(((math.sin(time.time() * 25.0) + 1.0) / 2.0) * 150 + 105)
-                    pred_color.setAlpha(blink_alpha)
-                
-                _draw_leadmark_glyph(painter, center_pts[0], center_pts[1], pred_color, outer_radius=8, core_radius=3, pen_width=3)
+                is_alt = (lm.get('style') == 'alt_pos')
 
-                if lm.get('is_clamped'):
-                    lead_badge = "🎯LEAD"
-                    lead_fm = painter.fontMetrics()
-                    lead_w = lead_fm.boundingRect(lead_badge).width()
-                    badge_y = center_pts[1] - 12
-                    if badge_y < 16:
-                        badge_y = center_pts[1] + 20
+                if is_alt:
+                    # 🔵 ALT AIR LEAD MARK (POS-Vel + Kinematics)
+                    if math.hypot(line_pts[2] - line_pts[0], line_pts[3] - line_pts[1]) > 6:
+                        painter.setPen(QPen(QColor(0, 220, 255, 150), 2, Qt.DotLine))
+                        painter.drawLine(*line_pts)
+                    
+                    alt_color = QColor(*COLOR_ALT_POS_LEADMARK)
+                    if lm['is_air'] and lm['is_turning']:
+                        blink_alpha = int(((math.sin(time.time() * 25.0) + 1.0) / 2.0) * 150 + 105)
+                        alt_color.setAlpha(blink_alpha)
+                    
+                    _draw_alt_pos_leadmark_glyph(painter, center_pts[0], center_pts[1], alt_color, outer_radius=9, core_radius=3, pen_width=2)
+                    
+                    alt_badge = "ALT [POS]"
                     _draw_outlined_text(
                         painter,
-                        int(center_pts[0] - lead_w / 2),
-                        int(badge_y),
-                        lead_badge,
-                        QColor(*COLOR_PREDICTION),
+                        int(center_pts[0] + 13),
+                        int(center_pts[1] - 4),
+                        alt_badge,
+                        alt_color,
                         QColor(0, 0, 0, 220),
                         max(1, OUTLINE_OVERLAY_TEXT_PX),
                     )
+                else:
+                    # 🔴 PRIMARY LEAD MARK (Raw-Vel / Stabilized Physics)
+                    if math.hypot(line_pts[2] - line_pts[0], line_pts[3] - line_pts[1]) > 6:
+                        painter.setPen(QPen(QColor(255, 100, 100, 150), 2, Qt.DashLine))
+                        painter.drawLine(*line_pts)
+                    
+                    pred_color = QColor(*COLOR_PREDICTION)
+                    if lm['is_air'] and lm['is_turning']:
+                        blink_alpha = int(((math.sin(time.time() * 25.0) + 1.0) / 2.0) * 150 + 105)
+                        pred_color.setAlpha(blink_alpha)
+                    
+                    _draw_leadmark_glyph(painter, center_pts[0], center_pts[1], pred_color, outer_radius=8, core_radius=3, pen_width=3)
+
+                    if lm.get('is_air') and getattr(self, 'show_alt_air_pos_leadmark', ENABLE_ALT_AIR_POS_LEADMARK):
+                        _draw_outlined_text(
+                            painter,
+                            int(center_pts[0] + 12),
+                            int(center_pts[1] - 4),
+                            "HYBRID",
+                            pred_color,
+                            QColor(0, 0, 0, 220),
+                            max(1, OUTLINE_OVERLAY_TEXT_PX),
+                        )
+
+                    if lm.get('is_clamped'):
+                        lead_badge = "🎯LEAD"
+                        lead_fm = painter.fontMetrics()
+                        lead_w = lead_fm.boundingRect(lead_badge).width()
+                        badge_y = center_pts[1] - 12
+                        if badge_y < 16:
+                            badge_y = center_pts[1] + 20
+                        _draw_outlined_text(
+                            painter,
+                            int(center_pts[0] - lead_w / 2),
+                            int(badge_y),
+                            lead_badge,
+                            QColor(*COLOR_PREDICTION),
+                            QColor(0, 0, 0, 220),
+                            max(1, OUTLINE_OVERLAY_TEXT_PX),
+                        )
 
             compare_visibility_mode = self._get_compare_visibility_mode()
             show_base_compare = compare_visibility_mode in ("all", "base")
@@ -7144,6 +7438,14 @@ class ESPOverlay(QOpenGLWidget):
                 
             for ptr in [ptr for ptr in self.kalman_filters if ptr not in seen_targets_this_frame and ptr != my_unit]:
                 del self.kalman_filters[ptr]
+            for ptr in [ptr for ptr in self.alt_pos_kalman_filters if ptr not in seen_targets_this_frame and ptr != my_unit]:
+                del self.alt_pos_kalman_filters[ptr]
+            for ptr in [ptr for ptr in self.alt_air_screen_smooth if ptr not in seen_targets_this_frame]:
+                del self.alt_air_screen_smooth[ptr]
+            for ptr in [ptr for ptr in self.air_pos_history if ptr not in seen_targets_this_frame]:
+                del self.air_pos_history[ptr]
+            for ptr in [ptr for ptr in self.raw_vel_tracker if ptr not in seen_targets_this_frame]:
+                del self.raw_vel_tracker[ptr]
             for ptr in [ptr for ptr in self.air_alert_seen if ptr not in seen_targets_this_frame]:
                 del self.air_alert_seen[ptr]
 
