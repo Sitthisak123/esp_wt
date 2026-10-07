@@ -4,7 +4,6 @@
 
 @add
 - increase Thread warning FOV when My_Unit is Air and Threat is SPAA/Ground
-- option to show countermeasures remain count
 
 @Fix
 - target lock cuase ground Hitpoint simulation: make this feature specific for Air Unit and can be lock ground unit only
@@ -16,5 +15,3 @@
     -Air turning Clamp
     -Test Drive invalid Air VEL: fallback to low tickrate(5Hz)
     -Air: when Gun with difference caliber are Selected(select all)
-- Rocket:
-    -Guided_missile
