@@ -1,3 +1,7 @@
+@Re-architecting
+-MemRead: Re-architecting the Data Acquisition Layer: Transitioning from pthread Memory Polling Back to eBPF Kernel-level Observability
+
+
 @add
 - increase Thread warning FOV when My_Unit is Air and Threat is SPAA/Ground
 - option to show countermeasures remain count
