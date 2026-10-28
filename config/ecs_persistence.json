@@ -1,6 +1,6 @@
 {
-  "updated_at": "2026-10-06T11:16:06.748476",
-  "ecs_mgr_off": 147679552,
+  "updated_at": "2026-10-28T15:24:02.315326",
+  "ecs_mgr_off": 147811232,
   "ecs_node_off": 376,
   "ecs_class_off": 1512,
   "source": "scanner_dynamic_discovery",
@@ -8,7 +8,7 @@
   "confidence": 0.98,
   "build_fingerprint": {
     "path": "/home/xda-7/MyGames/WarThunder/linux64/aces",
-    "size": 180188704,
-    "mtime_ns": 1790960630000000000
+    "size": 180328256,
+    "mtime_ns": 1793002026000000000
   }
 }

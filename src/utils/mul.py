@@ -21,6 +21,8 @@ DAT_MANAGER         = 0xb02b1c0
 MANAGER_OFFSET      = 0xac2b1c0
 MANAGER_CANDIDATE_OFFSETS = [0xac2b1c0, 0xac2b1a8, 0xac28160, 0xac27160]
 DAT_CONTROLLED_UNIT = 0xb02d508
+DAT_BALLISTIC       = 0xb0a2100
+BALLISTIC_OFFSET    = 0xaca2100
 
 OFF_CAMERA_PTR      = 0x660
 OFF_VIEW_MATRIX     = 0x1D8
@@ -104,6 +106,23 @@ OFF_BULLET_SPEED    = 0x2118       # 🎯 ความเร็วต้น (Muz
 OFF_BULLET_MASS     = 0x2124       # ⚖️ มวลกระสุน (เดิม 0x2114 / 0x20F4)
 OFF_BULLET_CALIBER  = 0x2128       # 📏 Caliber เมตร (เดิม 0x2118 / 0x20F8)
 OFF_BULLET_CD       = 0x212C       # 💨 Drag Coeff (เดิม 0x211C / 0x20FC)
+
+# 🎯 Ballistic Singleton Relative Offsets (from DAT_BALLISTIC / 0xB0A2100)
+OFF_BS_VTABLE       = 0x00
+OFF_BS_WEAPON_PTR   = 0x18
+OFF_BS_PROPS_PTR    = 0x98
+OFF_BS_CALIBER      = 0xA8
+OFF_BS_MASS         = 0xAC
+OFF_BS_CX           = 0xB0
+OFF_BS_VEL_VEC      = 0xB4
+OFF_BS_MAX_DIST     = 0xC0
+OFF_BS_VEL_RANGE_X  = 0xC4
+OFF_BS_VEL_RANGE_Y  = 0xC8
+
+# 🎯 Bullet Props Struct Offsets (from props_ptr)
+OFF_BP_CALIBER      = 0x18
+OFF_BP_SPEED        = 0x20
+OFF_BP_MAX_DIST     = 0x40
 
 OFF_INVUL_TIMER     = 0x0E6C       # 🛡️ นับถอยหลังอมตะเกิดใหม่ (วินาที)
 OFF_INVULNERABLE    = 0x0E90       # 🛡️ แฟล็กอมตะเกิดใหม่ (bool)

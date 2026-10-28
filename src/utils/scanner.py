@@ -1219,6 +1219,38 @@ def init_dynamic_offsets(scanner, base_address):
         else:
             print("  [!] ⚠️ ยังไม่พบ manager candidate ที่อ่าน View Matrix ได้แน่ชัด")
 
+    # ---------------------------------------------------------
+    # 🎯 Phase 6: ตรวจสอบและค้นหา Ballistic Singleton (DAT_BALLISTIC)
+    # ---------------------------------------------------------
+    print("[*] 🔍 6/6 ค้นหา Ballistic System (Forestall Singleton)...")
+    ballistic_target = None
+    try:
+        with open(f"/proc/{scanner.pid}/maps", "r") as f:
+            for line in f:
+                if "aces" in line and "r-xp" in line:
+                    start_addr, end_addr = [int(x, 16) for x in line.split()[0].split("-")]
+                    os.lseek(scanner.mem_fd, start_addr, os.SEEK_SET)
+                    code = os.read(scanner.mem_fd, end_addr - start_addr)
+                    needle = bytes.fromhex("BA 00 00 00 FF 48 89 3D")
+                    pos = code.find(needle)
+                    if pos != -1:
+                        disp = struct.unpack_from("<i", code, pos + 8)[0]
+                        next_rip = start_addr + pos + 12
+                        target = next_rip + disp
+                        singleton_addr = target - mul.OFF_BS_WEAPON_PTR
+                        ballistic_target = singleton_addr
+                    break
+    except Exception:
+        pass
+
+    if ballistic_target and (base_address < ballistic_target < base_address + 0x20000000):
+        mul.DAT_BALLISTIC = ballistic_target
+        mul.BALLISTIC_OFFSET = ballistic_target - base_address
+        print(f"  [+] ✅ BINGO! Ballistic Singleton = {hex(mul.DAT_BALLISTIC)} (offset {hex(mul.BALLISTIC_OFFSET)})")
+    else:
+        mul.DAT_BALLISTIC = base_address + mul.BALLISTIC_OFFSET
+        print(f"  [!] ⚠️ ใช้ค่า Default สำหรับ Ballistic Singleton: {hex(mul.DAT_BALLISTIC)}")
+
     # Offsets were refreshed; flush per-unit caches to avoid stale class/filter state.
     mul.reset_runtime_caches(clear_view=True)
 

@@ -1,34 +1,35 @@
 {
-  "updated_at": "2026-09-19T11:41:04.798556",
-  "pid": 3479,
+  "updated_at": "2026-10-28T15:49:39.603208",
+  "pid": 60336,
   "image_base": 4194304,
-  "weapon_source": "cgame+OFF_WEAPON_PTR",
+  "weapon_source": "ballistic_singleton",
   "build_fingerprint": {
     "path": "/home/xda-7/MyGames/WarThunder/linux64/aces",
-    "size": 180147520,
-    "mtime_ns": 1789705518000000000
+    "size": 180328256,
+    "mtime_ns": 1793002026000000000
   },
   "updated_by_tool": "ballistic_layout_dumper",
-  "confidence": 0.92,
-  "best_layout_score": 60,
+  "confidence": 0.99,
+  "best_layout_score": 61,
+  "singleton_offset": 181018880,
   "layout": {
-    "layout_name": "layout_old_guess",
-    "base_off": 8480,
-    "speed_off": 8472,
-    "mass_off": 8484,
-    "caliber_off": 8488,
-    "cx_off": 8492,
-    "max_distance_off": 8496,
-    "vel_range_x_off": 8516,
-    "vel_range_y_off": 8520
+    "layout_name": "layout_singleton_2026",
+    "base_off": 0,
+    "speed_off": 180,
+    "mass_off": 172,
+    "caliber_off": 168,
+    "cx_off": 176,
+    "max_distance_off": 192,
+    "vel_range_x_off": 196,
+    "vel_range_y_off": 200
   },
   "best_layout_snapshot": {
-    "speed": 795.0,
-    "mass": 0.27399998903274536,
-    "caliber": 0.029999999329447746,
-    "cx": 0.44999998807907104,
-    "maxDistance": 4000.0,
-    "velRange_x": 500.0,
-    "velRange_y": 700.0
+    "speed": 838.0,
+    "mass": 0.12300000339746475,
+    "caliber": 0.019999999552965164,
+    "cx": 0.3499999940395355,
+    "maxDistance": 10000.0,
+    "velRange_x": 224.0513153076172,
+    "velRange_y": 1879.9285888671875
   }
 }

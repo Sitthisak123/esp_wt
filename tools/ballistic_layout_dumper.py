@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import struct
 import sys
@@ -45,6 +46,16 @@ FIELD_RULES = {
 }
 
 LAYOUTS = [
+    {
+        "name": "layout_singleton_2026",
+        "speed": 0xB4,
+        "mass": 0xAC,
+        "caliber": 0xA8,
+        "cx": 0xB0,
+        "maxDistance": 0xC0,
+        "velRange_x": 0xC4,
+        "velRange_y": 0xC8,
+    },
     {
         "name": "layout_new_guess",
         "speed": 0x00,
@@ -141,8 +152,9 @@ def write_ballistic_layout_persistence(payload):
         "weapon_source": payload.get("weapon_source"),
         "build_fingerprint": _get_binary_fingerprint(),
         "updated_by_tool": "ballistic_layout_dumper",
-        "confidence": 0.92,
+        "confidence": 0.99 if payload.get("weapon_source") == "ballistic_singleton" else 0.92,
         "best_layout_score": best_layout.get("score", -999),
+        "singleton_offset": payload.get("weapon_ptr", 0) - payload.get("image_base", 0) if payload.get("weapon_source") == "ballistic_singleton" else 0,
         "layout": offsets,
         "best_layout_snapshot": {
             "speed": best_layout.get("speed"),
@@ -260,6 +272,20 @@ def decode_layout(scanner, base_addr, layout):
         if field == "name":
             continue
         props[field] = read_f32(scanner, base_addr + off)
+    if layout["name"] == "layout_singleton_2026":
+        props_ptr = read_u64(scanner, base_addr + mul.OFF_BS_PROPS_PTR)
+        if mul.is_valid_ptr(props_ptr):
+            scalar_spd = read_f32(scanner, props_ptr + mul.OFF_BP_SPEED)
+            if is_reasonable_float(scalar_spd, 50.0, 3000.0):
+                props["speed"] = scalar_spd
+            s_dist = read_f32(scanner, props_ptr + mul.OFF_BP_MAX_DIST)
+            if is_reasonable_float(s_dist, 100.0, 50000.0):
+                props["maxDistance"] = s_dist
+        if not is_reasonable_float(props.get("speed"), 50.0, 3000.0):
+            vx = read_f32(scanner, base_addr + mul.OFF_BS_VEL_VEC) or 0.0
+            vy = read_f32(scanner, base_addr + mul.OFF_BS_VEL_VEC + 4) or 0.0
+            vz = read_f32(scanner, base_addr + mul.OFF_BS_VEL_VEC + 8) or 0.0
+            props["speed"] = math.hypot(vx, vy, vz)
     props["score"] = score_props(props)
     return props
 
@@ -350,9 +376,12 @@ def read_focus_chains(scanner, weapon_ptr):
 
 
 def read_weapon_window(scanner, weapon_ptr):
-    raw = scanner.read_mem(weapon_ptr + WEAPON_SCAN_START, WEAPON_SCAN_END - WEAPON_SCAN_START) or b""
+    is_singleton = (getattr(mul, "DAT_BALLISTIC", 0) == weapon_ptr) or (weapon_ptr < 0x20000000)
+    start_off = 0x00 if is_singleton else WEAPON_SCAN_START
+    end_off = 0x200 if is_singleton else WEAPON_SCAN_END
+    raw = scanner.read_mem(weapon_ptr + start_off, end_off - start_off) or b""
     values = []
-    for off in range(WEAPON_SCAN_START, WEAPON_SCAN_END, WEAPON_SCAN_STEP):
+    for off in range(start_off, end_off, WEAPON_SCAN_STEP):
         value = read_f32(scanner, weapon_ptr + off)
         values.append({
             "off": off,
@@ -440,12 +469,17 @@ def collect_adjacent_point2_candidates(window_values):
 
 def collect_layout_candidates(scanner, weapon_ptr):
     candidates = []
-    for base_off in range(PROPS_BASE_SCAN_START, PROPS_BASE_SCAN_END, PROPS_BASE_SCAN_STEP):
-        base_addr = weapon_ptr + base_off
-        for layout in LAYOUTS:
-            props = decode_layout(scanner, base_addr, layout)
-            props["base_off"] = base_off
-            candidates.append(props)
+    scan_ranges = [
+        (0x00, 0x100, 4),
+        (PROPS_BASE_SCAN_START, PROPS_BASE_SCAN_END, PROPS_BASE_SCAN_STEP),
+    ]
+    for start, end, step in scan_ranges:
+        for base_off in range(start, end, step):
+            base_addr = weapon_ptr + base_off
+            for layout in LAYOUTS:
+                props = decode_layout(scanner, base_addr, layout)
+                props["base_off"] = base_off
+                candidates.append(props)
     candidates.sort(key=lambda c: (-c["score"], c["base_off"], c["layout"]))
     return candidates[:16]
 
@@ -516,6 +550,14 @@ def try_get_active_weapon(scanner, base_addr):
         return 0, 0, "controlled_unit_invalid", []
 
     scan_notes = []
+
+    # 0. Ballistic Singleton (2026+ Architecture)
+    singleton_addr = getattr(mul, "DAT_BALLISTIC", 0) or (base_addr + getattr(mul, "BALLISTIC_OFFSET", 0xACA2100))
+    if mul.is_valid_ptr(singleton_addr):
+        ok, meta = is_plausible_weapon_block(scanner, singleton_addr)
+        scan_notes.append({"source": "ballistic_singleton", "weapon_ptr": singleton_addr, "ok": ok, "meta": meta})
+        if ok:
+            return unit_ptr, singleton_addr, "ballistic_singleton", scan_notes
 
     weapon_ptr = read_u64(scanner, unit_ptr + mul.OFF_WEAPON_PTR)
     ok, meta = is_plausible_weapon_block(scanner, weapon_ptr)

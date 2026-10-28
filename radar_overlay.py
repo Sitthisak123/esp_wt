@@ -228,9 +228,9 @@ COLOR_RELOAD_READY              = (255, 255, 255, 255)
 COLOR_RELOAD_LOADING            = (255, 165, 0, 200)    
 COLOR_PREDICTION                = (255, 255, 255, 255)    
 COLOR_PREDICTION_GROUND_STATIC  = (64, 220, 255, 120)
-ENABLE_ALT_AIR_POS_LEADMARK        = True                 # 🎯 แสดงผลเป้าเล็งสำรอง Alt Air Lead Mark (คำนวณจาก Pos-Vel ผ่าน Kinematics)
+ENABLE_ALT_AIR_POS_LEADMARK        = False                 # 🎯 แสดงผลเป้าเล็งสำรอง Alt Air Lead Mark (คำนวณจาก Pos-Vel ผ่าน Kinematics)
 COLOR_ALT_POS_LEADMARK             = (0, 230, 255, 230)    # 🔵 สีฟ้า Cyan เด่นชัดสำหรับ Alt Pos Leadmark
-ENABLE_DEBUG_RAW_LEADMARK          = True                 # 🐛 แสดงผลเป้าเล็ง Debug RAW Vel Lead Mark (ค่าเริ่มต้นปิด; เปิดเพื่อตรวจสอบ RAW vel)
+ENABLE_DEBUG_RAW_LEADMARK          = False                 # 🐛 แสดงผลเป้าเล็ง Debug RAW Vel Lead Mark (ค่าเริ่มต้นปิด; เปิดเพื่อตรวจสอบ RAW vel)
 COLOR_DEBUG_RAW_LEADMARK           = (255, 140, 0, 230)    # 🟠 สีส้มอำพันเด่นชัดสำหรับ Debug RAW Vel Leadmark
 COLOR_FLIGHT_PATH               = (255, 200, 0, 150)    
 COLOR_FPS_GOOD                  = (0, 255, 0, 255)
@@ -818,6 +818,11 @@ def _load_ballistic_layout_persistence():
         BALLISTIC_MAX_DISTANCE_OFF = int(layout["max_distance_off"])
         BALLISTIC_VEL_RANGE_X_OFF = int(layout["vel_range_x_off"])
         BALLISTIC_VEL_RANGE_Y_OFF = int(layout["vel_range_y_off"])
+
+        if "singleton_offset" in doc:
+            mul.BALLISTIC_OFFSET = int(doc["singleton_offset"])
+            base_addr = getattr(mul, "GHIDRA_BASE", 0x400000)
+            mul.DAT_BALLISTIC = base_addr + mul.BALLISTIC_OFFSET
 
         # Sync with mul module
         mul.OFF_BULLET_SPEED = BALLISTIC_SPEED_OFF
@@ -2484,11 +2489,117 @@ def reset_ballistic_cache():
 register_cache_reset_hook(reset_ballistic_cache)
 
 
+def _read_ballistic_from_singleton(scanner):
+    """
+    อ่าน Ballistic Profile โดยตรงจาก Forestall / Targeting Precalc Singleton ของ Dagor Engine (2026+)
+    """
+    singleton_addr = getattr(mul, "DAT_BALLISTIC", 0)
+    if not singleton_addr:
+        base_addr = getattr(scanner, "base_address", 0x400000)
+        singleton_addr = base_addr + getattr(mul, "BALLISTIC_OFFSET", 0xACA2100)
+
+    raw = scanner.read_mem(singleton_addr + mul.OFF_BS_PROPS_PTR, 0x38)
+    if not raw or len(raw) < 0x38:
+        return None
+
+    props_ptr = struct.unpack_from("<Q", raw, 0x00)[0]
+    cal = struct.unpack_from("<f", raw, 0x10)[0]
+    mass = struct.unpack_from("<f", raw, 0x14)[0]
+    cx = struct.unpack_from("<f", raw, 0x18)[0]
+    vx, vy, vz = struct.unpack_from("<fff", raw, 0x1C)
+    vec_spd = math.hypot(vx, vy, vz)
+
+    scalar_spd = 0.0
+    max_dist = struct.unpack_from("<f", raw, 0x28)[0]
+    vel_x = struct.unpack_from("<f", raw, 0x2C)[0]
+    vel_y = struct.unpack_from("<f", raw, 0x30)[0]
+
+    if mul.is_valid_ptr(props_ptr):
+        raw_props = scanner.read_mem(props_ptr, 0x50)
+        if raw_props and len(raw_props) >= 0x48:
+            s_cal = struct.unpack_from("<f", raw_props, mul.OFF_BP_CALIBER)[0]
+            s_spd = struct.unpack_from("<f", raw_props, mul.OFF_BP_SPEED)[0]
+            s_dist = struct.unpack_from("<f", raw_props, mul.OFF_BP_MAX_DIST)[0]
+            if BALLISTIC_MIN_SPEED <= s_spd <= BALLISTIC_MAX_SPEED:
+                scalar_spd = s_spd
+            if BALLISTIC_MIN_DISTANCE <= s_dist <= BALLISTIC_MAX_DISTANCE:
+                max_dist = s_dist
+            if BALLISTIC_MIN_CALIBER <= s_cal <= BALLISTIC_MAX_CALIBER:
+                cal = s_cal
+
+    spd = scalar_spd if (BALLISTIC_MIN_SPEED <= scalar_spd <= BALLISTIC_MAX_SPEED) else vec_spd
+    is_valid = bool(
+        (BALLISTIC_MIN_SPEED <= spd <= BALLISTIC_MAX_SPEED) and
+        (BALLISTIC_MIN_CALIBER <= cal <= BALLISTIC_MAX_CALIBER)
+    )
+
+    if not is_valid:
+        return None
+
+    if not (BALLISTIC_MIN_MASS <= mass <= BALLISTIC_MAX_MASS):
+        mass = 0.0
+    if not (BALLISTIC_MIN_CX <= cx <= BALLISTIC_MAX_CX):
+        cx = 0.0
+    if not (BALLISTIC_MIN_DISTANCE <= max_dist <= BALLISTIC_MAX_DISTANCE):
+        max_dist = 5000.0
+    if not (BALLISTIC_MIN_VEL_RANGE <= vel_x <= BALLISTIC_MAX_VEL_RANGE):
+        vel_x = 0.0
+    if not (BALLISTIC_MIN_VEL_RANGE <= vel_y <= BALLISTIC_MAX_VEL_RANGE) or vel_y <= vel_x:
+        vel_y = 0.0
+        vel_x = 0.0
+
+    return {
+        "weapon_ptr": singleton_addr,
+        "bullet_type_idx": 0,
+        "model_enum": 0,
+        "speed": spd,
+        "mass": mass,
+        "caliber": cal,
+        "cx": cx,
+        "max_distance": max_dist,
+        "vel_range": (vel_x, vel_y),
+        "vel_range_addr": singleton_addr + mul.OFF_BS_VEL_RANGE_X,
+        "drag_valid": (
+            BALLISTIC_MIN_CX <= cx <= BALLISTIC_MAX_CX_FOR_DRAG and
+            BALLISTIC_MIN_MASS <= mass <= BALLISTIC_MAX_MASS and
+            BALLISTIC_MIN_CALIBER <= cal <= BALLISTIC_MAX_CALIBER
+        ),
+        "is_valid": True,
+    }
+
+
 def _read_ballistic_profile(scanner, cgame_base, my_unit=None):
+    global _BALLISTIC_DEBOUNCE_STATE
+
     if my_unit is not None and not my_unit:
         reset_ballistic_cache()
         return get_unarmed_ballistic_profile()
 
+    # 🎯 ลำดับที่ 1: ตรวจสอบจาก Ballistic Singleton (Dagor Forestall System) ก่อนเสมอ
+    singleton_prof = _read_ballistic_from_singleton(scanner)
+    if singleton_prof and singleton_prof.get("is_valid", False):
+        global _BALLISTIC_DEBOUNCE_STATE
+        now_t = time.time()
+        active_prof = _BALLISTIC_DEBOUNCE_STATE.get("active_profile")
+        if active_prof is None or not active_prof.get("is_valid", False):
+            _BALLISTIC_DEBOUNCE_STATE["active_profile"] = singleton_prof
+            _BALLISTIC_DEBOUNCE_STATE["last_switch_time"] = now_t
+            return singleton_prof
+
+        curr_spd = singleton_prof.get("speed", 0.0)
+        active_spd = active_prof.get("speed", 0.0)
+        if abs(curr_spd - active_spd) > 5.0:
+            if (now_t - _BALLISTIC_DEBOUNCE_STATE["last_switch_time"]) >= 0.5:
+                _BALLISTIC_DEBOUNCE_STATE["active_profile"] = singleton_prof
+                _BALLISTIC_DEBOUNCE_STATE["last_switch_time"] = now_t
+                return singleton_prof
+            else:
+                return active_prof
+        else:
+            _BALLISTIC_DEBOUNCE_STATE["active_profile"] = singleton_prof
+            return singleton_prof
+
+    # 🎯 ลำดับที่ 2: Fallback ดั้งเดิมผ่าน cgame_base + OFF_WEAPON_PTR
     profile = get_unarmed_ballistic_profile()
     weapon_ptr = _read_ptr_fast(scanner, cgame_base + OFF_WEAPON_PTR)
     if not is_valid_ptr(weapon_ptr):
@@ -2602,7 +2713,6 @@ def _read_ballistic_profile(scanner, cgame_base, my_unit=None):
     # 🛡️ BALLISTIC PROFILE DEBOUNCE & HYSTERESIS:
     # ป้องกันการสลับค่าความเร็วลูกปืนไปมา (Flip-Flop เช่น 730 <-> 750 m/s ในเครื่องบินที่มีปืนหลายขนาด)
     # ซึ่งเป็นสาเหตุอันดับ 1 ที่ทำให้ TOF กระโดด 200-500ms และ Leadmark กระตุก 40-50 พิกเซล
-    global _BALLISTIC_DEBOUNCE_STATE
     now_t = time.time()
     if not is_valid:
         if _BALLISTIC_DEBOUNCE_STATE["active_profile"] and (now_t - _BALLISTIC_DEBOUNCE_STATE["last_switch_time"]) < 2.0:
