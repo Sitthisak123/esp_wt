@@ -2568,6 +2568,95 @@ def _read_ballistic_from_singleton(scanner):
     }
 
 
+def _read_ballistic_from_air_singleton(scanner):
+    """
+    อ่าน Ballistic Profile ของเครื่องบิน (Air Unit) โดยตรงจาก Forestall / Targeting Singleton
+    ของ Dagor Engine (DAT_BALLISTIC + 0x18) 100% Dynamic ตามผลสรุปการออกแบบ
+    """
+    if not scanner:
+        return None
+
+    singleton_addr = getattr(mul, "DAT_BALLISTIC", 0)
+    if not singleton_addr:
+        base_addr = getattr(scanner, "base_address", 0x400000)
+        singleton_addr = base_addr + getattr(mul, "BALLISTIC_OFFSET", 0xACA2100)
+
+    # อ่าน pointer ไปยัง Forestall Targeting System
+    raw_ptr = scanner.read_mem(singleton_addr + mul.OFF_BS_WEAPON_PTR, 8)
+    if not raw_ptr or len(raw_ptr) < 8:
+        return None
+
+    forestall_ptr = struct.unpack_from("<Q", raw_ptr, 0)[0]
+    if not mul.is_valid_ptr(forestall_ptr):
+        return None
+
+    # อ่าน Entry Count ที่ +0x38
+    raw_header = scanner.read_mem(forestall_ptr + mul.OFF_AIR_FS_ENTRY_COUNT, 8)
+    if not raw_header or len(raw_header) < 8:
+        return None
+
+    count = struct.unpack_from("<I", raw_header, 0)[0]
+    if count <= 0 or count > 64:
+        return None
+
+    # อ่าน First Entry ตามข้อตกลง
+    raw_entry = scanner.read_mem(forestall_ptr + mul.OFF_AIR_FS_ENTRY_TABLE, mul.OFF_AIR_FS_ENTRY_STRIDE)
+    if not raw_entry or len(raw_entry) < mul.OFF_AIR_FS_ENTRY_STRIDE:
+        return None
+
+    mass = struct.unpack_from("<f", raw_entry, mul.OFF_AIR_FS_ENT_MASS)[0]
+    cx = struct.unpack_from("<f", raw_entry, mul.OFF_AIR_FS_ENT_CX)[0]
+    cal_raw = struct.unpack_from("<f", raw_entry, mul.OFF_AIR_FS_ENT_CALIBER)[0]
+    cal = (cal_raw / 1000.0) if cal_raw > 1.0 else cal_raw
+
+    # อ่าน Dynamic Projected Speed จากระบบวงเล็งสด (+0xD24 หรือ +0xD08)
+    speed = 0.0
+    raw_spd = scanner.read_mem(forestall_ptr + mul.OFF_AIR_FS_SPEED, 4)
+    if raw_spd and len(raw_spd) >= 4:
+        s_val = struct.unpack_from("<f", raw_spd, 0)[0]
+        if BALLISTIC_MIN_SPEED <= s_val <= BALLISTIC_MAX_SPEED:
+            speed = s_val
+
+    if not (BALLISTIC_MIN_SPEED <= speed <= BALLISTIC_MAX_SPEED):
+        raw_spd_alt = scanner.read_mem(forestall_ptr + mul.OFF_AIR_FS_SPEED_ALT, 4)
+        if raw_spd_alt and len(raw_spd_alt) >= 4:
+            s_alt = struct.unpack_from("<f", raw_spd_alt, 0)[0]
+            if BALLISTIC_MIN_SPEED <= s_alt <= BALLISTIC_MAX_SPEED:
+                speed = s_alt
+
+    is_valid = bool(
+        (BALLISTIC_MIN_SPEED <= speed <= BALLISTIC_MAX_SPEED) and
+        (BALLISTIC_MIN_CALIBER <= cal <= BALLISTIC_MAX_CALIBER)
+    )
+
+    if not is_valid:
+        return None
+
+    if not (BALLISTIC_MIN_MASS <= mass <= BALLISTIC_MAX_MASS):
+        mass = 0.0
+    if not (BALLISTIC_MIN_CX <= cx <= BALLISTIC_MAX_CX):
+        cx = 0.0
+
+    return {
+        "weapon_ptr": forestall_ptr,
+        "bullet_type_idx": 0,
+        "model_enum": 0,
+        "speed": speed,
+        "mass": mass,
+        "caliber": cal,
+        "cx": cx,
+        "max_distance": 5000.0,
+        "vel_range": (0.0, 0.0),
+        "vel_range_addr": 0,
+        "drag_valid": (
+            BALLISTIC_MIN_CX <= cx <= BALLISTIC_MAX_CX_FOR_DRAG and
+            BALLISTIC_MIN_MASS <= mass <= BALLISTIC_MAX_MASS and
+            BALLISTIC_MIN_CALIBER <= cal <= BALLISTIC_MAX_CALIBER
+        ),
+        "is_valid": True,
+    }
+
+
 def _read_ballistic_profile(scanner, cgame_base, my_unit=None):
     global _BALLISTIC_DEBOUNCE_STATE
 
@@ -2575,10 +2664,45 @@ def _read_ballistic_profile(scanner, cgame_base, my_unit=None):
         reset_ballistic_cache()
         return get_unarmed_ballistic_profile()
 
-    # 🎯 ลำดับที่ 1: ตรวจสอบจาก Ballistic Singleton (Dagor Forestall System) ก่อนเสมอ
+    is_air = False
+    if my_unit:
+        try:
+            filter_prof = mul.get_unit_filter_profile(scanner, my_unit)
+            if filter_prof and filter_prof.get("kind") == "air":
+                is_air = True
+        except Exception:
+            pass
+
+    # 🎯 ลำดับที่ 1 (Air Unit): ตรวจสอบจาก Dagor Forestall Air Targeting Singleton (Dynamic 100%)
+    if is_air:
+        air_prof = _read_ballistic_from_air_singleton(scanner)
+        if air_prof and air_prof.get("is_valid", False):
+            now_t = time.time()
+            active_prof = _BALLISTIC_DEBOUNCE_STATE.get("active_profile")
+            if active_prof is None or not active_prof.get("is_valid", False):
+                _BALLISTIC_DEBOUNCE_STATE["active_profile"] = air_prof
+                _BALLISTIC_DEBOUNCE_STATE["last_switch_time"] = now_t
+                return air_prof
+
+            curr_spd = air_prof.get("speed", 0.0)
+            active_spd = active_prof.get("speed", 0.0)
+            if abs(curr_spd - active_spd) > 5.0:
+                if (now_t - _BALLISTIC_DEBOUNCE_STATE["last_switch_time"]) >= 0.5:
+                    _BALLISTIC_DEBOUNCE_STATE["active_profile"] = air_prof
+                    _BALLISTIC_DEBOUNCE_STATE["last_switch_time"] = now_t
+                    return air_prof
+                else:
+                    return active_prof
+            else:
+                _BALLISTIC_DEBOUNCE_STATE["active_profile"] = air_prof
+                return air_prof
+        else:
+            # ตามข้อตกลง: หากตารางวงเล็งยังไม่พร้อม ไม่แสดง Leadmark จนกว่าจะพร้อม 100%
+            return get_unarmed_ballistic_profile()
+
+    # 🎯 ลำดับที่ 2: ตรวจสอบจาก Ballistic Singleton (Dagor Forestall System) ก่อนเสมอ
     singleton_prof = _read_ballistic_from_singleton(scanner)
     if singleton_prof and singleton_prof.get("is_valid", False):
-        global _BALLISTIC_DEBOUNCE_STATE
         now_t = time.time()
         active_prof = _BALLISTIC_DEBOUNCE_STATE.get("active_profile")
         if active_prof is None or not active_prof.get("is_valid", False):

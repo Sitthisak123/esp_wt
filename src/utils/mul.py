@@ -124,6 +124,17 @@ OFF_BP_CALIBER      = 0x18
 OFF_BP_SPEED        = 0x20
 OFF_BP_MAX_DIST     = 0x40
 
+# ✈️ Dagor Air Forestall Singleton Offsets (relative to forestall_ptr = [DAT_BALLISTIC + OFF_BS_WEAPON_PTR])
+OFF_AIR_FS_ENTRY_COUNT   = 0x38     # uint32: count of active ballistic entries
+OFF_AIR_FS_ENTRY_TABLE   = 0x58     # First entry in embedded table
+OFF_AIR_FS_ENTRY_STRIDE  = 0x28     # 40 bytes per entry
+OFF_AIR_FS_ENT_ID        = 0x00     # uint32 handle/ID
+OFF_AIR_FS_ENT_MASS      = 0x10     # float32: projectile mass (kg)
+OFF_AIR_FS_ENT_CX        = 0x14     # float32: aerodynamic drag (cx)
+OFF_AIR_FS_ENT_CALIBER   = 0x20     # float32: caliber (mm, e.g. 23.0, 27.0, 30.0)
+OFF_AIR_FS_SPEED         = 0xD24    # float32: dynamic effective projected speed (m/s)
+OFF_AIR_FS_SPEED_ALT     = 0xD08    # float32: alternate speed slot
+
 OFF_INVUL_TIMER     = 0x0E6C       # 🛡️ นับถอยหลังอมตะเกิดใหม่ (วินาที)
 OFF_INVULNERABLE    = 0x0E90       # 🛡️ แฟล็กอมตะเกิดใหม่ (bool)
 OFF_PLAYER_INFO     = 0x0F98       # 👤 พอยเตอร์ PlayerInfo (มีค่าเฉพาะผู้เล่นจริง, บอท/ซากเป็น Null)
