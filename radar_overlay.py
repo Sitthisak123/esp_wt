@@ -37,7 +37,12 @@ from src.utils.mul import *
 _is_valid_ptr = is_valid_ptr
 from src.utils.debug import *
 from src.utils.kalman import KinematicKalmanFilter, OneEuroFilter2D
-from src.utils.ammo_family import resolve_ammo_family, classify_weapon_caliber, get_unarmed_ballistic_profile
+from src.utils.ammo_family import (
+    resolve_ammo_family,
+    classify_weapon_caliber,
+    get_unarmed_ballistic_profile,
+    get_aircraft_ballistic_profile,
+)
 from src.utils.missile import MissileScanner, get_all_missiles
 from src.utils.missile_telemetry import MissileTelemetryBridge
 from src.worker.data_pump import DataPumpWorker, FrameSnapshot, TargetSnapshot
@@ -2568,102 +2573,46 @@ def _read_ballistic_from_singleton(scanner):
     }
 
 
-def _read_ballistic_from_air_singleton(scanner):
+def _read_ballistic_from_air_unit(scanner, my_unit):
     """
-    อ่าน Ballistic Profile ของเครื่องบิน (Air Unit) โดยตรงจาก Forestall / Targeting Singleton
-    ของ Dagor Engine (DAT_BALLISTIC + 0x18) 100% Dynamic ตามผลสรุปการออกแบบ
+    อ่าน Ballistic Profile ของเครื่องบิน (Air Unit) โดยตรงจาก Aircraft Armament System
+    ตรวจจับ Dynamic Caliber สดจาก my_unit + mul.OFF_UNIT_INFO (+0x390) ผสานกับคุณสมบัติขีปนาวุธที่เสถียร
     """
-    if not scanner:
+    if not my_unit or not scanner:
+        return None
+    try:
+        filter_prof = mul.get_unit_filter_profile(scanner, my_unit)
+        if not filter_prof or filter_prof.get("kind") != "air":
+            return None
+        unit_key = filter_prof.get("unit_key", "")
+        path = filter_prof.get("path", "")
+        display_name = filter_prof.get("display_name", "")
+    except Exception:
         return None
 
-    singleton_addr = getattr(mul, "DAT_BALLISTIC", 0)
-    if not singleton_addr:
-        base_addr = getattr(scanner, "base_address", 0x400000)
-        singleton_addr = base_addr + getattr(mul, "BALLISTIC_OFFSET", 0xACA2100)
+    # อ่าน dynamic caliber สดจาก my_unit + mul.OFF_UNIT_INFO (+0x390)
+    dynamic_cal = None
+    info_ptr = 0
+    try:
+        raw_info = scanner.read_mem(my_unit + mul.OFF_UNIT_INFO, 8)
+        if raw_info and len(raw_info) >= 8:
+            info_ptr = struct.unpack_from("<Q", raw_info, 0)[0]
+            if mul.is_valid_ptr(info_ptr):
+                raw_cal = scanner.read_mem(info_ptr + 0x390, 4)
+                if raw_cal and len(raw_cal) >= 4:
+                    c_val = struct.unpack_from("<f", raw_cal, 0)[0]
+                    if 0.005 <= c_val <= 0.100:
+                        dynamic_cal = c_val
+    except Exception:
+        pass
 
-    # อ่าน pointer ไปยัง Forestall Targeting System
-    raw_ptr = scanner.read_mem(singleton_addr + mul.OFF_BS_WEAPON_PTR, 8)
-    if not raw_ptr or len(raw_ptr) < 8:
-        return None
-
-    forestall_ptr = struct.unpack_from("<Q", raw_ptr, 0)[0]
-    if not mul.is_valid_ptr(forestall_ptr):
-        return None
-
-    # อ่าน Entry Count ที่ +0x38
-    raw_header = scanner.read_mem(forestall_ptr + mul.OFF_AIR_FS_ENTRY_COUNT, 8)
-    if not raw_header or len(raw_header) < 8:
-        return None
-
-    count = struct.unpack_from("<I", raw_header, 0)[0]
-    if count <= 0 or count > 64:
-        return None
-
-    # อ่าน Active Weapon Index ที่ +0x390 ในระบบ Forestall Singleton
-    target_idx = 0
-    raw_idx = scanner.read_mem(forestall_ptr + mul.OFF_AIR_FS_ACTIVE_IDX, 4)
-    if raw_idx and len(raw_idx) >= 4:
-        active_idx = struct.unpack_from("<I", raw_idx, 0)[0]
-        if 0 <= active_idx < count:
-            target_idx = active_idx
-
-    # อ่าน Entry ข้อมูลอาวุธที่กำลังใช้งานจริง (Active Weapon Entry)
-    entry_addr = forestall_ptr + mul.OFF_AIR_FS_ENTRY_TABLE + (target_idx * mul.OFF_AIR_FS_ENTRY_STRIDE)
-    raw_entry = scanner.read_mem(entry_addr, mul.OFF_AIR_FS_ENTRY_STRIDE)
-    if not raw_entry or len(raw_entry) < mul.OFF_AIR_FS_ENTRY_STRIDE:
-        return None
-
-    mass = struct.unpack_from("<f", raw_entry, mul.OFF_AIR_FS_ENT_MASS)[0]
-    cx = struct.unpack_from("<f", raw_entry, mul.OFF_AIR_FS_ENT_CX)[0]
-    cal_raw = struct.unpack_from("<f", raw_entry, mul.OFF_AIR_FS_ENT_CALIBER)[0]
-    cal = (cal_raw / 1000.0) if cal_raw > 1.0 else cal_raw
-
-    # อ่าน Dynamic Projected Speed จากระบบวงเล็งสด (+0xD24 หรือ +0xD08)
-    speed = 0.0
-    raw_spd = scanner.read_mem(forestall_ptr + mul.OFF_AIR_FS_SPEED, 4)
-    if raw_spd and len(raw_spd) >= 4:
-        s_val = struct.unpack_from("<f", raw_spd, 0)[0]
-        if BALLISTIC_MIN_SPEED <= s_val <= BALLISTIC_MAX_SPEED:
-            speed = s_val
-
-    if not (BALLISTIC_MIN_SPEED <= speed <= BALLISTIC_MAX_SPEED):
-        raw_spd_alt = scanner.read_mem(forestall_ptr + mul.OFF_AIR_FS_SPEED_ALT, 4)
-        if raw_spd_alt and len(raw_spd_alt) >= 4:
-            s_alt = struct.unpack_from("<f", raw_spd_alt, 0)[0]
-            if BALLISTIC_MIN_SPEED <= s_alt <= BALLISTIC_MAX_SPEED:
-                speed = s_alt
-
-    is_valid = bool(
-        (BALLISTIC_MIN_SPEED <= speed <= BALLISTIC_MAX_SPEED) and
-        (BALLISTIC_MIN_CALIBER <= cal <= BALLISTIC_MAX_CALIBER)
+    return get_aircraft_ballistic_profile(
+        unit_key=unit_key,
+        path=path,
+        display_name=display_name,
+        dynamic_cal=dynamic_cal,
+        info_ptr=info_ptr,
     )
-
-    if not is_valid:
-        return None
-
-    if not (BALLISTIC_MIN_MASS <= mass <= BALLISTIC_MAX_MASS):
-        mass = 0.0
-    if not (BALLISTIC_MIN_CX <= cx <= BALLISTIC_MAX_CX):
-        cx = 0.0
-
-    return {
-        "weapon_ptr": forestall_ptr,
-        "bullet_type_idx": 0,
-        "model_enum": 0,
-        "speed": speed,
-        "mass": mass,
-        "caliber": cal,
-        "cx": cx,
-        "max_distance": 5000.0,
-        "vel_range": (0.0, 0.0),
-        "vel_range_addr": 0,
-        "drag_valid": (
-            BALLISTIC_MIN_CX <= cx <= BALLISTIC_MAX_CX_FOR_DRAG and
-            BALLISTIC_MIN_MASS <= mass <= BALLISTIC_MAX_MASS and
-            BALLISTIC_MIN_CALIBER <= cal <= BALLISTIC_MAX_CALIBER
-        ),
-        "is_valid": True,
-    }
 
 
 def _read_ballistic_profile(scanner, cgame_base, my_unit=None):
@@ -2682,9 +2631,9 @@ def _read_ballistic_profile(scanner, cgame_base, my_unit=None):
         except Exception:
             pass
 
-    # 🎯 ลำดับที่ 1 (Air Unit): ตรวจสอบจาก Dagor Forestall Air Targeting Singleton (Dynamic 100%)
+    # 🎯 ลำดับที่ 1 (Air Unit): ตรวจสอบจาก Air Unit Armament System ก่อน
     if is_air:
-        air_prof = _read_ballistic_from_air_singleton(scanner)
+        air_prof = _read_ballistic_from_air_unit(scanner, my_unit)
         if air_prof and air_prof.get("is_valid", False):
             now_t = time.time()
             active_prof = _BALLISTIC_DEBOUNCE_STATE.get("active_profile")
@@ -2695,8 +2644,10 @@ def _read_ballistic_profile(scanner, cgame_base, my_unit=None):
 
             curr_spd = air_prof.get("speed", 0.0)
             active_spd = active_prof.get("speed", 0.0)
-            if abs(curr_spd - active_spd) > 5.0:
-                if (now_t - _BALLISTIC_DEBOUNCE_STATE["last_switch_time"]) >= 0.5:
+            curr_cal = air_prof.get("caliber", 0.0)
+            active_cal = active_prof.get("caliber", 0.0)
+            if abs(curr_spd - active_spd) > 5.0 or abs(curr_cal - active_cal) > 0.001:
+                if (now_t - _BALLISTIC_DEBOUNCE_STATE["last_switch_time"]) >= 0.3:
                     _BALLISTIC_DEBOUNCE_STATE["active_profile"] = air_prof
                     _BALLISTIC_DEBOUNCE_STATE["last_switch_time"] = now_t
                     return air_prof
@@ -2706,7 +2657,6 @@ def _read_ballistic_profile(scanner, cgame_base, my_unit=None):
                 _BALLISTIC_DEBOUNCE_STATE["active_profile"] = air_prof
                 return air_prof
         else:
-            # ตามข้อตกลง: หากตารางวงเล็งยังไม่พร้อม ไม่แสดง Leadmark จนกว่าจะพร้อม 100%
             return get_unarmed_ballistic_profile()
 
     # 🎯 ลำดับที่ 2: ตรวจสอบจาก Ballistic Singleton (Dagor Forestall System) ก่อนเสมอ

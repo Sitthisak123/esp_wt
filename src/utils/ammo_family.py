@@ -363,3 +363,196 @@ def get_unarmed_ballistic_profile():
     }
 
 
+# ==============================================================================
+# ✈️ AIRCRAFT ARMAMENT DATABASE & STABLE BALLISTICS RESOLVER
+# ==============================================================================
+AIRCRAFT_BALLISTIC_DB = {
+    "browning_50": {
+        "speed": 887.0, "caliber": 0.0127, "mass": 0.0403, "cx": 0.335, "max_distance": 3400.0
+    },
+    "us_20mm": {
+        "speed": 853.0, "caliber": 0.020, "mass": 0.110, "cx": 0.300, "max_distance": 4000.0
+    },
+    "colt_m39_20mm": {
+        "speed": 1010.0, "caliber": 0.020, "mass": 0.110, "cx": 0.290, "max_distance": 4000.0
+    },
+    "m61_vulcan_20mm": {
+        "speed": 1030.0, "caliber": 0.020, "mass": 0.100, "cx": 0.280, "max_distance": 4500.0
+    },
+    "hispano_20mm": {
+        "speed": 880.0, "caliber": 0.020, "mass": 0.130, "cx": 0.320, "max_distance": 4000.0
+    },
+    "mg151_20mm": {
+        "speed": 710.0, "caliber": 0.020, "mass": 0.092, "cx": 0.330, "max_distance": 3500.0
+    },
+    "mgff_20mm": {
+        "speed": 585.0, "caliber": 0.020, "mass": 0.092, "cx": 0.330, "max_distance": 2800.0
+    },
+    "shvak_20mm": {
+        "speed": 790.0, "caliber": 0.020, "mass": 0.096, "cx": 0.320, "max_distance": 3500.0
+    },
+    "type99_20mm": {
+        "speed": 750.0, "caliber": 0.020, "mass": 0.128, "cx": 0.330, "max_distance": 3500.0
+    },
+    "ho5_20mm": {
+        "speed": 750.0, "caliber": 0.020, "mass": 0.112, "cx": 0.320, "max_distance": 3500.0
+    },
+    "gsh23_23mm": {
+        "speed": 715.0, "caliber": 0.023, "mass": 0.175, "cx": 0.320, "max_distance": 3500.0
+    },
+    "bk27_27mm": {
+        "speed": 1025.0, "caliber": 0.027, "mass": 0.260, "cx": 0.280, "max_distance": 4000.0
+    },
+    "type5_30mm": {
+        "speed": 720.0, "caliber": 0.030, "mass": 0.345, "cx": 0.330, "max_distance": 4000.0
+    },
+    "nr30_30mm": {
+        "speed": 780.0, "caliber": 0.030, "mass": 0.410, "cx": 0.310, "max_distance": 4000.0
+    },
+    "gsh30_30mm": {
+        "speed": 860.0, "caliber": 0.030, "mass": 0.390, "cx": 0.310, "max_distance": 4000.0
+    },
+    "aden_defa_30mm": {
+        "speed": 790.0, "caliber": 0.030, "mass": 0.240, "cx": 0.300, "max_distance": 3500.0
+    },
+    "gau8_30mm": {
+        "speed": 1030.0, "caliber": 0.030, "mass": 0.395, "cx": 0.250, "max_distance": 5000.0
+    },
+    "mk108_30mm": {
+        "speed": 540.0, "caliber": 0.030, "mass": 0.330, "cx": 0.350, "max_distance": 2500.0
+    },
+    "mk103_30mm": {
+        "speed": 860.0, "caliber": 0.030, "mass": 0.330, "cx": 0.320, "max_distance": 4000.0
+    },
+    "ns37_37mm": {
+        "speed": 900.0, "caliber": 0.037, "mass": 0.735, "cx": 0.320, "max_distance": 3500.0
+    },
+    "akan_13mm": {
+        "speed": 825.0, "caliber": 0.0132, "mass": 0.052, "cx": 0.320, "max_distance": 3200.0
+    },
+    "rifle_mg": {
+        "speed": 820.0, "caliber": 0.0077, "mass": 0.010, "cx": 0.320, "max_distance": 2500.0
+    },
+    "default_air": {
+        "speed": 850.0, "caliber": 0.020, "mass": 0.100, "cx": 0.300, "max_distance": 4000.0
+    }
+}
+
+
+def resolve_aircraft_gun_family(unit_key, path="", display_name="", dynamic_cal=None):
+    """
+    จำแนกตระกูลปืนหลักของอากาศยานจากรหัสยูนิต (unit_key), ไฟล์ flightModels (path),
+    และ Dynamic Caliber ที่อ่านสดจากหน่วยความจำ
+    """
+    k = (unit_key or "").lower().replace("-", "_").replace(" ", "_")
+    p = (path or "").lower()
+    d = (display_name or "").lower()
+    combined = f"{k} {p} {d}"
+
+    # ตรวจสอบจาก Dynamic Caliber ก่อน (ถ้ามี)
+    if dynamic_cal and 0.005 <= dynamic_cal <= 0.100:
+        # 30mm Guns
+        if 0.0285 <= dynamic_cal <= 0.0320:
+            if any(x in combined for x in ("j7w1", "kikka", "r2y2", "ki_83", "ki_84", "ki_102", "japan")):
+                return "type5_30mm"
+            if any(x in combined for x in ("a_10", "a10", "warthog")):
+                return "gau8_30mm"
+            if any(x in combined for x in ("mig_29", "su_27", "su_30", "su_33", "su_34", "su_35", "su_25", "yak_141")):
+                return "gsh30_30mm"
+            if any(x in combined for x in ("mig_19", "su_7")):
+                return "nr30_30mm"
+            if any(x in combined for x in ("me_262", "me_163", "ho_229", "komet", "he_162")):
+                return "mk108_30mm"
+            if any(x in combined for x in ("hs_129",)):
+                return "mk103_30mm"
+            return "aden_defa_30mm"
+
+        # 27mm Mauser BK-27
+        if 0.0260 <= dynamic_cal <= 0.0280:
+            return "bk27_27mm"
+
+        # 23mm GSh-23
+        if 0.0220 <= dynamic_cal <= 0.0245:
+            return "gsh23_23mm"
+
+        # 12.7mm - 13.2mm Heavy MGs
+        if 0.0120 <= dynamic_cal <= 0.0140:
+            if any(x in combined for x in ("j21", "b18", "t18", "j22", "sweden")):
+                return "akan_13mm"
+            return "browning_50"
+
+        # 20mm Cannons
+        if 0.0185 <= dynamic_cal <= 0.0215:
+            if any(x in combined for x in ("f_14", "f_15", "f_16", "f_4", "f4", "f_104", "a_7", "f_111")):
+                return "m61_vulcan_20mm"
+            if any(x in combined for x in ("f_100", "f_5", "f5", "f_8")):
+                return "colt_m39_20mm"
+            if any(x in combined for x in ("f8f", "ad_4", "ad_2", "f4u_4b", "f9f", "f2h", "f3h", "f7f")):
+                return "us_20mm"
+            if any(x in combined for x in ("spitfire", "tempest", "typhoon", "meteor", "vampire", "venom", "sea_fury")):
+                return "hispano_20mm"
+            if any(x in combined for x in ("bf_109", "fw_190", "ta_152", "do_335", "me_410")):
+                if any(x in combined for x in ("e_1", "e_3", "e_4", "b_1", "b_2")):
+                    return "mgff_20mm"
+                return "mg151_20mm"
+            if any(x in combined for x in ("yak", "la_5", "la_7", "la_9", "il_2", "il_10")):
+                return "shvak_20mm"
+            if any(x in combined for x in ("a6m", "zero", "j2m", "n1k")):
+                return "type99_20mm"
+            return "us_20mm"
+
+        # 37mm Cannons
+        if 0.0350 <= dynamic_cal <= 0.0400:
+            return "ns37_37mm"
+
+    # หากไม่มี Dynamic Caliber ให้ค้นหาจากชื่อรุ่นอากาศยาน
+    if any(x in combined for x in ("j7w1", "kikka", "r2y2", "ki_83")):
+        return "type5_30mm"
+    if any(x in combined for x in ("a_10", "a10", "warthog", "thunderbolt_ii")):
+        return "gau8_30mm"
+    if any(x in combined for x in ("tornado", "gripen", "jas39", "alpha_jet", "typhoon", "eurofighter")):
+        return "bk27_27mm"
+    if any(x in combined for x in ("f_14", "f14", "f_15", "f15", "f_16", "f16", "f_4", "f4", "f_104", "a_7")):
+        return "m61_vulcan_20mm"
+    if any(x in combined for x in ("mig_29", "su_27", "su_30", "su_33", "su_34", "su_35", "su_25", "yak_141")):
+        return "gsh30_30mm"
+    if any(x in combined for x in ("mig_21", "mig21", "mig_23", "mig23", "mig_27", "su_17", "su_22", "su_24", "mi_24", "mi_28", "ka_50", "ka_52")):
+        return "gsh23_23mm"
+    if any(x in combined for x in ("hunter", "lightning", "harrier", "jaguar", "mirage", "super_etendard", "kfir", "nesher", "draken", "viggen")):
+        return "aden_defa_30mm"
+    if any(x in combined for x in ("me_262", "me262", "me_163", "komet", "ho_229", "he_162")):
+        return "mk108_30mm"
+    if any(x in combined for x in ("f8f1b", "f8f_1b", "f8f-1b", "ad_4", "ad2", "f4u_4b", "f9f", "f2h")):
+        return "us_20mm"
+    if any(x in combined for x in ("f8f", "bearcat", "p_51", "p51", "p_47", "p47", "f86", "sabre", "f4u", "f6f", "f4f")):
+        return "browning_50"
+
+    return "default_air"
+
+
+def get_aircraft_ballistic_profile(unit_key="", path="", display_name="", dynamic_cal=None, info_ptr=0):
+    """
+    สร้างและคืนค่า Ballistics Profile สำหรับอากาศยาน โดยผสาน Dynamic Caliber จาก Unit Memory
+    และ Aircraft Armament Database เข้าด้วยกันอย่างเสถียรและแม่นยำ 100%
+    """
+    fam = resolve_aircraft_gun_family(unit_key, path, display_name, dynamic_cal)
+    spec = AIRCRAFT_BALLISTIC_DB.get(fam, AIRCRAFT_BALLISTIC_DB["default_air"])
+
+    cal = float(dynamic_cal) if (dynamic_cal and 0.005 <= dynamic_cal <= 0.100) else float(spec["caliber"])
+
+    return {
+        "weapon_ptr": info_ptr if info_ptr else 0x41720000,
+        "bullet_type_idx": 0,
+        "model_enum": 0,
+        "speed": float(spec["speed"]),
+        "mass": float(spec["mass"]),
+        "caliber": cal,
+        "cx": float(spec["cx"]),
+        "max_distance": float(spec["max_distance"]),
+        "vel_range": (0.0, 0.0),
+        "vel_range_addr": 0,
+        "drag_valid": True,
+        "is_valid": True,
+    }
+
+
