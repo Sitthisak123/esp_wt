@@ -364,7 +364,7 @@ AUTO_CM_STAGE2_TIME_LEFT        = 2.5           # เวลาบินถึง
 AUTO_CM_STAGE2_COUNTDOWN        = 0.25          # ระยะห่างการกดปล่อยซ้ำแบบเร่งด่วน (วินาที)
 
 BULLET_GRAVITY       = 9.80665   
-BOMB_CCIP_DRAG_K     = 0.000122  # Ballistic drag coefficient k (m^-1) for aerial bombs with altitude air density
+BOMB_CCIP_DRAG_K     = 0.0000175  # Calibrated ballistic drag k (m^-1) for aerial bombs (0.0001 was too much, 0.0 was slightly too little)
 ENABLE_REAL_BOMB_CCIP = True     # Use aerodynamic drag + atmospheric density simulation for Real CCIP
 ENABLE_ARCADE_CCIP_COMPARISON = True # Draw secondary subtle marker for arcade impact comparison
 DEBUG_DRAW_BOMB_TRAJECTORY = False # Draw 3D bomb flight trajectory arc

@@ -103,8 +103,9 @@ FILTER_ZERO_POS_UNITS = True
 OFF_WEAPON_PTR      = 0x3f0        # 🎯 อัปเดตจากผลสแกน Ballistic
 
 # 🎯 CCIP Bomb & Rocket Impact Offsets (relative to cgame + OFF_WEAPON_PTR or unit + OFF_WEAPON_PTR)
+OFF_NATIVE_BOMB_IMPACT_SELECTED  = 0x1CD8   # 💣 Selected bomb impact point (vec3_t x, y, z) [Linux Verified: getter @ 0x19E21B0]
 OFF_CCIP_ROCKET_IMPACT           = 0x1CC8   # 🚀 Rocket CCIP impact point
-OFF_CCIP_IMPACT                  = 0x1CCC   # 🎯 Direct CCIP Impact Point (Linux Dagor Engine primary 0x1CCC, secondary 0x1CBC)
+OFF_CCIP_IMPACT                  = 0x1CD8   # 🎯 Direct CCIP Impact Point (native selected 0x1CD8, fallback primary 0x1CCC, secondary 0x1CBC)
 OFF_BULLET_SPEED    = 0x2118       # 🎯 ความเร็วต้น (Muzzle Velocity - เดิม 0x2108 / 0x20E8)
 OFF_BULLET_MASS     = 0x2124       # ⚖️ มวลกระสุน (เดิม 0x2114 / 0x20F4)
 OFF_BULLET_CALIBER  = 0x2128       # 📏 Caliber เมตร (เดิม 0x2118 / 0x20F8)
@@ -2366,9 +2367,11 @@ def get_direct_bomb_impact(scanner, cgame_base, unit_ptr=0, my_pos=None):
         if not is_valid_ptr(weapon_ptr):
             return None
 
-        # 1. ตรวจสอบ Linux Verified CCIP Impact Offsets (0x1CCC / 0x1CBC)
+        # 1. ตรวจสอบ Linux Verified CCIP Impact Offsets (0x1CD8 selected / 0x1CCC primary / 0x1CBC secondary)
         offsets_to_try = [
-            OFF_CCIP_IMPACT,                   # 0x1CCC (Linux primary verified CCIP)
+            OFF_NATIVE_BOMB_IMPACT_SELECTED,   # 0x1CD8 (Linux verified native_bomb_impact_selected)
+            OFF_CCIP_IMPACT,                   # 0x1CD8 / 0x1CCC
+            0x1CCC,                            # 0x1CCC (Linux primary verified CCIP)
             0x1CBC,                            # 0x1CBC (Linux secondary verified CCIP)
             OFF_CCIP_ROCKET_IMPACT,            # 0x1CC8 (rocket CCIP)
             0x117C,
