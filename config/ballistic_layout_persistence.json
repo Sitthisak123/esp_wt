@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-10-28T19:11:14.084004",
+  "updated_at": "2026-10-28T20:34:19.909294",
   "pid": 82406,
   "image_base": 4194304,
   "weapon_source": "cgame+OFF_WEAPON_PTR",
@@ -10,7 +10,7 @@
   },
   "updated_by_tool": "ballistic_layout_dumper",
   "confidence": 0.92,
-  "best_layout_score": 60,
+  "best_layout_score": 61,
   "singleton_offset": 0,
   "layout": {
     "layout_name": "layout_old_guess",
@@ -24,11 +24,11 @@
     "vel_range_y_off": 8560
   },
   "best_layout_snapshot": {
-    "speed": 865.0,
-    "mass": 0.04560000076889992,
-    "caliber": 0.01269999984651804,
-    "cx": 0.3413499891757965,
-    "maxDistance": 3400.0,
+    "speed": 1030.0,
+    "mass": 0.09978999942541122,
+    "caliber": 0.019999999552965164,
+    "cx": 0.4697900116443634,
+    "maxDistance": 6250.0,
     "velRange_x": 500.0,
     "velRange_y": 700.0
   }

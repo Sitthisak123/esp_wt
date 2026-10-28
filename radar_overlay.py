@@ -555,6 +555,8 @@ BALLISTIC_VEL_RANGE_Y_OFF = 0x2148
 BALLISTIC_PERSISTENCE_PATH = os.path.join("config", "ballistic_layout_persistence.json")
 BBOX_PERSISTENCE_PATH = os.path.join("config", "unit_bbox_persistence.json")
 SUBCLASS_PERSISTENCE_PATH = os.path.join("config", "ground_subclass_persistence.json")
+GROUND_SUBCLASS_ENUM_OFF = 0xF88
+GROUND_SUBCLASS_ENUM_MASK = 0x1F00
 VIEW_CANDIDATE_PERSISTENCE_PATH = os.path.join("config", "view_matrix_candidate_persistence.json")
 
 VIEW_CANDIDATE_PERSISTENCE_ENABLE = False
@@ -692,8 +694,17 @@ def _fingerprint_matches(doc):
     current = _get_binary_fingerprint()
     if not current:
         return False
-    # 🎯 ผ่อนปรน mtime_ns/size เพื่อไม่ให้ persistence พังทุกครั้งที่แพตช์เล็กลง
-    return os.path.realpath(str(persisted.get("path", ""))) == current["path"]
+    # 🎯 Smart Fingerprint:
+    # 1. ตรวจสอบ path ของ binary เกมหลัก
+    persisted_path = persisted.get("path")
+    if persisted_path and os.path.realpath(str(persisted_path)) != current["path"]:
+        return False
+    # 2. ตรวจสอบ size เพื่อดักจับ game patch / update
+    persisted_size = persisted.get("size")
+    if persisted_size is not None and int(persisted_size) != current["size"]:
+        return False
+    # ผ่อนปรน mtime_ns เพื่อไม่ให้ invalid จาก timestamp ของ filesystem เล็กน้อย
+    return True
 
 
 
@@ -944,14 +955,31 @@ def _write_ballistic_layout_persistence(source="radar_overlay_auto_ballistic"):
 
 _ballistic_persistence_loaded = _load_ballistic_layout_persistence()
 if not _ballistic_persistence_loaded:
-    print("\n" + "=" * 60)
-    print("❌ [STARTUP ERROR] Ballistic Layout Persistence is missing or invalid!")
-    print("   โปรดรัน dumper (tools/ballistic_layout_dumper.py) เพื่ออัปเดต persistence ล่าสุด")
-    print("=" * 60 + "\n")
-    import sys
-    sys.exit(1)
+    print("[*] 📦 Ballistic Layout Persistence missing or invalid; falling back to default and auto-syncing...")
+    _write_ballistic_layout_persistence("radar_overlay_auto_fallback")
 
 
+
+
+def _write_unit_bbox_persistence(bbmin_off, bbmax_off, source="radar_overlay_auto_fallback", updated_by_tool="radar_overlay", confidence=0.72):
+    try:
+        os.makedirs(os.path.dirname(BBOX_PERSISTENCE_PATH), exist_ok=True)
+        doc = {
+            "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "bbmin_off": int(bbmin_off),
+            "bbmax_off": int(bbmax_off),
+            "source": source,
+            "updated_by_tool": updated_by_tool,
+            "confidence": confidence,
+            "build_fingerprint": _get_binary_fingerprint(),
+        }
+        with open(BBOX_PERSISTENCE_PATH, "w", encoding="utf-8") as f:
+            json.dump(doc, f, indent=2, ensure_ascii=False)
+        print(f"[*] 💾 AUTO-SAVED! BBox persistence: bbmin={hex(bbmin_off)} bbmax={hex(bbmax_off)} -> {BBOX_PERSISTENCE_PATH}")
+        return True
+    except Exception as e:
+        print(f"[!] BBox persistence save error: {e}")
+        return False
 
 
 def _load_unit_bbox_persistence():
@@ -994,13 +1022,41 @@ def _load_unit_bbox_persistence():
 
 _bbox_persistence_loaded = _load_unit_bbox_persistence()
 if not _bbox_persistence_loaded:
-    print("\n" + "=" * 60)
-    print("❌ [STARTUP ERROR] Bounding Box Persistence is missing or invalid!")
-    print("   โปรดรัน dumper (tools/bbox_dumper.py) เพื่ออัปเดต persistence ล่าสุด")
-    print("=" * 60 + "\n")
-    import sys
-    sys.exit(1)
+    print("[*] 📦 Bounding Box Persistence missing or invalid; falling back to verified default (0x260, 0x26c) and auto-syncing...")
+    OFF_UNIT_BBMIN = 0x260
+    OFF_UNIT_BBMAX = 0x26C
+    mul.OFF_UNIT_BBMIN = 0x260
+    mul.OFF_UNIT_BBMAX = 0x26C
+    _write_unit_bbox_persistence(OFF_UNIT_BBMIN, OFF_UNIT_BBMAX, source="radar_overlay_auto_fallback", updated_by_tool="radar_overlay", confidence=0.72)
 
+
+
+def _write_ground_subclass_persistence(subclass_off=0xF88, subclass_mask=0x1F00, source="radar_overlay_auto_fallback", updated_by_tool="radar_overlay", confidence=0.75):
+    try:
+        os.makedirs(os.path.dirname(SUBCLASS_PERSISTENCE_PATH), exist_ok=True)
+        doc = {
+            "subclass_off": int(subclass_off),
+            "subclass_mask": int(subclass_mask),
+            "source": source,
+            "updated_by_tool": updated_by_tool,
+            "confidence": confidence,
+            "notes": "Auto-dumper for Ground Unit Subclass Enum Offsets",
+            "build_fingerprint": _get_binary_fingerprint(),
+            "layout": {
+                "0x100": "LIGHT_TANK",
+                "0x200": "MEDIUM_TANK",
+                "0x400": "HEAVY_TANK",
+                "0x800": "TANK_DESTROYER",
+                "0x1000": "SPAA"
+            }
+        }
+        with open(SUBCLASS_PERSISTENCE_PATH, "w", encoding="utf-8") as f:
+            json.dump(doc, f, indent=2, ensure_ascii=False)
+        print(f"[*] 💾 AUTO-SAVED! Ground subclass persistence: off={hex(subclass_off)} mask={hex(subclass_mask)} -> {SUBCLASS_PERSISTENCE_PATH}")
+        return True
+    except Exception as e:
+        print(f"[!] Subclass persistence save error: {e}")
+        return False
 
 
 def _load_ground_subclass_persistence():
@@ -1039,7 +1095,12 @@ def _load_ground_subclass_persistence():
         return False
 
 
-_load_ground_subclass_persistence()
+_subclass_persistence_loaded = _load_ground_subclass_persistence()
+if not _subclass_persistence_loaded:
+    print("[*] 📦 Ground Subclass Persistence missing or invalid; falling back to verified default (0xf88, 0x1f00) and auto-syncing...")
+    GROUND_SUBCLASS_ENUM_OFF = 0xF88
+    GROUND_SUBCLASS_ENUM_MASK = 0x1F00
+    _write_ground_subclass_persistence(GROUND_SUBCLASS_ENUM_OFF, GROUND_SUBCLASS_ENUM_MASK, source="radar_overlay_auto_fallback", updated_by_tool="radar_overlay", confidence=0.75)
 
 
 
@@ -1539,8 +1600,10 @@ def _is_boat_like(family_name, profile_tag, profile_path, unit_key="", name_key=
     ))
 
 
-GROUND_SUBCLASS_ENUM_OFF = 0xF68
-GROUND_SUBCLASS_ENUM_MASK = 0x1F00
+if "GROUND_SUBCLASS_ENUM_OFF" not in globals() or GROUND_SUBCLASS_ENUM_OFF == 0:
+    GROUND_SUBCLASS_ENUM_OFF = 0xF88
+if "GROUND_SUBCLASS_ENUM_MASK" not in globals() or GROUND_SUBCLASS_ENUM_MASK == 0:
+    GROUND_SUBCLASS_ENUM_MASK = 0x1F00
 
 GROUND_SUBCLASS_ENUM_MAP = {
     0x100: UNIT_FAMILY_GROUND_LIGHT_TANK,

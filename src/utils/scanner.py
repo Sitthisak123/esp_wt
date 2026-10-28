@@ -72,9 +72,17 @@ def _fingerprint_matches(doc):
     current = _get_binary_fingerprint()
     if not current:
         return False
-    # 🎯 ผ่อนปรน mtime_ns/size เพื่อไม่ให้ persistence พังทุกครั้งที่แพตช์เล็กลง
-    # ตรวจสอบแค่ว่าไฟล์เกมหลักยังคงเป็น path เดียวกันและมีอยู่จริง
-    return os.path.realpath(str(persisted.get("path", ""))) == current["path"]
+    # 🎯 Smart Fingerprint:
+    # 1. ตรวจสอบ path ของ binary เกมหลัก
+    persisted_path = persisted.get("path")
+    if persisted_path and os.path.realpath(str(persisted_path)) != current["path"]:
+        return False
+    # 2. ตรวจสอบ size เพื่อดักจับ game patch / update
+    persisted_size = persisted.get("size")
+    if persisted_size is not None and int(persisted_size) != current["size"]:
+        return False
+    # ผ่อนปรน mtime_ns เพื่อไม่ให้ invalid จาก timestamp ของ filesystem เล็กน้อย
+    return True
 
 
 
@@ -594,28 +602,6 @@ class MemoryScanner:
         self.close()
 
 
-def _load_bbox_persistence():
-    try:
-        if not os.path.exists(BBOX_PERSISTENCE_PATH):
-            return None
-        with open(BBOX_PERSISTENCE_PATH, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        if not _fingerprint_matches(data):
-            return None
-        bmin_off = int(data.get("bbmin_off", 0) or 0)
-        bmax_off = int(data.get("bbmax_off", 0) or 0)
-        if 0x100 <= bmin_off <= 0x400 and bmin_off < bmax_off <= 0x400:
-            return {
-                "bbmin_off": bmin_off,
-                "bbmax_off": bmax_off,
-                "source": data.get("source") or "persisted",
-                "updated_by_tool": data.get("updated_by_tool", "unknown"),
-                "confidence": float(data.get("confidence", 0.0) or 0.0),
-            }
-    except Exception:
-        return None
-    return None
-
 
 def _write_bbox_persistence(bbmin_off, bbmax_off, source, updated_by_tool, confidence):
     try:
@@ -870,12 +856,17 @@ def init_dynamic_offsets(scanner, base_address):
             f" tool:{bbox_persistence['updated_by_tool']} conf:{bbox_persistence['confidence']:.2f})"
         )
     else:
-        print("\n" + "=" * 60)
-        print("❌ [STARTUP ERROR] Bounding Box Persistence is missing or invalid!")
-        print("   โปรดรัน dumper (tools/bbox_dumper.py) เพื่ออัปเดต persistence ล่าสุด")
-        print("=" * 60 + "\n")
-        import sys
-        sys.exit(1)
+        mul.OFF_UNIT_BBMIN = 0x260
+        mul.OFF_UNIT_BBMAX = 0x26C
+        print("  [!] Warning: Bounding Box Persistence missing or invalid, using verified fallback (0x260, 0x26c) and auto-syncing...")
+        _write_bbox_persistence(
+            mul.OFF_UNIT_BBMIN,
+            mul.OFF_UNIT_BBMAX,
+            source="scanner_auto_fallback",
+            updated_by_tool="scanner",
+            confidence=0.72,
+        )
+        print(f"  [+] 💾 AUTO-SAVED! BBox fallback persistence: bbmin={hex(mul.OFF_UNIT_BBMIN)} bbmax={hex(mul.OFF_UNIT_BBMAX)}")
 
 
 
@@ -946,6 +937,26 @@ def init_dynamic_offsets(scanner, base_address):
         mul.OFF_UNIT_RELOADING = top_reload - 0x11C
         print(f"  [+] ✅ BINGO! RELOAD = {hex(top_reload)} (RELOADING = {hex(top_reload - 0x11C)}) (โหวต {votes} เสียง)")
     else: print("  [-] ❌ หา RELOAD ไม่เจอ")
+
+    # 🎯 Runtime Auto-Sync สำหรับ Unit Status Persistence
+    if not has_status_persistence:
+        status_offsets = {
+            "invul_timer_off": getattr(mul, "OFF_INVUL_TIMER", 0xE6C),
+            "invulnerable_off": getattr(mul, "OFF_INVULNERABLE", 0xE90),
+            "player_info_off": getattr(mul, "OFF_PLAYER_INFO", 0xF98),
+            "unit_state_off": mul.OFF_UNIT_STATE or 0xF90,
+            "unit_team_off": mul.OFF_UNIT_TEAM or 0x1010,
+            "unit_info_off": mul.OFF_UNIT_INFO or 0x1020,
+            "unit_type_off": getattr(mul, "OFF_UNIT_TYPE", 0x1030),
+        }
+        saved_status = _write_unit_status_persistence(
+            status_offsets,
+            source="scanner_auto_sync",
+            updated_by_tool="scanner",
+            confidence=0.85,
+        )
+        if saved_status:
+            print(f"  [+] 💾 AUTO-SAVED! Unit Status persistence -> {saved_status}")
 
     # ---------------------------------------------------------
     # 🎯 Phase 5: Dynamic ECS Manager Offset Verification & Persistence

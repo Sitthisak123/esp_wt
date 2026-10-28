@@ -135,6 +135,10 @@ def main():
     parser.add_argument("--bbmax-off", type=lambda x: int(x, 0), default=0x26c)
     args = parser.parse_args()
 
+    if args.write_persistence:
+        _write_persistence(args.bbmin_off, args.bbmax_off)
+        return
+
     pid = get_game_pid()
     if not pid:
         print("[-] ไม่พบเกม War Thunder")

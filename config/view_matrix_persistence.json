@@ -1,13 +1,13 @@
 {
-  "updated_at": "2026-09-17T13:12:00.000000",
   "camera_off": 1632,
   "matrix_off": 472,
-  "source": "scanner_dynamic_discovery",
-  "updated_by_tool": "scanner",
-  "confidence": 0.98,
+  "source": "find_real_matrix_manual_write",
+  "updated_by_tool": "find_real_matrix",
+  "confidence": 0.95,
+  "notes": "Written by tools/find_real_matrix.py",
   "build_fingerprint": {
     "path": "/home/xda-7/MyGames/WarThunder/linux64/aces",
-    "size": 180135232,
-    "mtime_ns": 1789543402000000000
+    "size": 180341376,
+    "mtime_ns": 1793094462000000000
   }
 }
