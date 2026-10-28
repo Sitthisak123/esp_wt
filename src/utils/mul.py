@@ -101,7 +101,14 @@ OFF_GROUND_OMEGA    = 0
 FILTER_ZERO_POS_UNITS = True
 # 🔫 ระบบขีปนาวุธ (BALLISTICS - อัปเดตโครงสร้าง 2.59+ เลื่อน +0x20)
 OFF_WEAPON_PTR      = 0x3f0        # 🎯 อัปเดตจากผลสแกน Ballistic
-OFF_CCIP_IMPACT     = 0x1CCC       # 🎯 vec3_t (x, y, z) CCIP Impact Point จาก Dagor Engine (เดิม 0x1CBC / 0x1C9C)
+
+# 🎯 CCIP Bomb & Rocket Impact Offsets (relative to cgame + OFF_WEAPON_PTR or unit + OFF_WEAPON_PTR)
+OFF_NATIVE_BOMB_IMPACT_SELECTED  = 0x7B54   # 💣 Selected bomb impact point (vec3_t x, y, z) [War Thunder 2.59.0.50+]
+OFF_NATIVE_BOMB_IMPACT_PRIMARY   = 0x7740   # 💣 Primary bomb bay impact point
+OFF_NATIVE_BOMB_IMPACT_SECONDARY = 0x76E0   # 💣 Secondary bomb bay impact point
+OFF_BOMB_IMPACT_POINT            = 0x7710   # 💣 Generic bomb impact point
+OFF_CCIP_ROCKET_IMPACT           = 0x1CC8   # 🚀 Rocket CCIP impact point
+OFF_CCIP_IMPACT                  = 0x7B54   # 🎯 Direct CCIP Impact Point (native_bomb_impact_selected)
 OFF_BULLET_SPEED    = 0x2118       # 🎯 ความเร็วต้น (Muzzle Velocity - เดิม 0x2108 / 0x20E8)
 OFF_BULLET_MASS     = 0x2124       # ⚖️ มวลกระสุน (เดิม 0x2114 / 0x20F4)
 OFF_BULLET_CALIBER  = 0x2128       # 📏 Caliber เมตร (เดิม 0x2118 / 0x20F8)
@@ -2363,9 +2370,13 @@ def get_direct_bomb_impact(scanner, cgame_base, unit_ptr=0, my_pos=None):
         if not is_valid_ptr(weapon_ptr):
             return None
 
-        # 1. ตรวจสอบ OFF_CCIP_IMPACT (0x1CCC) และ Fallback pylon offsets (0x1CBC, 0x117C, 0x114C, 0x111C, 0x10EC, 0x1C9C)
+        # 1. ตรวจสอบ native_bomb_impact_selected (0x7B54) เป็นอันดับแรกสุดเสมอตามที่กำหนด
         offsets_to_try = [
-            OFF_CCIP_IMPACT,
+            OFF_NATIVE_BOMB_IMPACT_SELECTED,   # 0x7B54 (native_bomb_impact_selected)
+            OFF_NATIVE_BOMB_IMPACT_PRIMARY,    # 0x7740 (native_bomb_impact_primary)
+            OFF_NATIVE_BOMB_IMPACT_SECONDARY,  # 0x76E0 (native_bomb_impact_secondary)
+            OFF_BOMB_IMPACT_POINT,             # 0x7710 (bomb_impact_point)
+            OFF_CCIP_ROCKET_IMPACT,            # 0x1CC8 (rocket CCIP)
             0x1CCC,
             0x1CBC,
             0x117C,
