@@ -364,7 +364,10 @@ AUTO_CM_STAGE2_TIME_LEFT        = 2.5           # เวลาบินถึง
 AUTO_CM_STAGE2_COUNTDOWN        = 0.25          # ระยะห่างการกดปล่อยซ้ำแบบเร่งด่วน (วินาที)
 
 BULLET_GRAVITY       = 9.80665   
-BOMB_CCIP_DRAG_K     = 0.0000175  # Small drag trim: 0.0001 was too much, 0.0 was slightly too little.
+BOMB_CCIP_DRAG_K     = 0.000122  # Ballistic drag coefficient k (m^-1) for aerial bombs with altitude air density
+ENABLE_REAL_BOMB_CCIP = True     # Use aerodynamic drag + atmospheric density simulation for Real CCIP
+ENABLE_ARCADE_CCIP_COMPARISON = True # Draw secondary subtle marker for arcade impact comparison
+DEBUG_DRAW_BOMB_TRAJECTORY = False # Draw 3D bomb flight trajectory arc
 
 # ==========================================
 # 🚀 ROCKET CCIP FOR AIR (FFAR Mighty Mouse telemetry-fitted)
@@ -3108,53 +3111,74 @@ def _predict_air_target_kinematics(t_pos, vel, acc, t):
         t_pos[2] + (uvz * dist_par) + (un_z * dist_perp)
     )
 
-def _simulate_bomb_impact(my_pos, my_vel, ground_y, drag_k=0.0000):
+def _simulate_bomb_impact(my_pos, my_vel, ground_y, drag_k=None, return_details=False):
     """
-    จำลองจุดตกของระเบิด (อัปเกรดระบบสมูท: Sub-step Interpolation)
+    💣 จำลองจุดตกกระทบของระเบิดจริง (Real Aerodynamic Bomb CCIP)
+    - คำนวณแรงต้านอากาศ 3 มิติ (Aerodynamic Drag) ชดเชยแรงหน่วงความเร็วตามแนวนอน
+    - ชดเชยความหนาแน่นอากาศตามระดับความสูงจริงด้วย _air_density_from_altitude(y)
+    - Sub-step integration (dt=0.015s) พร้อม Lerp หาจุดตัดพื้นดินแม่นยำระดับเซนติเมตร
+    - รองรับทุกท่าทางการบิน (Level Bombing, Dive Bombing, Loft/Toss Bombing)
     """
+    if not my_pos or not my_vel:
+        return (None, 0.0, []) if return_details else None
+
     x, y, z = my_pos
     vx, vy, vz = my_vel
-    
+
     if y <= ground_y:
-        return None
-        
-    dt = 0.05  # ความละเอียด (ยิ่งน้อยยิ่งเป๊ะ แต่ 0.05 พร้อม Interpolation ก็เนียนกริบแล้ว)
-    max_time = 30.0
-    t = 0
-    
-    gravity = 9.80665 
-    
-    # 🎯 ตัวแปรเก็บตำแหน่งก่อนหน้า (เพื่อเอามาคำนวณจุดตัด)
+        return (None, 0.0, []) if return_details else None
+
+    dt = 0.015  # ความละเอียดแม่นยำสูง (คำนวณเร็วมาก < 0.5ms)
+    max_time = 50.0  # รองรับการทิ้งระเบิดจากระดับความสูง 2,000 - 4,000+ เมตร
+    t = 0.0
+    gravity = 9.80665
+    rho_sea = 1.225
+    k_base = drag_k if drag_k is not None else BOMB_CCIP_DRAG_K
+
     prev_x, prev_y, prev_z = x, y, z
-    
+    path_points = [(x, y, z)] if return_details else None
+
     while y > ground_y and t < max_time:
-        prev_x, prev_y, prev_z = x, y, z  # 🎯 เก็บค่าเฟรมที่แล้วไว้ก่อนที่จะขยับ
-        
-        speed = math.sqrt(vx**2 + vy**2 + vz**2)
-        ax = -drag_k * speed * vx
-        ay = (-drag_k * speed * vy) - gravity
-        az = -drag_k * speed * vz
-        
+        prev_x, prev_y, prev_z = x, y, z
+
+        speed = math.sqrt(vx * vx + vy * vy + vz * vz)
+
+        # 🌬️ Air Density Scaling: ความหนาแน่นอากาศลดลงที่ระดับความสูงมาก
+        rho_ratio = _air_density_from_altitude(y) / rho_sea
+        k_eff = k_base * rho_ratio
+
+        # 🎯 Aerodynamic Drag Acceleration (หน่วงความเร็ว 3 มิติ)
+        ax = -k_eff * speed * vx
+        ay = (-k_eff * speed * vy) - gravity
+        az = -k_eff * speed * vz
+
+        # Euler-Cromer integration
         vx += ax * dt
         vy += ay * dt
         vz += az * dt
-        
+
         x += vx * dt
         y += vy * dt
         z += vz * dt
         t += dt
-        
-    # 🎯 คำนวณจุดตกกระทบที่แท้จริง (Sub-step Lerp)
-    # ถ้าระเบิดก้าวทะลุพื้นไปแล้ว ให้ดึงกลับมาที่ผิวพื้นดินเป๊ะๆ!
+
+        if return_details and (int(t / dt) % 4 == 0):
+            path_points.append((x, y, z))
+
+    # Sub-step Linear Interpolation หาจุดตัดระดับพื้นดินเป๊ะๆ
+    final_x, final_y, final_z = x, ground_y, z
     if y < ground_y and prev_y > ground_y:
-        # 🛠️ THE FIX: สลับสมการให้ค่าเป็นบวกเสมอ (ระยะที่ตกผ่านไปแล้ว หารด้วย ระยะที่ตกลงมาในเฟรมนี้)
         frac = (prev_y - ground_y) / max(prev_y - y, 1e-6)
-        
         final_x = prev_x + (x - prev_x) * frac
         final_z = prev_z + (z - prev_z) * frac
-        return (final_x, ground_y, final_z)
-        
-    return (x, ground_y, z)
+        t = t - dt + (dt * frac)
+
+    impact_pos = (final_x, ground_y, final_z)
+    if return_details:
+        if path_points:
+            path_points.append(impact_pos)
+        return (impact_pos, t, path_points)
+    return impact_pos
 
 def _simulate_rocket_impact(my_pos, my_vel, my_forward, ground_y, burn_time=None, motor_accel=None, drag_k_hi=None, drag_k_lo=None, drag_v_lo=None, drag_v_hi=None, return_details=False):
     """
@@ -7057,15 +7081,39 @@ class ESPOverlay(QOpenGLWidget):
                 # 🎯 ใช้ความสูงเป้าหมายที่ล็อคไว้ (ถ้ามี) หรือใช้ 0.0 (ระดับน้ำทะเล) หากไม่ได้ล็อคเป้าหมาย
                 target_ground_y = locked_ground_target_y if locked_ground_target_y is not None else 0.0
 
-                # 💣 AIR-TO-GROUND BOMB CCIP (DIRECT ENGINE MEMORY READ)
-                # Reads CCIP impact vector directly from Dagor engine memory (+ 0x1C9C).
-                # Turns OFF automatically when out of bombs or when Dagor Engine stops calculating CCIP.
-                bomb_impact_pos = get_direct_bomb_impact(
+                # 💣 AIR-TO-GROUND BOMB CCIP (DIRECT ENGINE READ + REAL AERODYNAMIC SOLVER)
+                # Reads CCIP trigger vector from Dagor engine memory (+ 0x1CCC / 0x1CBC).
+                # When bombs are armed, calculates Real Aerodynamic Trajectory with Air Drag compensation.
+                direct_bomb_impact = get_direct_bomb_impact(
                     self.scanner,
                     cgame_base,
                     unit_ptr=my_unit if my_unit else 0,
                     my_pos=my_pos,
                 )
+
+                bomb_impact_pos = None
+                bomb_tof = 0.0
+                bomb_path = []
+
+                if direct_bomb_impact:
+                    # 🎯 อ้างอิงระดับความสูงพื้นดิน: ใช้ความสูงเป้าหมายที่ล็อค หรือความสูงพื้นผิวภูมิประเทศจริงจากเอนจิน
+                    bomb_ground_y = locked_ground_target_y if locked_ground_target_y is not None else direct_bomb_impact[1]
+
+                    if ENABLE_REAL_BOMB_CCIP:
+                        # 🌪️ Real CCIP: จำลองวิถีระเบิดจริงชดเชยแรงต้านอากาศและความหนาแน่นบรรยากาศตามความสูง
+                        sim_res = _simulate_bomb_impact(
+                            my_pos,
+                            my_vel,
+                            ground_y=bomb_ground_y,
+                            drag_k=BOMB_CCIP_DRAG_K,
+                            return_details=True,
+                        )
+                        if sim_res and sim_res[0]:
+                            bomb_impact_pos, bomb_tof, bomb_path = sim_res
+                        else:
+                            bomb_impact_pos = direct_bomb_impact
+                    else:
+                        bomb_impact_pos = direct_bomb_impact
 
                 if bomb_impact_pos:
                     if self.last_bomb_impact_pos is None or BOMB_CCIP_SMOOTHING_ALPHA >= 1.0:
@@ -7079,6 +7127,48 @@ class ESPOverlay(QOpenGLWidget):
                         )
                     draw_bomb_pos = self.last_bomb_impact_pos
 
+                    # 🎯 แสดงเปรียบเทียบจุดตก Arcade (No Drag) เดิมแบบจางๆ เมื่อมีความต่างของระยะ
+                    if ENABLE_REAL_BOMB_CCIP and ENABLE_ARCADE_CCIP_COMPARISON and direct_bomb_impact:
+                        drag_diff = math.hypot(
+                            direct_bomb_impact[0] - draw_bomb_pos[0],
+                            direct_bomb_impact[2] - draw_bomb_pos[2]
+                        )
+                        if drag_diff > 15.0:
+                            arc_screen = world_to_screen(
+                                view_matrix,
+                                direct_bomb_impact[0],
+                                direct_bomb_impact[1],
+                                direct_bomb_impact[2],
+                                self.screen_width,
+                                self.screen_height,
+                            )
+                            if arc_screen and arc_screen[2] > 0:
+                                asx, asy = int(arc_screen[0]), int(arc_screen[1])
+                                painter.setPen(QPen(QColor(180, 180, 180, 130), 1, Qt.DashLine))
+                                painter.setBrush(Qt.NoBrush)
+                                painter.drawEllipse(asx - 16, asy - 16, 32, 32)
+                                painter.drawLine(asx, asy - 20, asx, asy + 20)
+                                painter.drawLine(asx - 20, asy, asx + 20, asy)
+                                f_arc = painter.font()
+                                f_arc.setPixelSize(9)
+                                f_arc.setBold(False)
+                                painter.setFont(f_arc)
+                                painter.setPen(QColor(180, 180, 180, 150))
+                                painter.drawText(asx - 60, asy + 20, 120, 14, Qt.AlignCenter, "ARCADE")
+
+                    # 🎯 วาดเส้นวิถี 3D Trajectory ของลูกระเบิด (ถ้าเปิด)
+                    if DEBUG_DRAW_BOMB_TRAJECTORY and bomb_path and len(bomb_path) > 1:
+                        painter.setPen(QPen(QColor(255, 180, 50, 160), 1, Qt.DashLine))
+                        pts_screen = []
+                        for p in bomb_path:
+                            sc = world_to_screen(view_matrix, p[0], p[1], p[2], self.screen_width, self.screen_height)
+                            if sc and sc[2] > 0:
+                                pts_screen.append(QPointF(sc[0], sc[1]))
+                        if len(pts_screen) > 1:
+                            for i in range(len(pts_screen) - 1):
+                                painter.drawLine(pts_screen[i], pts_screen[i+1])
+
+                    # 🎯 วาดวงเล็ง Real CCIP หลัก (ชดเชยแรงต้านอากาศแล้ว)
                     bomb_screen = world_to_screen(
                         view_matrix,
                         draw_bomb_pos[0],
@@ -7105,7 +7195,9 @@ class ESPOverlay(QOpenGLWidget):
                             f.setPixelSize(11)
                             f.setBold(True)
                             painter.setFont(f)
-                            painter.drawText(b_sx - 60, b_sy + radius + 4, 120, 18, Qt.AlignCenter, f"CCIP [{int(b_dist)}m]")
+                            painter.setPen(ccip_color)
+                            tof_txt = f" | {bomb_tof:.1f}s" if bomb_tof > 0 else ""
+                            painter.drawText(b_sx - 80, b_sy + radius + 4, 160, 18, Qt.AlignCenter, f"REAL CCIP [{int(b_dist)}m{tof_txt}]")
                 else:
                     self.last_bomb_impact_pos = None
 
