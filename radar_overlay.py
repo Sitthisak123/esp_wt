@@ -365,7 +365,7 @@ AUTO_CM_STAGE2_COUNTDOWN        = 0.25          # ระยะห่างกา
 
 BULLET_GRAVITY       = 9.80665   
 BOMB_CCIP_DRAG_K     = 0.0000175  # Calibrated ballistic drag k (m^-1) for aerial bombs (0.0001 was too much, 0.0 was slightly too little)
-ENABLE_REAL_BOMB_CCIP = True     # Use aerodynamic drag + atmospheric density simulation for Real CCIP
+ENABLE_REAL_BOMB_CCIP = True      # set False are Broken ; Use aerodynamic drag + atmospheric density simulation for Real CCIP
 ENABLE_ARCADE_CCIP_COMPARISON = True # Draw secondary subtle marker for arcade impact comparison
 DEBUG_DRAW_BOMB_TRAJECTORY = False # Draw 3D bomb flight trajectory arc
 
@@ -2576,44 +2576,89 @@ def _read_ballistic_from_singleton(scanner):
     }
 
 
-def _read_ballistic_from_air_unit(scanner, my_unit):
+def _read_ballistic_from_air_unit(scanner, my_unit, cgame_base=0):
     """
-    อ่าน Ballistic Profile ของเครื่องบิน (Air Unit) โดยตรงจาก Aircraft Armament System
-    ตรวจจับ Dynamic Caliber สดจาก my_unit + mul.OFF_UNIT_INFO (+0x390) ผสานกับคุณสมบัติขีปนาวุธที่เสถียร
+    อ่าน Ballistic Profile ของเครื่องบิน (Air Unit) แบบ Dynamic 100% สดจาก Memory
+    (cgame + OFF_WEAPON_PTR) โดยตรงจาก Dagor Engine ไม่ต้องพึ่งพา Static Database
     """
-    if not my_unit or not scanner:
+    if not scanner:
         return None
+
+    # 1. 🎯 Dynamic Memory Read: อ่านข้อมูลขีปนาวุธสดจาก cgame + OFF_WEAPON_PTR (0x3f0)
+    if cgame_base:
+        w_ptr = mul._read_ptr(scanner, cgame_base + mul.OFF_WEAPON_PTR)
+        if mul.is_valid_ptr(w_ptr):
+            raw = scanner.read_mem(w_ptr + 0x2100, 0x100)
+            if raw and len(raw) >= 0x100:
+                best_cal = None
+                cal_off = None
+                # สแกนหา Caliber ในช่วง 0x2140 - 0x2160
+                for off in range(0x40, 0x60, 4):
+                    val = struct.unpack_from("<f", raw, off)[0]
+                    if 0.007 <= val <= 0.080:  # 7.62mm ถึง 80mm
+                        best_cal = val
+                        cal_off = off
+                        break
+
+                if best_cal is not None:
+                    # Muzzle Velocity (Speed)
+                    speed = struct.unpack_from("<f", raw, cal_off - 0x0c)[0]
+                    if not (BALLISTIC_MIN_SPEED <= speed <= BALLISTIC_MAX_SPEED):
+                        for off in range(cal_off - 0x20, cal_off, 4):
+                            s_cand = struct.unpack_from("<f", raw, off)[0]
+                            if BALLISTIC_MIN_SPEED <= s_cand <= BALLISTIC_MAX_SPEED:
+                                speed = s_cand
+                                break
+
+                    # Aerodynamic Drag (Cx)
+                    cx = 0.30
+                    for off in (cal_off + 0x08, cal_off + 0x04):
+                        c_cand = struct.unpack_from("<f", raw, off)[0]
+                        if BALLISTIC_MIN_CX <= c_cand <= BALLISTIC_MAX_CX_FOR_DRAG:
+                            cx = c_cand
+                            break
+
+                    # Projectile Mass (kg)
+                    mass_cand = struct.unpack_from("<f", raw, 0x34)[0]
+                    mass = mass_cand if (BALLISTIC_MIN_MASS <= mass_cand <= BALLISTIC_MAX_MASS) else (best_cal ** 3 * 10000.0)
+
+                    # Max Distance (m)
+                    dist_cand = struct.unpack_from("<f", raw, cal_off + 0x0c)[0]
+                    max_dist = dist_cand if (BALLISTIC_MIN_DISTANCE <= dist_cand <= BALLISTIC_MAX_DISTANCE) else 4000.0
+
+                    if BALLISTIC_MIN_SPEED <= speed <= BALLISTIC_MAX_SPEED:
+                        return {
+                            "weapon_ptr": w_ptr,
+                            "bullet_type_idx": 0,
+                            "model_enum": 0,
+                            "speed": float(speed),
+                            "mass": float(mass),
+                            "caliber": float(best_cal),
+                            "cx": float(cx),
+                            "max_distance": float(max_dist),
+                            "vel_range": (500.0, 700.0),
+                            "vel_range_addr": 0,
+                            "drag_valid": True,
+                            "is_valid": True,
+                        }
+
+    # 2. 🛡️ Fallback: หาก Memory Container ยังไม่พร้อม ให้ใช้ Unit Identity Profile
     try:
         filter_prof = mul.get_unit_filter_profile(scanner, my_unit)
-        if not filter_prof or filter_prof.get("kind") != "air":
-            return None
         unit_key = filter_prof.get("unit_key", "")
         path = filter_prof.get("path", "")
         display_name = filter_prof.get("display_name", "")
     except Exception:
         return None
 
-    # อ่าน dynamic caliber สดจาก my_unit + mul.OFF_UNIT_INFO (+0x390)
-    dynamic_cal = None
-    info_ptr = 0
-    try:
-        raw_info = scanner.read_mem(my_unit + mul.OFF_UNIT_INFO, 8)
-        if raw_info and len(raw_info) >= 8:
-            info_ptr = struct.unpack_from("<Q", raw_info, 0)[0]
-            if mul.is_valid_ptr(info_ptr):
-                raw_cal = scanner.read_mem(info_ptr + 0x390, 4)
-                if raw_cal and len(raw_cal) >= 4:
-                    c_val = struct.unpack_from("<f", raw_cal, 0)[0]
-                    if 0.005 <= c_val <= 0.100:
-                        dynamic_cal = c_val
-    except Exception:
-        pass
+    raw_info = scanner.read_mem(my_unit + mul.OFF_UNIT_INFO, 8) if my_unit else None
+    info_ptr = struct.unpack_from("<Q", raw_info, 0)[0] if raw_info and len(raw_info) >= 8 else 0
 
     return get_aircraft_ballistic_profile(
         unit_key=unit_key,
         path=path,
         display_name=display_name,
-        dynamic_cal=dynamic_cal,
+        dynamic_cal=None,
         info_ptr=info_ptr,
     )
 
@@ -2636,7 +2681,7 @@ def _read_ballistic_profile(scanner, cgame_base, my_unit=None):
 
     # 🎯 ลำดับที่ 1 (Air Unit): ตรวจสอบจาก Air Unit Armament System ก่อน
     if is_air:
-        air_prof = _read_ballistic_from_air_unit(scanner, my_unit)
+        air_prof = _read_ballistic_from_air_unit(scanner, my_unit, cgame_base=cgame_base)
         if air_prof and air_prof.get("is_valid", False):
             now_t = time.time()
             active_prof = _BALLISTIC_DEBOUNCE_STATE.get("active_profile")

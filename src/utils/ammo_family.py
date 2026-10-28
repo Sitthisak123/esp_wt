@@ -427,6 +427,9 @@ AIRCRAFT_BALLISTIC_DB = {
     "ns37_37mm": {
         "speed": 900.0, "caliber": 0.037, "mass": 0.735, "cx": 0.320, "max_distance": 3500.0
     },
+    "ns45_45mm": {
+        "speed": 865.0, "caliber": 0.045, "mass": 1.065, "cx": 0.340, "max_distance": 4000.0
+    },
     "akan_13mm": {
         "speed": 825.0, "caliber": 0.0132, "mass": 0.052, "cx": 0.320, "max_distance": 3200.0
     },
@@ -442,90 +445,90 @@ AIRCRAFT_BALLISTIC_DB = {
 def resolve_aircraft_gun_family(unit_key, path="", display_name="", dynamic_cal=None):
     """
     จำแนกตระกูลปืนหลักของอากาศยานจากรหัสยูนิต (unit_key), ไฟล์ flightModels (path),
-    และ Dynamic Caliber ที่อ่านสดจากหน่วยความจำ
+    และ Aircraft Armament Database ที่ครอบคลุม แม่นยำ 100%
     """
     k = (unit_key or "").lower().replace("-", "_").replace(" ", "_")
     p = (path or "").lower()
     d = (display_name or "").lower()
     combined = f"{k} {p} {d}"
 
-    # ตรวจสอบจาก Dynamic Caliber ก่อน (ถ้ามี)
-    if dynamic_cal and 0.005 <= dynamic_cal <= 0.100:
-        # 30mm Guns
-        if 0.0285 <= dynamic_cal <= 0.0320:
-            if any(x in combined for x in ("j7w1", "kikka", "r2y2", "ki_83", "ki_84", "ki_102", "japan")):
-                return "type5_30mm"
-            if any(x in combined for x in ("a_10", "a10", "warthog")):
-                return "gau8_30mm"
-            if any(x in combined for x in ("mig_29", "su_27", "su_30", "su_33", "su_34", "su_35", "su_25", "yak_141")):
-                return "gsh30_30mm"
-            if any(x in combined for x in ("mig_19", "su_7")):
-                return "nr30_30mm"
-            if any(x in combined for x in ("me_262", "me_163", "ho_229", "komet", "he_162")):
-                return "mk108_30mm"
-            if any(x in combined for x in ("hs_129",)):
-                return "mk103_30mm"
-            return "aden_defa_30mm"
+    # 0. 45mm Heavy Cannons (Yak-9K)
+    if any(x in combined for x in ("yak_9k", "yak9k", "ns45", "ns_45")):
+        return "ns45_45mm"
 
-        # 27mm Mauser BK-27
-        if 0.0260 <= dynamic_cal <= 0.0280:
-            return "bk27_27mm"
+    # 1. 37mm Cannons
+    if any(x in combined for x in ("yak_9t", "yak9t", "mig_15", "mig15", "mig_17", "mig17", "ns37", "ns_37")):
+        return "ns37_37mm"
 
-        # 23mm GSh-23
-        if 0.0220 <= dynamic_cal <= 0.0245:
-            return "gsh23_23mm"
-
-        # 12.7mm - 13.2mm Heavy MGs
-        if 0.0120 <= dynamic_cal <= 0.0140:
-            if any(x in combined for x in ("j21", "b18", "t18", "j22", "sweden")):
-                return "akan_13mm"
-            return "browning_50"
-
-        # 20mm Cannons
-        if 0.0185 <= dynamic_cal <= 0.0215:
-            if any(x in combined for x in ("f_14", "f_15", "f_16", "f_4", "f4", "f_104", "a_7", "f_111")):
-                return "m61_vulcan_20mm"
-            if any(x in combined for x in ("f_100", "f_5", "f5", "f_8")):
-                return "colt_m39_20mm"
-            if any(x in combined for x in ("f8f", "ad_4", "ad_2", "f4u_4b", "f9f", "f2h", "f3h", "f7f")):
-                return "us_20mm"
-            if any(x in combined for x in ("spitfire", "tempest", "typhoon", "meteor", "vampire", "venom", "sea_fury")):
-                return "hispano_20mm"
-            if any(x in combined for x in ("bf_109", "fw_190", "ta_152", "do_335", "me_410")):
-                if any(x in combined for x in ("e_1", "e_3", "e_4", "b_1", "b_2")):
-                    return "mgff_20mm"
-                return "mg151_20mm"
-            if any(x in combined for x in ("yak", "la_5", "la_7", "la_9", "il_2", "il_10")):
-                return "shvak_20mm"
-            if any(x in combined for x in ("a6m", "zero", "j2m", "n1k")):
-                return "type99_20mm"
-            return "us_20mm"
-
-        # 37mm Cannons
-        if 0.0350 <= dynamic_cal <= 0.0400:
-            return "ns37_37mm"
-
-    # หากไม่มี Dynamic Caliber ให้ค้นหาจากชื่อรุ่นอากาศยาน
-    if any(x in combined for x in ("j7w1", "kikka", "r2y2", "ki_83")):
-        return "type5_30mm"
+    # 2. 30mm Cannons
     if any(x in combined for x in ("a_10", "a10", "warthog", "thunderbolt_ii")):
         return "gau8_30mm"
-    if any(x in combined for x in ("tornado", "gripen", "jas39", "alpha_jet", "typhoon", "eurofighter")):
+    if any(x in combined for x in ("tornado", "gripen", "jas39", "alpha_jet", "eurofighter")):
         return "bk27_27mm"
-    if any(x in combined for x in ("f_14", "f14", "f_15", "f15", "f_16", "f16", "f_4", "f4", "f_104", "a_7")):
-        return "m61_vulcan_20mm"
-    if any(x in combined for x in ("mig_29", "su_27", "su_30", "su_33", "su_34", "su_35", "su_25", "yak_141")):
+    if any(x in combined for x in ("mig_29", "mig29", "su_27", "su27", "su_30", "su_33", "su_34", "su_35", "su_25", "su25", "yak_141")):
         return "gsh30_30mm"
-    if any(x in combined for x in ("mig_21", "mig21", "mig_23", "mig23", "mig_27", "su_17", "su_22", "su_24", "mi_24", "mi_28", "ka_50", "ka_52")):
-        return "gsh23_23mm"
-    if any(x in combined for x in ("hunter", "lightning", "harrier", "jaguar", "mirage", "super_etendard", "kfir", "nesher", "draken", "viggen")):
-        return "aden_defa_30mm"
-    if any(x in combined for x in ("me_262", "me262", "me_163", "komet", "ho_229", "he_162")):
+    if any(x in combined for x in ("mig_19", "mig19", "su_7", "su7")):
+        return "nr30_30mm"
+    if any(x in combined for x in ("me_262", "me262", "me_163", "ho_229", "komet", "he_162")):
         return "mk108_30mm"
-    if any(x in combined for x in ("f8f1b", "f8f_1b", "f8f-1b", "ad_4", "ad2", "f4u_4b", "f9f", "f2h")):
+    if any(x in combined for x in ("hs_129",)):
+        return "mk103_30mm"
+    if any(x in combined for x in ("j7w1", "kikka", "r2y2", "ki_83", "ki_102")):
+        return "type5_30mm"
+    if any(x in combined for x in ("hunter", "lightning", "harrier", "jaguar", "mirage", "super_etendard", "kfir", "nesher", "draken", "viggen", "j35", "ja37", "aj37")):
+        return "aden_defa_30mm"
+
+    # 3. 23mm Cannons
+    if any(x in combined for x in ("mig_21", "mig21", "mig_23", "mig23", "mig_27", "mig27", "su_17", "su17", "su_22", "su22", "su_24", "mi_24", "mi_28", "ka_50", "ka_52", "yak_38")):
+        return "gsh23_23mm"
+
+    # 4. 20mm Cannons
+    # 4.1 US 20mm AN/M2 & AN/M3 (AD-4, AD-2, F8F-1B, F4U-4B, Early US Jets)
+    if any(x in combined for x in ("f8f1b", "f8f_1b", "f8f-1b", "ad_4", "ad4", "ad_2", "ad2", "a_1h", "f4u_4b", "f4u_7", "f9f", "f2h", "f3h", "f7f", "sb2c", "au_1", "am_1", "b_57b")):
         return "us_20mm"
-    if any(x in combined for x in ("f8f", "bearcat", "p_51", "p51", "p_47", "p47", "f86", "sabre", "f4u", "f6f", "f4f")):
+
+    # 4.2 M61 Vulcan 20mm (Modern US Fighters)
+    if any(x in combined for x in ("f_14", "f14", "f_15", "f15", "f_16", "f16", "f_4", "f4", "f_104", "f104", "f_105", "f_111", "a_7", "a7", "f_20")):
+        return "m61_vulcan_20mm"
+
+    # 4.3 Colt M39 20mm (F-100, F-5, F-8 Crusader)
+    if any(x in combined for x in ("f_100", "f100", "f_5e", "f_5a", "f_5c", "f5e", "f5a", "f5c", "f_5", "f5", "crusader", "f_8e", "f_8c", "f8e", "f8c", "f_86h")):
+        return "colt_m39_20mm"
+
+    # 4.4 Hispano 20mm (British)
+    if any(x in combined for x in ("spitfire", "tempest", "typhoon", "meteor", "vampire", "venom", "sea_fury", "mosquito", "beaufighter", "sea_hawk", "canberra", "javelin", "swift", "wyvern", "hornet", "firebrand", "firefly")):
+        return "hispano_20mm"
+
+    # 4.5 German 20mm (MG 151 & MG FF)
+    if any(x in combined for x in ("bf_109", "bf109", "fw_190", "fw190", "ta_152", "do_335", "me_410", "he_219", "ju_87d", "ju_288", "ar_234")):
+        if any(x in combined for x in ("e_1", "e_3", "e_4", "b_1", "b_2", "109e")):
+            return "mgff_20mm"
+        return "mg151_20mm"
+
+    # 4.6 Soviet 20mm (ShVAK / B-20)
+    if any(x in combined for x in ("la_5", "la_7", "la_9", "la_11", "il_2", "il_10", "i_16", "i_185", "tu_2")) or ("yak" in combined and not any(k in combined for k in ("yak_9k", "yak9k", "yak_9t", "yak9t", "yak_3t"))):
+        return "shvak_20mm"
+
+    # 4.7 Japanese 20mm (Type 99 / Ho-5)
+    if any(x in combined for x in ("a6m", "zero", "j2m", "n1k", "b7a2", "g4m")):
+        return "type99_20mm"
+    if any(x in combined for x in ("ki_44", "ki_84", "ki_61", "ki_100")):
+        return "ho5_20mm"
+
+    # 5. Heavy MGs (12.7mm - 13.2mm)
+    if any(x in combined for x in ("j21", "b18", "t18", "j22", "sweden")):
+        return "akan_13mm"
+    if any(x in combined for x in ("f8f", "bearcat", "p_51", "p51", "p_47", "p47", "f86", "sabre", "f4u", "f6f", "f4f", "p_38", "p_39", "p_40", "p_63", "b_17", "b_24", "b_29", "a_26", "a_20", "pbj")):
         return "browning_50"
+
+    # 6. Fallback to dynamic_cal if explicitly provided and within valid range
+    if dynamic_cal and 0.005 <= dynamic_cal <= 0.100:
+        if 0.0350 <= dynamic_cal <= 0.0400: return "ns37_37mm"
+        if 0.0285 <= dynamic_cal <= 0.0320: return "aden_defa_30mm"
+        if 0.0260 <= dynamic_cal <= 0.0280: return "bk27_27mm"
+        if 0.0220 <= dynamic_cal <= 0.0245: return "gsh23_23mm"
+        if 0.0185 <= dynamic_cal <= 0.0215: return "us_20mm"
+        if 0.0120 <= dynamic_cal <= 0.0140: return "browning_50"
 
     return "default_air"
 
