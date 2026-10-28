@@ -128,6 +128,7 @@ OFF_BP_MAX_DIST     = 0x40
 OFF_AIR_FS_ENTRY_COUNT   = 0x38     # uint32: count of active ballistic entries
 OFF_AIR_FS_ENTRY_TABLE   = 0x58     # First entry in embedded table
 OFF_AIR_FS_ENTRY_STRIDE  = 0x28     # 40 bytes per entry
+OFF_AIR_FS_ACTIVE_IDX    = 0x390    # uint32: active weapon / bullet index
 OFF_AIR_FS_ENT_ID        = 0x00     # uint32 handle/ID
 OFF_AIR_FS_ENT_MASS      = 0x10     # float32: projectile mass (kg)
 OFF_AIR_FS_ENT_CX        = 0x14     # float32: aerodynamic drag (cx)

@@ -2599,8 +2599,17 @@ def _read_ballistic_from_air_singleton(scanner):
     if count <= 0 or count > 64:
         return None
 
-    # อ่าน First Entry ตามข้อตกลง
-    raw_entry = scanner.read_mem(forestall_ptr + mul.OFF_AIR_FS_ENTRY_TABLE, mul.OFF_AIR_FS_ENTRY_STRIDE)
+    # อ่าน Active Weapon Index ที่ +0x390 ในระบบ Forestall Singleton
+    target_idx = 0
+    raw_idx = scanner.read_mem(forestall_ptr + mul.OFF_AIR_FS_ACTIVE_IDX, 4)
+    if raw_idx and len(raw_idx) >= 4:
+        active_idx = struct.unpack_from("<I", raw_idx, 0)[0]
+        if 0 <= active_idx < count:
+            target_idx = active_idx
+
+    # อ่าน Entry ข้อมูลอาวุธที่กำลังใช้งานจริง (Active Weapon Entry)
+    entry_addr = forestall_ptr + mul.OFF_AIR_FS_ENTRY_TABLE + (target_idx * mul.OFF_AIR_FS_ENTRY_STRIDE)
+    raw_entry = scanner.read_mem(entry_addr, mul.OFF_AIR_FS_ENTRY_STRIDE)
     if not raw_entry or len(raw_entry) < mul.OFF_AIR_FS_ENTRY_STRIDE:
         return None
 
