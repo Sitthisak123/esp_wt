@@ -106,6 +106,7 @@ OFF_WEAPON_PTR      = 0x3f0        # 🎯 อัปเดตจากผลส�
 OFF_NATIVE_BOMB_IMPACT_SELECTED  = 0x1CD8   # 💣 Selected bomb impact point (vec3_t x, y, z) [Linux Verified: getter @ 0x19E21B0]
 OFF_CCIP_ROCKET_IMPACT           = 0x1CC8   # 🚀 Rocket CCIP impact point
 OFF_CCIP_IMPACT                  = 0x1CD8   # 🎯 Direct CCIP Impact Point (native selected 0x1CD8, fallback primary 0x1CCC, secondary 0x1CBC)
+OFF_CCIP_IS_ACTIVE               = 0x1CE8   # 🎯 Boolean flag (byte): CCIP Active / Has Payload in Dagor Engine [Checked @ 0xCB69C7, 0xCC9688]
 OFF_BULLET_SPEED    = 0x2118       # 🎯 ความเร็วต้น (Muzzle Velocity - เดิม 0x2108 / 0x20E8)
 OFF_BULLET_MASS     = 0x2124       # ⚖️ มวลกระสุน (เดิม 0x2114 / 0x20F4)
 OFF_BULLET_CALIBER  = 0x2128       # 📏 Caliber เมตร (เดิม 0x2118 / 0x20F8)
@@ -2367,6 +2368,12 @@ def get_direct_bomb_impact(scanner, cgame_base, unit_ptr=0, my_pos=None):
         if not is_valid_ptr(weapon_ptr):
             return None
 
+        # 0. ตรวจสอบ Boolean Flag IsActive / HasPayload (0x1CE8) เพื่อเปิด/ปิด CCIP อัตโนมัติ
+        # เมื่อผู้เล่นทิ้งระเบิดหมด หรือไม่ได้เลือกอาวุธที่มี CCIP ตัวเกมจะเซ็ตแฟล็กนี้เป็น 0
+        raw_flag = scanner.read_mem(weapon_ptr + OFF_CCIP_IS_ACTIVE, 1)
+        if raw_flag and raw_flag[0] == 0:
+            return None
+
         # 1. ตรวจสอบ Linux Verified CCIP Impact Offsets (0x1CD8 selected / 0x1CCC primary / 0x1CBC secondary)
         offsets_to_try = [
             OFF_NATIVE_BOMB_IMPACT_SELECTED,   # 0x1CD8 (Linux verified native_bomb_impact_selected)
@@ -2435,6 +2442,38 @@ def get_direct_bomb_impact(scanner, cgame_base, unit_ptr=0, my_pos=None):
         return (ix, iy, iz)
     except Exception:
         return None
+
+
+def is_ccip_active(scanner, cgame_base, unit_ptr=0) -> bool:
+    """
+    🎯 ตรวจสอบ Boolean Flag (0x1CE8) ว่า Dagor Engine เปิดใช้งาน CCIP / มี Payload หรือไม่
+    คืนค่า True หาก CCIP พร้อมทำงาน และ False หากไม่มีระเบิด/ไม่ได้เปิดใช้งาน
+    """
+    if not scanner:
+        return False
+    try:
+        weapon_ptr = 0
+        if is_valid_ptr(unit_ptr):
+            raw_w = scanner.read_mem(unit_ptr + OFF_WEAPON_PTR, 8)
+            if raw_w and len(raw_w) == 8:
+                ptr_cand = struct.unpack("<Q", raw_w)[0]
+                if is_valid_ptr(ptr_cand) and ptr_cand < 0x7FF000000000:
+                    weapon_ptr = ptr_cand
+
+        if not is_valid_ptr(weapon_ptr) and cgame_base:
+            raw_w = scanner.read_mem(cgame_base + OFF_WEAPON_PTR, 8)
+            if raw_w and len(raw_w) == 8:
+                ptr_cand = struct.unpack("<Q", raw_w)[0]
+                if is_valid_ptr(ptr_cand) and ptr_cand < 0x7FF000000000:
+                    weapon_ptr = ptr_cand
+
+        if not is_valid_ptr(weapon_ptr):
+            return False
+
+        raw_flag = scanner.read_mem(weapon_ptr + OFF_CCIP_IS_ACTIVE, 1)
+        return bool(raw_flag and raw_flag[0] != 0)
+    except Exception:
+        return False
 
 
 def get_unit_invulnerable(scanner, u_ptr) -> Tuple[bool, float]:
