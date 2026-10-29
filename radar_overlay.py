@@ -354,12 +354,12 @@ def resolve_cm_scancode(key):
     return LINUX_KEY_SCANCODES.get(s, key)
 
 # 🟡 STAGE 1: ระยะไกล / เตือนภัยล่วงหน้า (Early Warning - Long Range)
-AUTO_CM_STAGE1_MAX_RANGE        = 5000.0        # ระยะทางไกลสุดที่เริ่มทำงาน (เมตร)
-AUTO_CM_STAGE1_TIME_LEFT        = 6.0           # เวลาบินถึงตัวเครื่อง (วินาที, Time of Flight / TTG)
+AUTO_CM_STAGE1_MAX_RANGE        = 0.0           # ระยะทางไกลสุดที่เริ่มทำงาน (เมตร)
+AUTO_CM_STAGE1_TIME_LEFT        = 0.0           # เวลาบินถึงตัวเครื่อง (วินาที, Time of Flight / TTG)
 AUTO_CM_STAGE1_COUNTDOWN        = 0.80          # ระยะห่างการกดปล่อยซ้ำ (วินาที)
 
 # 🔴 STAGE 2: ระยะประชิด / ภาวะวิกฤต (Panic / Close Range)
-AUTO_CM_STAGE2_MAX_RANGE        = 2000.0        # ระยะทางประชิด (เมตร)
+AUTO_CM_STAGE2_MAX_RANGE        = 1500.0        # ระยะทางประชิด (เมตร)
 AUTO_CM_STAGE2_TIME_LEFT        = 2.5           # เวลาบินถึงตัวระยะวิกฤต (วินาที)
 AUTO_CM_STAGE2_COUNTDOWN        = 0.25          # ระยะห่างการกดปล่อยซ้ำแบบเร่งด่วน (วินาที)
 
@@ -447,7 +447,7 @@ NON_PLAYABLE_RUNTIME_HINTS = (
 )
 NAME_PREFIXES = ["us_", "germ_", "ussr_", "uk_", "jp_", "cn_", "it_", "fr_", "sw_", "il_"]
 MAX_GROUND_TARGET_DISTANCE = 30_000.0
-MAX_AIR_TARGET_DISTANCE = 60_000.0
+MAX_AIR_TARGET_DISTANCE = 100_000.0
 ORIGIN_GHOST_RADIUS = 35.0
 ORIGIN_GHOST_MY_DIST_MIN = 250.0
 
@@ -507,7 +507,7 @@ BASE_HITPOINT_SIZE_MULT = 1
 DEBUG_DRAW_CALIBRATION_HIT = False
 SHOW_MY_UNIT_BOX = False                 # เปิด/ปิด การแสดงผล Bounding Box บนรถของผู้เล่นเอง
 SHOW_MY_UNIT_XRAY = False               # เปิด/ปิด การแสดงผลโมดูล X-Ray (Crew, Ammo, Engine, Breech) บนรถของผู้เล่นเอง (Disabled)
-SHOW_BOT_UNITS = True               # 🤖 เปิด/ปิด การแสดงผลยูนิต AI Bot (False = ซ่อนบอท, True = แสดงพร้อมป้าย [BOT])
+SHOW_BOT_UNITS = False               # 🤖 เปิด/ปิด การแสดงผลยูนิต AI Bot (False = ซ่อนบอท, True = แสดงพร้อมป้าย [BOT])
 CALIBRATION_SAVE_PATH = os.path.join("dumps", "hitpoint_calibration_samples.jsonl")
 LOCK_CAMERA_PARALLAX = True
 DYNAMIC_GEOMETRY_ENABLE = True
