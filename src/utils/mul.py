@@ -46,6 +46,8 @@ OFF_INFO_STATUS     = 0x290        # 📊 สถานะพิเศษ (Class 
 OFF_UNIT_NATION     = 0x98c        # 🏳️ ID ประเทศ
 OFF_UNIT_INVUL      = 0x0E90       # 🛡️ สถานะอมตะ (Is Invulnerable - 0x0E90)
 OFF_UNIT_TYPE       = 0x80         # ✈️ Unit Type discriminator (0x80=1, 0x84=2 for Air; 0 for Ground)
+OFF_UNIT_SUBCLASS   = 0x0F68       # 🎯 Subclass Enum Flags (0x100=LT, 0x200=MT, 0x400=HT, 0x800=TD, 0x1000=AA)
+OFF_UNIT_SUBCLASS_MASK = 0x1F00
 OFF_UNIT_CLASS_PTR  = 0      # 🎯 Pointer ไปหาประเภทรถ (เช่น Light tank, Medium tank)
 
 OFF_UNIT_TYPE_PTR   = 0      # 🎯 Pointer ไปหาชนิด (เช่น exp_tank)

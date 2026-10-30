@@ -1035,6 +1035,7 @@ def _write_ground_subclass_persistence(subclass_off=0xF68, subclass_mask=0x1F00,
     try:
         os.makedirs(os.path.dirname(SUBCLASS_PERSISTENCE_PATH), exist_ok=True)
         doc = {
+            "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
             "subclass_off": int(subclass_off),
             "subclass_mask": int(subclass_mask),
             "source": source,
@@ -1074,12 +1075,14 @@ def _load_ground_subclass_persistence():
             return False
         subclass_off = int(doc.get("subclass_off", 0) or 0)
         subclass_mask = int(doc.get("subclass_mask", 0) or 0)
-        if subclass_off <= 0:
-            print("[!] Persistence warning: subclass ignored due to invalid offset")
+        if subclass_off < 0xE00 or subclass_off > 0x1000:
+            print(f"[!] Persistence warning: subclass offset {hex(subclass_off)} out of valid range (0xE00-0x1000), rejecting")
             return False
         GROUND_SUBCLASS_ENUM_OFF = subclass_off
         if subclass_mask > 0:
             GROUND_SUBCLASS_ENUM_MASK = subclass_mask
+        mul.OFF_UNIT_SUBCLASS = GROUND_SUBCLASS_ENUM_OFF
+        mul.OFF_UNIT_SUBCLASS_MASK = GROUND_SUBCLASS_ENUM_MASK
         print("[*] 📦 Loaded Ground Subclass Persistence")
         print(
             f"    off={hex(GROUND_SUBCLASS_ENUM_OFF)} | mask={hex(GROUND_SUBCLASS_ENUM_MASK)}"
@@ -1100,6 +1103,8 @@ if not _subclass_persistence_loaded:
     print("[*] 📦 Ground Subclass Persistence missing or invalid; falling back to verified default (0xf68, 0x1f00) and auto-syncing...")
     GROUND_SUBCLASS_ENUM_OFF = 0xF68
     GROUND_SUBCLASS_ENUM_MASK = 0x1F00
+    mul.OFF_UNIT_SUBCLASS = GROUND_SUBCLASS_ENUM_OFF
+    mul.OFF_UNIT_SUBCLASS_MASK = GROUND_SUBCLASS_ENUM_MASK
     _write_ground_subclass_persistence(GROUND_SUBCLASS_ENUM_OFF, GROUND_SUBCLASS_ENUM_MASK, source="radar_overlay_auto_fallback", updated_by_tool="radar_overlay", confidence=0.75)
 
 

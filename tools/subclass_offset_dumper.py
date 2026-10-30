@@ -3,6 +3,7 @@ import sys
 import struct
 import math
 import time
+from datetime import datetime
 import json
 import argparse
 
@@ -39,6 +40,7 @@ def read_u32(scanner, addr):
 
 def write_persistence(subclass_off, subclass_mask=0x1F00, confidence=0.95):
     doc = {
+        "updated_at": datetime.now().isoformat(),
         "subclass_off": int(subclass_off),
         "subclass_mask": int(subclass_mask),
         "source": "subclass_offset_dumper",
