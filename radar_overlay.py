@@ -278,8 +278,8 @@ COLOR_MISSILE_INFO_TEXT         = (255, 200, 80, 230)    # Missile info text
 MISSILE_SCAN_INTERVAL_S         = 0.10                   # Scan every 100ms
 MISSILE_WARNING_FLASH_HZ        = 3.0                    # Flash frequency
 OFFSCREEN_MISSILE_INDICATOR_MARGIN = 95.0               # Screen edge margin (avoids overlap with air indicator at 28px)
-MISSILE_TRACK_TIMEOUT_S         = 0.20                   # Persistence grace period to prevent blinking (~2 scan cycles: 0.20s)
-MISSILE_EXTRAPOLATION_MAX_S     = 0.15                   # Dead reckoning extrapolation max duration (0.15s stops ghost flying)
+MISSILE_TRACK_TIMEOUT_S         = 0.50                   # Persistence grace period to prevent blinking (~5 scan cycles: 0.50s)
+MISSILE_EXTRAPOLATION_MAX_S     = 0.35                   # Dead reckoning extrapolation max duration (0.35s bridges dropped scans)
 MISSILE_SMOOTH_LERP             = 0.45                   # Angular smoothing factor for edge indicator
 MISSILE_POS_EMA_ALPHA           = 0.35                   # EMA smoothing factor for missile position correction (0.35 = buttery smooth)
 MISSILE_VEL_EMA_ALPHA           = 0.45                   # EMA smoothing factor for missile velocity vector
@@ -8082,8 +8082,8 @@ class ESPOverlay(QOpenGLWidget):
                                 else:
                                     continue
 
-                            # 🚫 กรองข้าม entity ความเร็วผิดปกติ (เร็วเกิน 1800 m/s ไม่มีใน War Thunder หรือช้าเกินไป)
-                            if m.speed > 1800.0 or m.speed < 20.0:
+                            # 🚫 กรองข้าม entity ความเร็วผิดปกติ (เร็วเกิน 4500 m/s หรือช้ากว่า 2 m/s สำหรับลูกระเบิดช่วงปล่อยตัว)
+                            if m.speed > 4500.0 or m.speed < 2.0:
                                 continue
 
                             # 🚫 กรองข้าม Entity ID ผิดปกติ (EntityID < 32 เป็น engine internal dummy/anchor)
@@ -8289,17 +8289,17 @@ class ESPOverlay(QOpenGLWidget):
                         for ptr, tr in list(self.missile_tracks.items()):
                             if ptr not in current_scan_ptrs:
                                 tr['missed_scans'] = tr.get('missed_scans', 0) + 1
-                                # หายไป 2 รอบสแกนติดกัน (~160ms) หรือเกิน Timeout -> ลบทันที ป้องกัน Ghosting
-                                if tr['missed_scans'] >= 2 or (curr_t - tr.get('last_meas_t', tr.get('last_seen', curr_t))) > MISSILE_TRACK_TIMEOUT_S:
+                                # หายไป 4 รอบสแกนติดกัน (~400ms) หรือเกิน Timeout -> ลบทันที ป้องกัน Ghosting
+                                if tr['missed_scans'] >= 4 or (curr_t - tr.get('last_meas_t', tr.get('last_seen', curr_t))) > MISSILE_TRACK_TIMEOUT_S:
                                     del self.missile_tracks[ptr]
                             else:
                                 tr['missed_scans'] = 0
 
-                    # Purge stale missile tracks (grace period exceeded or missed scans >= 2)
+                    # Purge stale missile tracks (grace period exceeded or missed scans >= 4)
                     stale_ptrs = [
                         ptr for ptr, tr in self.missile_tracks.items()
                         if (curr_t - tr.get('last_meas_t', tr.get('last_seen', 0.0))) > MISSILE_TRACK_TIMEOUT_S
-                        or tr.get('missed_scans', 0) >= 2
+                        or tr.get('missed_scans', 0) >= 4
                     ]
                     for ptr in stale_ptrs:
                         del self.missile_tracks[ptr]
@@ -8332,7 +8332,7 @@ class ESPOverlay(QOpenGLWidget):
 
                         # ตรวจสอบขีดจำกัดเวลา Timeout และ Missed Scans
                         time_since_meas = curr_t - tr.get('last_meas_t', curr_t)
-                        if time_since_meas > MISSILE_TRACK_TIMEOUT_S or tr.get('missed_scans', 0) >= 2:
+                        if time_since_meas > MISSILE_TRACK_TIMEOUT_S or tr.get('missed_scans', 0) >= 4:
                             del self.missile_tracks[ptr]
                             continue
 
