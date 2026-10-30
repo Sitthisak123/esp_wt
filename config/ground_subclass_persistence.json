@@ -1,5 +1,5 @@
 {
-  "subclass_off": 4160,
+  "subclass_off": 3944,
   "subclass_mask": 7936,
   "source": "subclass_offset_dumper",
   "updated_by_tool": "subclass_offset_dumper",
@@ -8,7 +8,7 @@
   "build_fingerprint": {
     "path": "/home/xda-7/MyGames/WarThunder/linux64/aces",
     "size": 180341376,
-    "mtime_ns": 1793094462000000000
+    "mtime_ns": 1793176862000000000
   },
   "layout": {
     "0x100": "LIGHT_TANK",

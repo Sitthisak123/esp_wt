@@ -555,7 +555,7 @@ BALLISTIC_VEL_RANGE_Y_OFF = 0x2148
 BALLISTIC_PERSISTENCE_PATH = os.path.join("config", "ballistic_layout_persistence.json")
 BBOX_PERSISTENCE_PATH = os.path.join("config", "unit_bbox_persistence.json")
 SUBCLASS_PERSISTENCE_PATH = os.path.join("config", "ground_subclass_persistence.json")
-GROUND_SUBCLASS_ENUM_OFF = 0xF88
+GROUND_SUBCLASS_ENUM_OFF = 0xF68
 GROUND_SUBCLASS_ENUM_MASK = 0x1F00
 VIEW_CANDIDATE_PERSISTENCE_PATH = os.path.join("config", "view_matrix_candidate_persistence.json")
 
@@ -1031,7 +1031,7 @@ if not _bbox_persistence_loaded:
 
 
 
-def _write_ground_subclass_persistence(subclass_off=0xF88, subclass_mask=0x1F00, source="radar_overlay_auto_fallback", updated_by_tool="radar_overlay", confidence=0.75):
+def _write_ground_subclass_persistence(subclass_off=0xF68, subclass_mask=0x1F00, source="radar_overlay_auto_fallback", updated_by_tool="radar_overlay", confidence=0.75):
     try:
         os.makedirs(os.path.dirname(SUBCLASS_PERSISTENCE_PATH), exist_ok=True)
         doc = {
@@ -1097,8 +1097,8 @@ def _load_ground_subclass_persistence():
 
 _subclass_persistence_loaded = _load_ground_subclass_persistence()
 if not _subclass_persistence_loaded:
-    print("[*] 📦 Ground Subclass Persistence missing or invalid; falling back to verified default (0xf88, 0x1f00) and auto-syncing...")
-    GROUND_SUBCLASS_ENUM_OFF = 0xF88
+    print("[*] 📦 Ground Subclass Persistence missing or invalid; falling back to verified default (0xf68, 0x1f00) and auto-syncing...")
+    GROUND_SUBCLASS_ENUM_OFF = 0xF68
     GROUND_SUBCLASS_ENUM_MASK = 0x1F00
     _write_ground_subclass_persistence(GROUND_SUBCLASS_ENUM_OFF, GROUND_SUBCLASS_ENUM_MASK, source="radar_overlay_auto_fallback", updated_by_tool="radar_overlay", confidence=0.75)
 
@@ -1601,7 +1601,7 @@ def _is_boat_like(family_name, profile_tag, profile_path, unit_key="", name_key=
 
 
 if "GROUND_SUBCLASS_ENUM_OFF" not in globals() or GROUND_SUBCLASS_ENUM_OFF == 0:
-    GROUND_SUBCLASS_ENUM_OFF = 0xF88
+    GROUND_SUBCLASS_ENUM_OFF = 0xF68
 if "GROUND_SUBCLASS_ENUM_MASK" not in globals() or GROUND_SUBCLASS_ENUM_MASK == 0:
     GROUND_SUBCLASS_ENUM_MASK = 0x1F00
 
@@ -1742,7 +1742,17 @@ def _resolve_unit_family_enum(family_name, profile_tag, profile_path, unit_key, 
     if "heavy_tank" in token:
         return UNIT_FAMILY_GROUND_HEAVY_TANK
     if "tank" in token:
+        pragmatic_code = _match_pragmatic_unit_family_code(family_tag, token)
+        if pragmatic_code:
+            family_from_code = _unit_family_from_code(pragmatic_code)
+            if family_from_code != UNIT_FAMILY_UNKNOWN:
+                return family_from_code
         return UNIT_FAMILY_GROUND_MEDIUM_TANK
+    pragmatic_code = _match_pragmatic_unit_family_code(family_tag, token)
+    if pragmatic_code:
+        family_from_code = _unit_family_from_code(pragmatic_code)
+        if family_from_code != UNIT_FAMILY_UNKNOWN:
+            return family_from_code
     if not is_air:
         return UNIT_FAMILY_GROUND_MEDIUM_TANK
     return UNIT_FAMILY_UNKNOWN
@@ -1911,6 +1921,11 @@ def _draw_unit_class_icon(painter, center_x, center_y, unit_family, size, is_rec
         painter.drawPolygon(poly)
         return
     
+    # ✈️ All line-based icons (Air, Ship, and Unknown fallback)
+    pen_width = max(2, int(size * 0.13))
+    painter.setPen(QPen(color, pen_width, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    painter.setBrush(Qt.NoBrush)
+
     if unit_family == UNIT_FAMILY_SHIP_BOAT:
         painter.drawLine(int(center_x - half), int(center_y + 2), int(center_x + half), int(center_y + 2))
         painter.drawLine(int(center_x - half + 4), int(center_y + 2), int(center_x - 1), int(center_y - 4))
@@ -1956,6 +1971,7 @@ def _draw_unit_class_icon(painter, center_x, center_y, unit_family, size, is_rec
         return
 
     if unit_family == UNIT_FAMILY_AIR_HELICOPTER:
+        painter.setBrush(color)
         painter.drawEllipse(int(center_x - 5), int(center_y - 3), 10, 6)
         painter.drawLine(int(center_x), int(center_y - 8), int(center_x), int(center_y - 2))
         painter.drawLine(int(center_x - half), int(center_y - 10), int(center_x + half), int(center_y - 10))

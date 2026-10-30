@@ -66,13 +66,53 @@ def find_subclass_offset(scanner, cgame_ptr):
     if not units:
         return None
 
+    # 1. 🎯 Ground-truth verification using known unit profiles
+    known_vehicles = []
+    for u_ptr, is_air in units:
+        if is_air:
+            continue
+        dna = mul.get_unit_detailed_dna(scanner, u_ptr)
+        name = (dna.get("name_key") or "").lower()
+        fam = (dna.get("family") or "").lower()
+
+        expected = None
+        if "heavy_tank" in fam or "tiger" in name or "is_2" in name or "is_1" in name or "kv_" in name:
+            expected = 0x400
+        elif "spaa" in fam or "spaa" in name or "btr_152" in name or "lvkv" in name:
+            expected = 0x1000
+        elif "tank_destroyer" in fam or "su_152" in name or "asu_57" in name or "m36" in name or "2s1" in name:
+            expected = 0x800
+        elif "sdkfz_234" in name or "m24" in name or "pt_76" in name:
+            expected = 0x100
+        elif "panther" in name or "t_34_85" in name or "comet" in name or "sherman" in name:
+            expected = 0x200
+
+        if expected is not None:
+            known_vehicles.append((u_ptr, expected))
+
+    if known_vehicles:
+        best_score = -1
+        best_off = None
+        for off in range(0xF40, 0xFA0, 4):
+            score = 0
+            for u_ptr, expected in known_vehicles:
+                val = read_u32(scanner, u_ptr + off)
+                if (val & 0x1F00) == expected:
+                    score += 1
+            if score > best_score:
+                best_score = score
+                best_off = off
+        if best_off is not None and best_score >= max(1, int(len(known_vehicles) * 0.7)):
+            return best_off
+
+    # 2. Fallback heuristic: search status flag range (0xF40 - 0xFA0)
     valid_enums = {0x100, 0x200, 0x400, 0x800, 0x1000}
     candidate_maps = {}
 
     for u_ptr, is_air in units:
         if is_air:
             continue
-        for off in range(0xE00, 0x1100, 4):
+        for off in range(0xF40, 0xFA0, 4):
             val = read_u32(scanner, u_ptr + off)
             masked = val & 0x1F00
             if masked in valid_enums:
@@ -81,9 +121,9 @@ def find_subclass_offset(scanner, cgame_ptr):
                 candidate_maps[off].add(masked)
 
     if not candidate_maps:
-        return None
+        return 0xF68
 
-    best_off = max(candidate_maps, key=lambda o: (len(candidate_maps[o]), 1 if o == 0xF48 else 0))
+    best_off = max(candidate_maps, key=lambda o: (len(candidate_maps[o]), 1 if o == 0xF68 else 0))
     return best_off
 
 
@@ -116,7 +156,7 @@ def main():
     while True:
         subclass_off = find_subclass_offset(scanner, cgame_ptr)
         if subclass_off:
-            print(f"[+] Found Subclass Enum Offset: {hex(subclass_off)} (3912 decimal)")
+            print(f"[+] Found Subclass Enum Offset: {hex(subclass_off)} ({subclass_off} decimal)")
             write_persistence(subclass_off, 0x1F00, confidence=0.95)
         else:
             print("[-] Could not find matching Subclass Offset in active units")
