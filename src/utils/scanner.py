@@ -307,7 +307,7 @@ def _load_ecs_persistence():
         return {
             "ecs_mgr_off": int(data.get("ecs_mgr_off", 0)),
             "ecs_node_off": int(data.get("ecs_node_off", 0x178)),
-            "ecs_class_off": int(data.get("ecs_class_off", 0x4a8)),
+            "ecs_class_off": int(data.get("ecs_class_off", 0x570)),
             "source": data.get("source") or "persisted",
             "updated_by_tool": data.get("updated_by_tool", "unknown"),
             "confidence": float(data.get("confidence", 0.0) or 0.0),
@@ -325,7 +325,7 @@ def _write_ecs_persistence(ecs_mgr_off, source, updated_by_tool, confidence=0.98
             "updated_at": __import__("datetime").datetime.now().isoformat(),
             "ecs_mgr_off": int(ecs_mgr_off),
             "ecs_node_off": int(getattr(mul, "OFF_ECS_NODE_TABLE", 0x178)),
-            "ecs_class_off": int(getattr(mul, "OFF_ECS_CLASS_TABLE", 0x4a8)),
+            "ecs_class_off": int(getattr(mul, "OFF_ECS_CLASS_TABLE", 0x570)),
             "source": source,
             "updated_by_tool": updated_by_tool,
             "confidence": float(confidence),
@@ -976,6 +976,7 @@ def init_dynamic_offsets(scanner, base_address):
                 if node_bytes and any(b != 0 for b in node_bytes):
                     ecs_ok = True
                     mul.OFF_ECS_MANAGER = p_off
+                    mul.OFF_ECS_CLASS_TABLE = int(ecs_persistence.get("ecs_class_off", getattr(mul, "OFF_ECS_CLASS_TABLE", 0x570)))
                     print(f"  [+] ✅ OVERRIDE! ECS Manager from persistence = {hex(mul.OFF_ECS_MANAGER)} (tool:{ecs_persistence.get('updated_by_tool', 'scanner')} conf:{ecs_persistence.get('confidence', 0.98):.2f})")
 
     # 1. Check verified candidate offsets

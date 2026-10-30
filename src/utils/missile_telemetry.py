@@ -338,7 +338,7 @@ class RawECSScanner:
         # Valid flight motion is already checked by speed >= 10.0 and coordinates.
         if state > 32:
             return "REJECTED", "STATE_OVER_32"
-        if eid == 0 or eid > 50_000_000:
+        if eid == 0 or eid > 1_000_000_000:
             return "REJECTED", "EID_OUT_OF_RANGE"
         if not name:
             return "REJECTED", "NO_BLK_WEAPON_NAME"

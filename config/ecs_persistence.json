@@ -2,7 +2,7 @@
   "updated_at": "2026-10-28T19:04:20.169988",
   "ecs_mgr_off": 147819424,
   "ecs_node_off": 376,
-  "ecs_class_off": 1512,
+  "ecs_class_off": 1392,
   "source": "scanner_dynamic_discovery",
   "updated_by_tool": "scanner",
   "confidence": 0.98,

@@ -8577,9 +8577,11 @@ class ESPOverlay(QOpenGLWidget):
                             # 🎯 REAL-TIME WEAPON NAME & PROFILE (per FrameSnapshot)
                             w_profile = getattr(m, 'profile', '') or tr.get('weapon_profile', '')
                             prof_badge = f" [{w_profile}]" if w_profile else ""
-                            is_bomb = any(k in (m.name or "").lower() for k in ("bomb", "fab", "ofab", "kab", "gbu", "betab", "mk_8", "mk8")) or "bomb" in w_profile.lower()
+                            is_bomb = any(k in (m.name or "").lower() for k in ("bomb", "fab", "ofab", "kab", "gbu", "betab", "mk_8", "mk8", "mk7", "mk82", "mk83", "mk84", "mk77", "500lb", "1000lb", "250lb", "2000lb", "750lb", "jdam")) or "bomb" in w_profile.lower()
+                            is_rocket = (w_profile == "ROCKET") or any(k in (m.name or "").lower() for k in ("s_8", "s_13", "s_24", "s_25", "hvar", "zuni", "hydra", "ffar", "sneb", "m270", "9k79", "9k58", "uragan")) or ("s_5" in (m.name or "").lower() and "us_5" not in (m.name or "").lower())
                             icon = "💣" if is_bomb else "🚀"
-                            short_name = f"{icon} {'Bomb' if is_bomb else 'Missile'}{prof_badge}"
+                            type_title = 'Bomb' if is_bomb else ('Rocket' if is_rocket else 'Missile')
+                            short_name = f"{icon} {type_title}{prof_badge}"
                             if m.name:
                                 clean_name = m.name.split('^')[-1].replace('.blk','').replace('_default','')
                                 short_name = f"{icon} {clean_name}{prof_badge}"

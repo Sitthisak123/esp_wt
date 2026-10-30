@@ -25,7 +25,7 @@ except Exception:
 # ====================================================================
 OFF_ECS_MANAGER    = getattr(mul, 'OFF_ECS_MANAGER', 0x8ccd918)
 OFF_ECS_NODE_TABLE = getattr(mul, 'OFF_ECS_NODE_TABLE', 0x178)
-OFF_ECS_CLASS_TABLE= getattr(mul, 'OFF_ECS_CLASS_TABLE', 0x5E8)
+OFF_ECS_CLASS_TABLE= getattr(mul, 'OFF_ECS_CLASS_TABLE', 0x570)
 OFF_PROJ_LIST      = getattr(mul, 'OFF_PROJ_LIST', 0xac02ab8)
 
 OFF_RKT_ENTITY_ID  = getattr(mul, 'OFF_RKT_ENTITY_ID', 0x40)
@@ -95,18 +95,21 @@ COUNTERMEASURE_KEYWORDS = (
 )
 
 WEAPON_NAME_KEYWORDS = (
-    "missile", "rocket", "aim", "sam", "agm", "r_", "aam",
+    "missile", "rocket", "aim", "sam", "agm", "aam",
+    "r_27", "r_73", "r_60", "r_77", "r_23", "r_24", "r_13", "r_3s", "r_40", "r_3r", "r_530",
     "bomb", "fab", "ofab", "kab", "gbu", "betab", "mk_", "rbk",
     "s_8", "s_5", "s_13", "s_24", "s_25", "hvar", "zuni", "hydra",
     "ffar", "sneb", "sc_", "sd_", "pc_", "an_m", "type_9", "wgr",
-    "torpedo", "atgm",
+    "torpedo", "atgm", "500lb", "1000lb", "250lb", "2000lb", "750lb",
+    "mk82", "mk83", "mk84", "mk77", "aster",
 )
 
 RAW_WEAPON_BYTE_KEYWORDS = (
-    b"aim_", b"rocket", b"missile", b".blk", b"sam_", b"agm_", b"r_",
+    b"aim_", b"rocket", b"missile", b".blk", b"sam_", b"agm_",
+    b"r_27", b"r_73", b"r_60", b"r_77", b"r_23", b"r_24", b"r_13", b"r_3s", b"r_40",
     b"bomb", b"fab_", b"kab_", b"gbu_", b"s_8", b"s_5", b"s_13", b"s_24",
     b"hvar", b"zuni", b"hydra", b"sneb", b"sc_", b"sd_", b"betab", b"mk_",
-    b"ffar", b"rbk", b"an_m", b"atgm",
+    b"ffar", b"rbk", b"an_m", b"atgm", b"500lb", b"1000lb", b"250lb", b"2000lb",
 )
 
 def _is_valid_vec3(v):
@@ -142,20 +145,23 @@ def _is_valid_missile_motion(pos, vel):
 def classify_seeker_type(wep_name: str) -> str:
     """ระบุชนิดหัวค้นหาเป้าหมาย (Weapon Profile) จากชื่ออาวุธแบบ Real-time"""
     w = (wep_name or "").lower()
-    if any(k in w for k in ("aim_7", "r_27r", "r_27er", "r_23r", "r_24r", "super_530", "aspide", "skyflash")):
+    if any(k in w for k in ("aim_7", "aim7", "r_27r", "r_27er", "r27r", "r27er", "r_23r", "r_24r", "super_530", "aspide", "skyflash")):
         return "SARH"
-    if any(k in w for k in ("aim_120", "r_77", "mica", "aam_4", "pl_12", "derby", "phoenix", "aim_54")):
+    if any(k in w for k in ("aim_120", "aim120", "r_77", "r77", "mica", "aam_4", "aam4", "pl_12", "pl12", "sd_10", "sd10", "derby", "phoenix", "aim_54", "aim54", "aster_30", "aster30", "asm_3", "asm3")):
         return "ARH"
-    if any(k in w for k in ("aim_9", "r_60", "r_73", "magic", "pl_5", "pl_7", "sraam", "strela", "mistral", "ty_90", "stinger", "igla", "9m39", "9m38")):
+    if any(k in w for k in ("aim_9", "aim9", "r_60", "r60", "r_73", "r73", "magic", "pl_5", "pl5", "pl_7", "pl7", "pl_8", "pl8", "pl_9", "pl9", "pl_10", "pl10", "sraam", "strela", "mistral", "ty_90", "stinger", "igla", "9m39", "9m38")):
         return "IR"
     if any(k in w for k in ("roland", "adats", "9m311", "vt_1", "vt1", "starstreak", "hellfire", "vikhr", "mim146", "mim-146", "pantsir", "tor", "9m331")):
         return "SACLOS"
-    if any(k in w for k in ("gbu", "kab", "walleye")):
+    if any(k in w for k in ("gbu", "kab", "walleye", "jdam", "ls_6", "ls6")):
         return "GUIDED BOMB"
-    if any(k in w for k in ("bomb", "fab", "ofab", "betab", "mk_8", "mk8", "sc_", "sd_", "pc_", "rbk", "an_m")):
+    # Check bombs before unguided rockets to avoid 'us_500lb' matching 's_5'
+    if any(k in w for k in ("bomb", "fab", "ofab", "betab", "mk_8", "mk8", "mk7", "mk82", "mk83", "mk84", "mk77", "sc_", "sd_", "pc_", "rbk", "an_m", "500lb", "1000lb", "250lb", "2000lb", "750lb")):
         return "BOMB"
-    if any(k in w for k in ("s_8", "s_5", "s_13", "s_24", "s_25", "hvar", "zuni", "hydra", "ffar", "sneb", "wgr", "m8", "rbs", "rs_")):
+    if any(k in w for k in ("s_8", "s_13", "s_24", "s_25", "hvar", "zuni", "hydra", "ffar", "sneb", "wgr", "m8", "rbs", "rs_", "m270", "9k79", "9k58", "uragan")) or ("s_5" in w and "us_5" not in w):
         return "ROCKET"
+    if any(k in w for k in ("kh_31p", "kh31p", "kh_58", "kh58", "agm_88", "agm88", "ld_10", "ld10")):
+        return "ARM"
     if any(k in w for k in ("agm_65", "kh_29", "pars", "spike", "q-5")):
         return "TV/IIR"
     return "GUIDED"
@@ -219,7 +225,7 @@ class MissileScanner:
         self._entity_id_cache = {}
         self._active_entries = {}  # sl -> last_seen_t (auto-decay after 30s)
         self._scan_counter = 0
-        self._fast_selectors = (108, 180, 336)
+        self._fast_selectors = (108, 109, 110, 112, 133, 142, 177, 183, 233, 240, 314, 315, 372, 391, 416)
         self.ecs_state = "INITIALIZING"
         self.ecs_working = False
         self.ecs_matched_selector = None
@@ -332,7 +338,7 @@ class MissileScanner:
             fast_sublists = set(self._active_entries.keys())
             class_t = self._class_table
             if not _is_valid_ptr(class_t):
-                for c_off in (0x4a8, 0x5e8, OFF_ECS_CLASS_TABLE):
+                for c_off in (0x570, 0x5e8, OFF_ECS_CLASS_TABLE, 0x4a8):
                     cand_c = _rp(scanner, mgr + c_off)
                     if _is_valid_ptr(cand_c) and cand_c != node_t:
                         class_t = cand_c
@@ -412,12 +418,12 @@ class MissileScanner:
                         if capacity == 0 or count > capacity or capacity > 8192:
                             continue
 
-                        # Fast EID check: Node storage offset +0x00 is entity_id (dynamic projectiles: 32 <= eid < 50_000_000)
+                        # Fast EID check: Node storage offset +0x00 is entity_id (dynamic projectiles: 32 <= eid <= 1_000_000_000)
                         sample = scanner.read_mem(storage, 8)
                         if not sample:
                             continue
                         eid_head = struct.unpack_from("<I", sample, 0)[0]
-                        if eid_head < 32 or eid_head > 50_000_000:
+                        if eid_head < 32 or eid_head > 1_000_000_000:
                             continue  # Skip buildings, hangar scenery, and static map meshes!
 
                         read_bytes = min(max(capacity * 64, 2048), 65536)
@@ -496,12 +502,12 @@ class MissileScanner:
             for e_off in (0x30, 0x38, 0x34, 0x28, 0x20, 0x48, 0x18, 0x10):
                 if len(header) >= e_off + 4:
                     cand_eid = struct.unpack_from("<I", header, e_off)[0]
-                    if 32 <= cand_eid <= 50_000_000:
+                    if 32 <= cand_eid <= 1_000_000_000:
                         eid = cand_eid
                         break
 
         # Persistent Entity ID cache to bridge transient zero readings
-        if 32 <= eid <= 50_000_000:
+        if 32 <= eid <= 1_000_000_000:
             if len(self._entity_id_cache) > 1000:
                 self._entity_id_cache.clear()
             self._entity_id_cache[ptr] = eid
@@ -518,11 +524,11 @@ class MissileScanner:
                     break
         
         # 🛡️ VALIDATION: Filter out fake/garbage entities and non-rocket objects
-        # 1. Entity ID: Active projectile IDs are normal positive integers (< 50,000,000).
-        # Dynamic match projectiles have IDs >= 32. Rejects 1..31 (engine root/internal nodes, e.g. EntityID 7)
-        # and ASCII string garbage (e.g. 1802396020 = "tblk").
+        # 1. Entity ID: Active projectile IDs are normal positive integers (<= 1,000,000,000).
+        # Dynamic match projectiles have IDs >= 32 (Dagor dynamic replicated entities have bit 26 set: ~67M+).
+        # Rejects 1..31 (engine root/internal nodes, e.g. EntityID 7) and ASCII string garbage (e.g. 1802396020 = "tblk").
         # If eid == 0 (e.g. from proj list), it will be synthesized once weapon name is validated below.
-        if eid != 0 and (eid < 32 or eid > 50_000_000):
+        if eid != 0 and (eid < 32 or eid > 1_000_000_000):
             return None
 
         # 2. State: In-flight missiles typically have states 0..11.
