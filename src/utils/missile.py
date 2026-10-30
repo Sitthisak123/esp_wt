@@ -198,6 +198,7 @@ class MissileScanner:
         self._initialized = False
         self._name_cache = {}
         self._props_name_cache = {}
+        self._entity_name_cache = {}
         self._active_entries = set()
         self._scan_counter = 0
         self._fast_selectors = (108, 180, 336)
@@ -209,6 +210,7 @@ class MissileScanner:
         """Reset weapon name and props caches (called on match change)"""
         self._name_cache.clear()
         self._props_name_cache.clear()
+        self._entity_name_cache.clear()
         self._active_entries.clear()
         self._node_table = 0
         self._mgr_ptr = 0
@@ -517,92 +519,92 @@ class MissileScanner:
             guid = 0
         
         # Resolve weapon definition name
-        # Caching by props (the static weapon definition pointer in Dagor Engine) guarantees that
-        # when entity memory ptr is recycled for a newly dropped flare/chaff, it will NEVER inherit the old missile name!
-        props = 0
-        for poff in (OFF_RKT_PROPS, 0x710, 0x700, 0x6c8, 0x690, 0x6a0, 0x620):
-            if len(header) >= poff + 8:
-                p_cand = struct.unpack_from("<Q", header, poff)[0]
-                if _is_valid_ptr(p_cand) and (p_cand & 7 == 0):
-                    props = p_cand
-                    break
-        name = ""
-        
-        # Priority A: props pointer
-        if _is_valid_ptr(props):
-            cached_n = self._props_name_cache.get(props)
-            if cached_n and cached_n not in ("guided_missile.blk", "missile.blk"):
-                name = cached_n
-            else:
-                found_cm = False
-                cand_name = ""
-                for poff in (0x28, 0x50, 0x58, 0x10):
-                    n_ptr = _rp(scanner, props + poff)
-                    if _is_valid_ptr(n_ptr):
-                        s = _rstr(scanner, n_ptr)
-                        if not s:
-                            continue
-                        s_lower = s.lower()
-                        # 🚫 คัดทิ้งเป้าลวง/แฟลร์ทันที 100% ถ้าพบคำใน COUNTERMEASURE_KEYWORDS
-                        if any(ign in s_lower for ign in COUNTERMEASURE_KEYWORDS):
-                            found_cm = True
-                            break
-                        # ตรวจหาชื่อไฟล์ .blk หรือคีย์เวิร์ดอาวุธจรวด/ขีปนาวุธ/ลูกระเบิด
-                        if not cand_name:
-                            if s.endswith(".blk") or any(k in s_lower for k in ("missile", "rocket", "aim", "sam", "agm", "r_", "aam", "bomb", "fab", "ofab", "kab", "gbu", "betab", "mk_")):
-                                clean_s = s.split("/")[-1].split("\\")[-1]
-                                cand_name = clean_s
-                
-                if found_cm:
-                    return None
-                
-                if cand_name:
-                    name = cand_name
-                    if len(self._props_name_cache) > 500:
-                        self._props_name_cache.clear()
-                    self._props_name_cache[props] = name
-        
-        # Priority B: Component Weapon pointers (+0x420, +0x440)
-        if not name:
-            for coff in (0x420, 0x440):
-                if len(header) >= coff + 8:
-                    comp_p = struct.unpack_from("<Q", header, coff)[0]
-                    if _is_valid_ptr(comp_p) and (comp_p & 7 == 0):
-                        s = scanner.read_mem(comp_p + 0x08, 48)
-                        if s:
-                            raw_str = s.split(b"\x00")[0].split(b"*")[0].decode("utf-8", errors="ignore").strip()
-                            if any(ign in raw_str.lower() for ign in COUNTERMEASURE_KEYWORDS):
-                                return None
-                            if any(k in raw_str.lower() for k in ("missile", "rocket", "sam", "aim", "agm", "r_", "aam", "bomb", "fab", "ofab", "kab", "gbu", "betab", "mk_")):
-                                name = raw_str + ".blk" if not raw_str.endswith(".blk") else raw_str
-                                break
-
-        # Priority C: Raw Header strings (+0x230, +0x240, +0x380)
-        if not name:
-            for soff in (0x230, 0x240, 0x380):
-                if len(header) >= soff + 40:
-                    s_bytes = header[soff : soff + 40]
-                    for kw in (b"aim_", b"rocket", b"missile", b".blk", b"sam_", b"agm_", b"r_", b"bomb", b"fab_", b"kab_", b"gbu_"):
-                        if kw in s_bytes:
-                            raw_str = s_bytes.split(b"\x00")[0].decode("utf-8", errors="ignore").strip()
-                            if raw_str and not any(ign in raw_str.lower() for ign in COUNTERMEASURE_KEYWORDS):
-                                name = raw_str
-                                break
-                    if name:
+        # Caching by (ptr, eid) ensures that once a flying projectile (bomb/rocket) resolves its name,
+        # it never blinks due to transient memory read dropouts.
+        cached_entity_name = self._entity_name_cache.get((ptr, eid))
+        if cached_entity_name:
+            name = cached_entity_name
+        else:
+            props = 0
+            for poff in (OFF_RKT_PROPS, 0x710, 0x700, 0x6c8, 0x690, 0x6a0, 0x620):
+                if len(header) >= poff + 8:
+                    p_cand = struct.unpack_from("<Q", header, poff)[0]
+                    if _is_valid_ptr(p_cand) and (p_cand & 7 == 0):
+                        props = p_cand
                         break
+            name = ""
+            
+            # Priority A: props pointer
+            if _is_valid_ptr(props):
+                cached_n = self._props_name_cache.get(props)
+                if cached_n and cached_n not in ("guided_missile.blk", "missile.blk"):
+                    name = cached_n
+                else:
+                    found_cm = False
+                    cand_name = ""
+                    for poff in (0x28, 0x50, 0x58, 0x10):
+                        n_ptr = _rp(scanner, props + poff)
+                        if _is_valid_ptr(n_ptr):
+                            s = _rstr(scanner, n_ptr)
+                            if not s:
+                                continue
+                            s_lower = s.lower()
+                            # 🚫 คัดทิ้งเป้าลวง/แฟลร์ทันที 100% ถ้าพบคำใน COUNTERMEASURE_KEYWORDS
+                            if any(ign in s_lower for ign in COUNTERMEASURE_KEYWORDS):
+                                found_cm = True
+                                break
+                            # ตรวจหาชื่อไฟล์ .blk หรือคีย์เวิร์ดอาวุธจรวด/ขีปนาวุธ/ลูกระเบิด
+                            if not cand_name:
+                                if s.endswith(".blk") or any(k in s_lower for k in ("missile", "rocket", "aim", "sam", "agm", "r_", "aam", "bomb", "fab", "ofab", "kab", "gbu", "betab", "mk_")):
+                                    clean_s = s.split("/")[-1].split("\\")[-1]
+                                    cand_name = clean_s
+                    
+                    if found_cm:
+                        return None
+                    
+                    if cand_name:
+                        name = cand_name
+                        if len(self._props_name_cache) > 500:
+                            self._props_name_cache.clear()
+                        self._props_name_cache[props] = name
+            
+            # Priority B: Component Weapon pointers (+0x420, +0x440)
+            if not name:
+                for coff in (0x420, 0x440):
+                    if len(header) >= coff + 8:
+                        comp_p = struct.unpack_from("<Q", header, coff)[0]
+                        if _is_valid_ptr(comp_p) and (comp_p & 7 == 0):
+                            s = scanner.read_mem(comp_p + 0x08, 48)
+                            if s:
+                                raw_str = s.split(b"\x00")[0].split(b"*")[0].decode("utf-8", errors="ignore").strip()
+                                if any(ign in raw_str.lower() for ign in COUNTERMEASURE_KEYWORDS):
+                                    return None
+                                if raw_str.lower().endswith(".blk") or any(k in raw_str.lower() for k in ("missile", "rocket", "sam", "aim", "agm", "r_", "aam", "bomb", "fab", "ofab", "kab", "gbu", "betab", "mk_")):
+                                    name = raw_str + ".blk" if not raw_str.endswith(".blk") else raw_str
+                                    break
 
-        # Priority D: Fallback name for SAM / SPAA / Enemy missiles without string
-        # 🛡️ STRICT ANTI-GHOSTING RULES:
-        # Priority D: Fallback name ONLY for real guided missiles (with valid guidance struct)
-        # 🛡️ STRICT ANTI-GHOSTING RULES:
-        # All real unguided rockets (S-8, Hydra, Tiny Tim, etc.) HAVE proper .blk names in memory.
-        # If an entity has NO weapon string in memory AND NO guidance struct:
-        # It is an internal engine dummy node, particle emitter, debris, or memory garbage -> REJECT!
-        # if not name:
-        #     if speed > 100.0 and state in (0, 1, 2, 3) and _is_valid_ptr(guid):
-        #         name = "guided_missile.blk"
-        #     else:
-        #         return None
+            # Priority C: Raw Header strings (+0x230, +0x240, +0x380)
+            if not name:
+                for soff in (0x230, 0x240, 0x380):
+                    if len(header) >= soff + 40:
+                        s_bytes = header[soff : soff + 40]
+                        for kw in (b"aim_", b"rocket", b"missile", b".blk", b"sam_", b"agm_", b"r_", b"bomb", b"fab_", b"kab_", b"gbu_"):
+                            if kw in s_bytes:
+                                raw_str = s_bytes.split(b"\x00")[0].decode("utf-8", errors="ignore").strip()
+                                if raw_str and not any(ign in raw_str.lower() for ign in COUNTERMEASURE_KEYWORDS):
+                                    name = raw_str
+                                    break
+                        if name:
+                            break
+
+            if name:
+                if len(self._entity_name_cache) > 1000:
+                    self._entity_name_cache.clear()
+                self._entity_name_cache[(ptr, eid)] = name
+
+        # 🛡️ STRICT ANTI-GHOSTING: Reject dummy nodes/debris/particles that have NO weapon string
+        if not name:
+            return None
         
         # 🚫 FINAL SAFETY FILTER: Ensure no countermeasure name ever passes through
         name_lower = name.lower()

@@ -8056,7 +8056,10 @@ class ESPOverlay(QOpenGLWidget):
                         # Update missile tracks with new scan result
                         for m in result:
                             if not m.name or m.name == "":
-                                continue
+                                if m.ptr in self.missile_tracks and self.missile_tracks[m.ptr].get('weapon_name'):
+                                    m.name = self.missile_tracks[m.ptr]['weapon_name']
+                                else:
+                                    continue
 
                             # 🚫 กรองข้าม entity ความเร็วผิดปกติ (เร็วเกิน 1800 m/s ไม่มีใน War Thunder หรือช้าเกินไป)
                             if m.speed > 1800.0 or m.speed < 20.0:
