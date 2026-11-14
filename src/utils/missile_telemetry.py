@@ -202,7 +202,7 @@ class RawECSScanner:
         eid = struct.unpack_from("<I", header, eid_off)[0] if len(header) >= eid_off + 4 else 0
         if not eid and len(header) >= 0x34:
             eid = struct.unpack_from("<I", header, 0x30)[0]
-        phase_off = getattr(mul, 'OFF_RKT_PHASE', 0x498)
+        phase_off = getattr(mul, 'OFF_RKT_PHASE', 0x4c0)
         phase = struct.unpack_from("<I", header, phase_off)[0] if len(header) >= phase_off + 4 else 0
         det_off = getattr(mul, 'OFF_RKT_DETONATED', 0x420)
         detonated = struct.unpack_from("<I", header, det_off)[0] if len(header) >= det_off + 4 else 0
@@ -334,7 +334,9 @@ class RawECSScanner:
             return "REJECTED", "SPEED_TOO_LOW_BELOW_10MS"
         if spd > 4500.0:
             return "REJECTED", "SPEED_EXCESSIVE_OVER_4500MS"
-        # Note: 0x420 is flight timer/component pointer and 0x498 is component pointer.
+        if phase == 6:
+            return "REJECTED", "PHASE_TERMINATED_6"
+        # Note: 0x420 is flight timer/component pointer and 0x4c0 is projectile phase (6 = terminated).
         # Valid flight motion is already checked by speed >= 10.0 and coordinates.
         if state > 32:
             return "REJECTED", "STATE_OVER_32"

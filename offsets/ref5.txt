@@ -248,3 +248,405 @@ namespace WarThunder.SdkGenerated
         }
     }
 }
+
+===============================================================================================
+
+
+Dumped by WTOPS/DEV aka monkrel.cc - I think, you know it
+ 
+{
+  "game": "warthunder",
+  "channel": "live",
+  "version": "2.61.0.9",
+  "count": 65,
+  "offsets": [
+    {
+      "group": "Ballistics",
+      "name": "m_BombPredPos",
+      "value": "0x1CCC",
+      "type": "Vector3"
+    },
+    {
+      "group": "Camera",
+      "name": "m_CameraPos",
+      "value": "0x60",
+      "type": "Vector3"
+    },
+    {
+      "group": "Camera",
+      "name": "m_ViewMatrix",
+      "value": "0x1D8",
+      "type": "Matrix4x4"
+    },
+    {
+      "group": "Game",
+      "name": "m_BallisticsCont",
+      "value": "0x400",
+      "type": "uintptr_t"
+    },
+    {
+      "group": "Game",
+      "name": "m_CameraCont",
+      "value": "0x670",
+      "type": "uintptr_t"
+    },
+    {
+      "group": "Game",
+      "name": "m_CurrentMap",
+      "value": "0x200",
+      "type": "uintptr_t"
+    },
+    {
+      "group": "Game",
+      "name": "m_UnitCount1",
+      "value": "0x330",
+      "type": "uint16_t"
+    },
+    {
+      "group": "Game",
+      "name": "m_UnitCount2",
+      "value": "0x348",
+      "type": "uint16_t"
+    },
+    {
+      "group": "Game",
+      "name": "m_UnitCount3",
+      "value": "0x360",
+      "type": "uint16_t"
+    },
+    {
+      "group": "Game",
+      "name": "m_UnitList1",
+      "value": "0x320",
+      "type": "uintptr_t"
+    },
+    {
+      "group": "Game",
+      "name": "m_UnitList2",
+      "value": "0x338",
+      "type": "uintptr_t"
+    },
+    {
+      "group": "Game",
+      "name": "m_UnitList3",
+      "value": "0x350",
+      "type": "uintptr_t"
+    },
+    {
+      "group": "Global",
+      "name": "g_AirPredictionBool",
+      "value": "0x8043288",
+      "type": "uintptr_t"
+    },
+    {
+      "group": "Global",
+      "name": "g_BombListIndexPtr",
+      "value": "0x7B79D70",
+      "type": "uintptr_t"
+    },
+    {
+      "group": "Global",
+      "name": "g_GameContext",
+      "value": "0x7BA2388",
+      "type": "uintptr_t"
+    },
+    {
+      "group": "Global",
+      "name": "g_GameOptics",
+      "value": "0x7BA4250",
+      "type": "uintptr_t"
+    },
+    {
+      "group": "Global",
+      "name": "g_HudInfo",
+      "value": "0x7BA1970",
+      "type": "uintptr_t"
+    },
+    {
+      "group": "Global",
+      "name": "g_IsScoping",
+      "value": "0x7BEB81C",
+      "type": "bool"
+    },
+    {
+      "group": "Global",
+      "name": "g_LocalPlayer",
+      "value": "0x7B76710",
+      "type": "uintptr_t"
+    },
+    {
+      "group": "Global",
+      "name": "g_MyUnit",
+      "value": "0x7BA4380",
+      "type": "uintptr_t"
+    },
+    {
+      "group": "Global",
+      "name": "g_RocketListIndexPtr",
+      "value": "0x7B7B2B0",
+      "type": "uintptr_t"
+    },
+    {
+      "group": "Global",
+      "name": "g_ScreenWidth",
+      "value": "0x8020300",
+      "type": "Vector2"
+    },
+    {
+      "group": "Global",
+      "name": "g_UIPosArr",
+      "value": "0x7BEEA68",
+      "type": "uintptr_t"
+    },
+    {
+      "group": "Global",
+      "name": "g_ViewAngles",
+      "value": "0x7BA6F98",
+      "type": "Vector2"
+    },
+    {
+      "group": "Global",
+      "name": "g_ViewMatrix",
+      "value": "0x7BFC6D8",
+      "type": "Matrix4x4"
+    },
+    {
+      "group": "GroundMovement",
+      "name": "m_Velocity",
+      "value": "0x5C",
+      "type": "Vector3"
+    },
+    {
+      "group": "MissileNameCont",
+      "name": "m_Type",
+      "value": "0x940",
+      "type": "uintptr_t"
+    },
+    {
+      "group": "Player",
+      "name": "m_ControlledUnit",
+      "value": "0x878",
+      "type": "uintptr_t"
+    },
+    {
+      "group": "Player",
+      "name": "m_GuiState",
+      "value": "0x640",
+      "type": "uint8_t"
+    },
+    {
+      "group": "Player",
+      "name": "m_Name",
+      "value": "0x60",
+      "type": "uintptr_t"
+    },
+    {
+      "group": "Player",
+      "name": "m_OwnedUnit",
+      "value": "0x848",
+      "type": "uintptr_t"
+    },
+    {
+      "group": "Player",
+      "name": "m_SpectatedModelIndex",
+      "value": "0x670",
+      "type": "uint8_t"
+    },
+    {
+      "group": "Projectile",
+      "name": "m_BombNameCont",
+      "value": "0x720",
+      "type": "uintptr_t"
+    },
+    {
+      "group": "Projectile",
+      "name": "m_MissileNameCont",
+      "value": "0x728",
+      "type": "uintptr_t"
+    },
+    {
+      "group": "Projectile",
+      "name": "m_OwnerUnit",
+      "value": "0x58",
+      "type": "uintptr_t"
+    },
+    {
+      "group": "Projectile",
+      "name": "m_Position",
+      "value": "0x2C0",
+      "type": "Vector3"
+    },
+    {
+      "group": "Projectile",
+      "name": "m_Velocity",
+      "value": "0x2DC",
+      "type": "Vector3"
+    },
+    {
+      "group": "UI",
+      "name": "m_CursorPos",
+      "value": "0xD6C",
+      "type": "Vector2"
+    },
+    {
+      "group": "Unit",
+      "name": "m_AirContainer",
+      "value": "0xD08",
+      "type": "uintptr_t"
+    },
+    {
+      "group": "Unit",
+      "name": "m_Armory",
+      "value": "0x10C0",
+      "type": "uintptr_t"
+    },
+    {
+      "group": "Unit",
+      "name": "m_BBMax",
+      "value": "0x234",
+      "type": "Vector3"
+    },
+    {
+      "group": "Unit",
+      "name": "m_BBMin",
+      "value": "0x228",
+      "type": "Vector3"
+    },
+    {
+      "group": "Unit",
+      "name": "m_BodyBBMax",
+      "value": "0x217C",
+      "type": "Vector3"
+    },
+    {
+      "group": "Unit",
+      "name": "m_BodyBBMin",
+      "value": "0x2170",
+      "type": "Vector3"
+    },
+    {
+      "group": "Unit",
+      "name": "m_DamageModelCont",
+      "value": "0x1098",
+      "type": "uintptr_t"
+    },
+    {
+      "group": "Unit",
+      "name": "m_InvulTimer",
+      "value": "0xE6C",
+      "type": "float"
+    },
+    {
+      "group": "Unit",
+      "name": "m_Invulnerable",
+      "value": "0xE90",
+      "type": "bool"
+    },
+    {
+      "group": "Unit",
+      "name": "m_PlayerInfo",
+      "value": "0xF98",
+      "type": "uintptr_t"
+    },
+    {
+      "group": "Unit",
+      "name": "m_Position",
+      "value": "0xCF8",
+      "type": "Vector3"
+    },
+    {
+      "group": "Unit",
+      "name": "m_RotationMatrix",
+      "value": "0xCD4",
+      "type": "Matrix3x3"
+    },
+    {
+      "group": "Unit",
+      "name": "m_TeamNum",
+      "value": "0x1010",
+      "type": "int8_t"
+    },
+    {
+      "group": "Unit",
+      "name": "m_UnitFlags1",
+      "value": "0x90",
+      "type": "int8_t"
+    },
+    {
+      "group": "Unit",
+      "name": "m_UnitFlags2",
+      "value": "0x91",
+      "type": "int8_t"
+    },
+    {
+      "group": "Unit",
+      "name": "m_UnitFlags3",
+      "value": "0x92",
+      "type": "int8_t"
+    },
+    {
+      "group": "Unit",
+      "name": "m_UnitFlags4",
+      "value": "0x93",
+      "type": "int8_t"
+    },
+    {
+      "group": "Unit",
+      "name": "m_UnitInfo",
+      "value": "0x1020",
+      "type": "uintptr_t"
+    },
+    {
+      "group": "Unit",
+      "name": "m_UnitState",
+      "value": "0xF90",
+      "type": "int8_t"
+    },
+    {
+      "group": "Unit",
+      "name": "m_UnitType",
+      "value": "0x8C",
+      "type": "int8_t"
+    },
+    {
+      "group": "Unit",
+      "name": "m_Velocity",
+      "value": "0x20F0",
+      "type": "uintptr_t"
+    },
+    {
+      "group": "Unit",
+      "name": "m_VisualReload",
+      "value": "0xAD0",
+      "type": "int8_t"
+    },
+    {
+      "group": "Unit::Info",
+      "name": "m_BomberView",
+      "value": "0x454",
+      "type": "bool"
+    },
+    {
+      "group": "Unit::Info",
+      "name": "m_HaveCCIPForBombs",
+      "value": "0x459",
+      "type": "int8_t"
+    },
+    {
+      "group": "Unit::Info",
+      "name": "m_HaveCCIPForGun",
+      "value": "0x457",
+      "type": "int8_t"
+    },
+    {
+      "group": "Unit::Info",
+      "name": "m_HaveCCIPForRocket",
+      "value": "0x456",
+      "type": "int8_t"
+    },
+    {
+      "group": "Unit::Info",
+      "name": "m_HaveCCIPForTurret",
+      "value": "0x458",
+      "type": "bool"
+    }

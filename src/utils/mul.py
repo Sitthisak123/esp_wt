@@ -41,6 +41,7 @@ OFF_UNIT_INFO       = 0x1018    # 🎯 ฐานข้อมูล Unit Info (Li
 OFF_PLAYER_INFO     = 0x0F90    # 👤 Pointer ไปยัง PlayerInfo (Human Player)
 OFF_INFO_NAME_KEY   = 0x40      # 📛 Key สำหรับชื่อจริง (Localized)
 OFF_INFO_SHORT_NAME = 0x20      # 🏷️ ชื่อย่อยูนิต (เช่น T-34-85, Pz.II C) (Linux verified: ref5.txt 0x20)
+OFF_INFO_SUBCLASS   = 0x30      # 🎯 Subclass/Category String (เช่น Light tank, SPAA, SAM, MBT, Vehicle)
 OFF_INFO_FAMILY     = 0x38      # 📂 ตระกูลยูนิต (เช่น exp_tank, exp_SPAA)
 OFF_INFO_STATUS     = 0x290     # 📊 สถานะพิเศษ (Class ID)
 OFF_UNIT_NATION     = 0x98c     # 🏳️ ID ประเทศ
@@ -78,8 +79,8 @@ OFF_MY_AIR_VEL      = 0x0068      # My air velocity: DOUBLE vec3 at move_ptr + 0
 OFF_MY_AIR_MOVEMENT = 0x0D48      # My air movement pointer (Updated 2026-09: 0x0D48 / 0x0D50)
 OFF_MY_AIR_OMEGA    = 0x0098      # 🌪️ My air angular velocity: DOUBLE vec3 at move_ptr + 0x0098 (Updated 2026-09)
 
-# 🚀 Missile/Rocket Projectile & ECS Offsets (confirmed 2026-09)
-OFF_PROJ_LIST       = 0xac02ab8   # base + this → pointer to active projectile table (Tab<Projectile>)
+# 🚀 Missile/Rocket Projectile & ECS Offsets (confirmed 2026-11 patch)
+OFF_PROJ_LIST       = 0xadf9598   # base + this → pointer to active projectile table (Tab<Projectile>, updated Nov 2026)
 OFF_ECS_MANAGER     = 0x8e46120   # base + this → ECS manager ptr (confirmed active Nov 2026 patch)
 OFF_ECS_NODE_TABLE  = 0x180       # manager + this → node_table ptr (+8 bytes shift in Nov 2026 patch)
 OFF_ECS_CLASS_TABLE = 0x7f0       # manager + this → class_table ptr (confirmed active Nov 2026 patch)
@@ -89,10 +90,11 @@ OFF_RKT_STATE       = 0x94        # rocket + this → state byte
 OFF_RKT_POS         = 0x23c       # rocket + this → Vec3 position
 OFF_RKT_VEL         = 0x258       # rocket + this → Vec3 velocity
 OFF_RKT_DETONATED   = 0x420       # rocket + this → detonation/impact flag (0 = flying, non-zero = detonated)
-OFF_RKT_PHASE       = 0x498       # rocket + this → projectile phase (3 = in-flight, 6 = terminated/impacted)
+OFF_RKT_PHASE       = 0x4c0       # rocket + this → projectile phase (3 = in-flight, 6 = terminated/impacted)
+OFF_RKT_PHASE_ALT   = 0x44        # rocket + this → alt projectile phase (3 = in-flight, 6 = terminated/impacted)
 OFF_RKT_GUIDANCE    = 0x680       # rocket + this → guidance struct ptr (updated from 0x670)
 OFF_RKT_ALIVE       = 0x6d0       # rocket + this → is_alive (updated from 0x6c0)
-OFF_RKT_PROPS       = 0x710       # rocket + this → props ptr (name at +0x28 / +0x50) (updated from 0x700)
+OFF_RKT_PROPS       = 0x718       # rocket + this → props ptr (name at +0x10 / +0x28, updated Nov 2026)
 OFF_GUID_LOCKED     = 0x4C        # guidance + this → isLocked byte (updated from 0x50)
 OFF_GUID_TRACKING   = 0x4D        # guidance + this → isTracking byte (updated from 0x51)
 OFF_GUID_TARGET_ID  = 0x84        # guidance + this → target unit id (i16) (updated from 0x8C)
@@ -102,17 +104,21 @@ OFF_GROUND_MOVEMENT = 0x0D30
 OFF_GROUND_VEL      = 0x0068
 OFF_GROUND_OMEGA    = 0
 FILTER_ZERO_POS_UNITS = True
-# 🔫 ระบบขีปนาวุธ (BALLISTICS - อัปเดตโครงสร้าง 2.59+ เลื่อน +0x20)
-OFF_WEAPON_PTR      = 0x3f0        # 🎯 อัปเดตจากผลสแกน Ballistic
+# 🔫 ระบบขีปนาวุธ (BALLISTICS - อัปเดตโครงสร้างจาก ref5.txt & Linux Verified: CGame.Ballistics = 0x400)
+OFF_WEAPON_PTR      = 0x400        # 🎯 CGame.Ballistics Pointer (Linux verified: ref5.txt 0x400)
 
 # 🎯 CCIP Bomb & Rocket Impact Offsets (relative to cgame + OFF_WEAPON_PTR or unit + OFF_WEAPON_PTR)
-OFF_NATIVE_BOMB_IMPACT_SELECTED  = 0x1CD8   # 💣 Selected bomb impact point (vec3_t x, y, z) [Linux Verified: getter @ 0x19E21B0]
+OFF_NATIVE_BOMB_IMPACT_SELECTED  = 0x1CCC   # 💣 Direct bomb impact point (vec3_t x, y, z) [ref5.txt: Ballistic.BombImpactX = 0x1CCC]
 OFF_CCIP_ROCKET_IMPACT           = 0x1CC8   # 🚀 Rocket CCIP impact point
-OFF_CCIP_IMPACT                  = 0x1CD8   # 🎯 Direct CCIP Impact Point (native selected 0x1CD8, fallback primary 0x1CCC, secondary 0x1CBC)
-OFF_BULLET_SPEED    = 0x2118       # 🎯 ความเร็วต้น (Muzzle Velocity - เดิม 0x2108 / 0x20E8)
-OFF_BULLET_MASS     = 0x2124       # ⚖️ มวลกระสุน (เดิม 0x2114 / 0x20F4)
-OFF_BULLET_CALIBER  = 0x2128       # 📏 Caliber เมตร (เดิม 0x2118 / 0x20F8)
-OFF_BULLET_CD       = 0x212C       # 💨 Drag Coeff (เดิม 0x211C / 0x20FC)
+OFF_CCIP_IMPACT                  = 0x1CCC   # 🎯 Direct CCIP Impact Point (BombImpactX = 0x1CCC)
+OFF_CCIP_NORMAL                  = 0x1CD8   # 🧭 Ground surface normal vector at impact point (0, 1, 0)
+OFF_BULLET_SPEED    = 0x2140       # 🎯 ความเร็วต้น (Muzzle Velocity - ref5.txt: Velocity = 0x2140)
+OFF_BULLET_MASS     = 0x214C       # ⚖️ มวลกระสุน (ref5.txt: Mass = 0x214C)
+OFF_BULLET_CALIBER  = 0x2150       # 📏 Caliber เมตร (ref5.txt: Caliber = 0x2150)
+OFF_BULLET_CD       = 0x2160       # 💨 Drag Coeff (ref5.txt: Cx = 0x2160)
+OFF_BULLET_LENGTH   = 0x2154       # 📐 ความยาวกระสุน (ref5.txt: Length = 0x2154)
+OFF_BULLET_SHAPE_CX = 0x2134       # 🌪️ Shape Drag (ref5.txt: ShapeCx = 0x2134)
+OFF_BULLET_MAX_DIST = 0x2158       # 📏 ระยะหวังผลสูงสุด (ref5.txt: MaxDist = 0x2158)
 
 # 🎯 Ballistic Singleton Relative Offsets (from DAT_BALLISTIC / 0xB0A2100)
 OFF_BS_VTABLE       = 0x00
@@ -373,6 +379,7 @@ def _read_info_ptr_signature(scanner, info_ptr):
         _read_ptr(scanner, info_ptr + 0x08),
         _read_ptr(scanner, info_ptr + 0x10),
         _read_ptr(scanner, info_ptr + 0x18),
+        _read_ptr(scanner, info_ptr + 0x30),
         _read_ptr(scanner, info_ptr + 0x38),
         _read_ptr(scanner, info_ptr + 0x40),
     )
@@ -464,6 +471,8 @@ def get_unit_filter_profile(scanner, u_ptr):
         return cached["profile"].copy()
 
     tag = _read_info_string(scanner, info_ptr, 0x38, 64) or ""
+    subclass = _read_info_string(scanner, info_ptr, OFF_INFO_SUBCLASS, 64) or ""
+    subclass = subclass.replace("\xa0", " ").strip()
     path = _read_info_string(scanner, info_ptr, 0x18, 128)
     if not path:
         path = _read_info_string(scanner, info_ptr, 0x10, 128)
@@ -517,6 +526,7 @@ def get_unit_filter_profile(scanner, u_ptr):
         "reason": reason,
         "kind": kind,
         "tag": tag,
+        "subclass": subclass,
         "path": path,
         "unit_key": unit_key,
         "short_name": short_name,
@@ -525,7 +535,7 @@ def get_unit_filter_profile(scanner, u_ptr):
 
     # Cache only when enough source data is readable. This avoids poisoning cache
     # with transient empty reads during map/match transitions.
-    cacheable = bool(tag or path or unit_key or short_name or skip or kind)
+    cacheable = bool(tag or path or unit_key or short_name or subclass or skip or kind)
     if cacheable:
         UNIT_FILTER_CACHE[info_ptr] = {"sig": info_sig, "profile": profile.copy()}
     else:
@@ -906,7 +916,7 @@ def get_cgame_base(scanner, base_addr):
                     values = struct.unpack("<16f", matrix_data[:64])
                     non_zero = sum(1 for v in values if math.isfinite(v) and abs(v) > 1e-6)
                     dir_sq = values[3]**2 + values[7]**2 + values[11]**2
-                    if non_zero >= 8 and 0.5 < dir_sq < 2.0 and all(math.isfinite(v) and abs(v) <= 1e6 for v in values):
+                    if non_zero >= 8 and 0.5 < dir_sq < 2.0 and all(math.isfinite(v) and abs(v) <= 1e9 for v in values):
                         matrix_ok = True
                         break
                 if matrix_ok:
@@ -946,7 +956,7 @@ def get_view_matrix(scanner, cgame_base):
             return False
         if not all(math.isfinite(v) for v in values):
             return False
-        if any(abs(v) > 1e6 for v in values):
+        if any(abs(v) > 1e9 for v in values):
             return False
         non_zero = sum(1 for v in values if abs(v) > 1e-6)
         if non_zero < 8:
@@ -1833,6 +1843,8 @@ def get_local_team(scanner, base_addr):
         raw_ptr = scanner.read_mem(base_addr + (DAT_CONTROLLED_UNIT - 0x400000), 8)
         if not raw_ptr: return 0, 0
         control_ptr = struct.unpack("<Q", raw_ptr)[0]
+        if not control_ptr or not is_valid_ptr(control_ptr) or (control_ptr & 7 != 0):
+            return 0, 0
         
         # ทีมมักจะอยู่ที่ Offset 0xDE8 หรือ 0xFB8
         team_data = scanner.read_mem(control_ptr + OFF_UNIT_TEAM, 1)
@@ -1902,6 +1914,7 @@ def get_unit_detailed_dna(scanner, u_ptr):
             "info_ptr": 0, 
             "name_key": "None",
             "short_name": "None",
+            "subclass": "None",
             "family": "None",
             "nation_id": -1, 
             "class_id": -1,
@@ -1952,6 +1965,14 @@ def get_unit_detailed_dna(scanner, u_ptr):
                     short_ptr = struct.unpack("<Q", short_ptr_raw)[0] if short_ptr_raw else 0
                 if is_valid_ptr(short_ptr):
                     dna["short_name"] = _read_c_string(scanner, short_ptr) or "None"
+
+                # Subclass (Category)
+                subclass_ptr_raw = scanner.read_mem(info_ptr + OFF_INFO_SUBCLASS, 8)
+                if subclass_ptr_raw:
+                    subclass_ptr = struct.unpack("<Q", subclass_ptr_raw)[0]
+                    if is_valid_ptr(subclass_ptr):
+                        sub_str = _read_c_string(scanner, subclass_ptr, 64) or "None"
+                        dna["subclass"] = sub_str.replace("\xa0", " ").strip()
                 
                 # Family
                 family_ptr_raw = scanner.read_mem(info_ptr + OFF_INFO_FAMILY, 8)
@@ -2443,18 +2464,12 @@ def get_direct_bomb_impact(scanner, cgame_base, unit_ptr=0, my_pos=None):
         if not is_valid_ptr(weapon_ptr):
             return None
 
-        # 1. ตรวจสอบ Linux Verified CCIP Impact Offsets (0x1CD8 selected / 0x1CCC primary / 0x1CBC secondary)
+        # 1. ตรวจสอบ Linux Verified CCIP Impact Offsets (0x1CCC primary / 0x1CBC secondary)
         offsets_to_try = [
-            OFF_NATIVE_BOMB_IMPACT_SELECTED,   # 0x1CD8 (Linux verified native_bomb_impact_selected)
-            OFF_CCIP_IMPACT,                   # 0x1CD8 / 0x1CCC
-            0x1CCC,                            # 0x1CCC (Linux primary verified CCIP)
-            0x1CBC,                            # 0x1CBC (Linux secondary verified CCIP)
-            OFF_CCIP_ROCKET_IMPACT,            # 0x1CC8 (rocket CCIP)
-            0x117C,
-            0x114C,
-            0x111C,
-            0x10EC,
-            0x1C9C,
+            0x1CCC,                            # 0x1CCC (Linux verified primary direct CCIP BombImpactX / m_BombPredPos)
+            OFF_NATIVE_BOMB_IMPACT_SELECTED,   # 0x1CCC
+            OFF_CCIP_IMPACT,                   # 0x1CCC
+            0x1CBC,                            # 0x1CBC (Linux secondary CCIP)
         ]
 
         impact_cand = None
@@ -2467,10 +2482,26 @@ def get_direct_bomb_impact(scanner, cgame_base, unit_ptr=0, my_pos=None):
             if not (math.isfinite(ix) and math.isfinite(iy) and math.isfinite(iz)):
                 continue
 
+            # Reject surface normal vectors (e.g. (0.0, 1.0, 0.0) at 0x1CD8 or uninitialized normal)
+            if abs(ix) <= 1.05 and abs(iy) <= 1.05 and abs(iz) <= 1.05:
+                continue
+
+            # Reject engine uninitialized / sentinel vectors (-1000.0, etc.)
+            if abs(ix + 1000.0) < 5.0 or abs(iy + 1000.0) < 5.0 or abs(iz + 1000.0) < 5.0:
+                continue
+
+            # Reject corrupted / subnormal floats
+            if any(x != 0.0 and abs(x) < 1e-4 for x in (ix, iy, iz)):
+                continue
+
             if abs(ix) >= 100000.0 or abs(iy) >= 100000.0 or abs(iz) >= 100000.0:
                 continue
 
             if ix == 0.0 and iy == 0.0 and iz == 0.0:
+                continue
+
+            # A real 3D impact vector must have at least 2 non-zero components (X and Z at least)
+            if sum(1 for x in (ix, iy, iz) if abs(x) > 1.0) < 2:
                 continue
 
             if my_pos:
@@ -2568,7 +2599,7 @@ def get_dynamic_weapon_info(scanner, cgame_base) -> Tuple[float, float, float, f
         w_ptr = struct.unpack("<Q", raw_w)[0]
         if not is_valid_ptr(w_ptr):
             return 0.0, 0.0, 0.0, 0.0
-        raw_b = scanner.read_mem(w_ptr + OFF_BULLET_SPEED, 0x18)
+        raw_b = scanner.read_mem(w_ptr + OFF_BULLET_SPEED, 0x30)
         if not raw_b:
             return 0.0, 0.0, 0.0, 0.0
         speed = struct.unpack_from("<f", raw_b, 0)[0]

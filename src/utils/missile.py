@@ -21,12 +21,12 @@ except Exception:
     def dprint(msg, force=False): return
 
 # ====================================================================
-# Rocket Struct Offsets (confirmed 2026-09)
+# Rocket Struct Offsets (confirmed 2026-11 patch)
 # ====================================================================
 OFF_ECS_MANAGER    = getattr(mul, 'OFF_ECS_MANAGER', 0x8e46120)
 OFF_ECS_NODE_TABLE = getattr(mul, 'OFF_ECS_NODE_TABLE', 0x180)
 OFF_ECS_CLASS_TABLE= getattr(mul, 'OFF_ECS_CLASS_TABLE', 0x7f0)
-OFF_PROJ_LIST      = getattr(mul, 'OFF_PROJ_LIST', 0xac02ab8)
+OFF_PROJ_LIST      = getattr(mul, 'OFF_PROJ_LIST', 0xadf9598)
 
 OFF_RKT_ENTITY_ID  = getattr(mul, 'OFF_RKT_ENTITY_ID', 0x40)
 OFF_RKT_OWNER      = getattr(mul, 'OFF_RKT_OWNER', 0x50)
@@ -34,10 +34,11 @@ OFF_RKT_STATE      = getattr(mul, 'OFF_RKT_STATE', 0x94)
 OFF_RKT_POS        = getattr(mul, 'OFF_RKT_POS', 0x23c)
 OFF_RKT_VEL        = getattr(mul, 'OFF_RKT_VEL', 0x258)
 OFF_RKT_DETONATED  = getattr(mul, 'OFF_RKT_DETONATED', 0x420)   # Detonation/impact effect flag
-OFF_RKT_PHASE      = getattr(mul, 'OFF_RKT_PHASE', 0x498)       # Projectile phase (3 = in-flight, 6 = terminated)
+OFF_RKT_PHASE      = getattr(mul, 'OFF_RKT_PHASE', 0x4c0)       # Projectile phase (3 = in-flight, 6 = terminated)
+OFF_RKT_PHASE_ALT  = getattr(mul, 'OFF_RKT_PHASE_ALT', 0x44)        # Alt projectile phase (3 = in-flight, 6 = terminated)
 OFF_RKT_GUIDANCE   = getattr(mul, 'OFF_RKT_GUIDANCE', 0x680)
 OFF_RKT_ALIVE      = getattr(mul, 'OFF_RKT_ALIVE', 0x6d0)       # Entity active/alive flag
-OFF_RKT_PROPS      = getattr(mul, 'OFF_RKT_PROPS', 0x710)
+OFF_RKT_PROPS      = getattr(mul, 'OFF_RKT_PROPS', 0x718)
 
 # Guidance struct internals
 OFF_GUID_LOCKED    = getattr(mul, 'OFF_GUID_LOCKED', 0x4C)
@@ -99,7 +100,7 @@ WEAPON_NAME_KEYWORDS = (
     "r_27", "r_73", "r_60", "r_77", "r_23", "r_24", "r_13", "r_3s", "r_40", "r_3r", "r_530",
     "bomb", "fab", "ofab", "kab", "gbu", "betab", "mk_", "rbk",
     "s_8", "s_5", "s_13", "s_24", "s_25", "hvar", "zuni", "hydra",
-    "ffar", "sneb", "sc_", "sd_", "pc_", "an_m", "type_9", "wgr",
+    "ffar", "mighty", "mightymouse", "mighty_mouse", "sneb", "sc_", "sd_", "pc_", "an_m", "type_9", "wgr",
     "torpedo", "atgm", "500lb", "1000lb", "250lb", "2000lb", "750lb",
     "mk82", "mk83", "mk84", "mk77", "aster",
 )
@@ -108,8 +109,8 @@ RAW_WEAPON_BYTE_KEYWORDS = (
     b"aim_", b"rocket", b"missile", b".blk", b"sam_", b"agm_",
     b"r_27", b"r_73", b"r_60", b"r_77", b"r_23", b"r_24", b"r_13", b"r_3s", b"r_40",
     b"bomb", b"fab_", b"kab_", b"gbu_", b"s_8", b"s_5", b"s_13", b"s_24",
-    b"hvar", b"zuni", b"hydra", b"sneb", b"sc_", b"sd_", b"betab", b"mk_",
-    b"ffar", b"rbk", b"an_m", b"atgm", b"500lb", b"1000lb", b"250lb", b"2000lb",
+    b"hvar", b"zuni", b"hydra", b"ffar", b"mighty", b"sneb", b"sc_", b"sd_", b"betab", b"mk_",
+    b"rbk", b"an_m", b"atgm", b"500lb", b"1000lb", b"250lb", b"2000lb",
 )
 
 def _is_valid_vec3(v):
@@ -124,7 +125,7 @@ def _is_valid_vec3(v):
     return True
 
 def _is_valid_missile_motion(pos, vel):
-    """Ensure coordinates and velocity represent a real 3D flying projectile or bomb (allows vel=0)"""
+    """Ensure coordinates and velocity represent a real 3D flying projectile or bomb (speed >= 10.0 m/s)"""
     if not _is_valid_vec3(pos) or not _is_valid_vec3(vel):
         return False, 0.0
     if any(abs(x) > 250000.0 for x in pos):
@@ -135,9 +136,9 @@ def _is_valid_missile_motion(pos, vel):
         return False, 0.0
     
     spd = _vlen(vel)
-    # Detect missiles and bombs from 0.0 m/s up to realistic max in War Thunder (1800.0 m/s ~ Mach 5.3)
-    # Rejects impossible hypersonic spikes (e.g. 2593 m/s) from corrupted memory vectors or raycasts
-    if not (0.0 <= spd <= 4500.0):
+    # Detect active in-flight missiles and dropped bombs from 10.0 m/s up to realistic max in War Thunder (4500.0 m/s)
+    # Rejects stationary objects (detonated/impacted rockets resting on terrain < 1.0 m/s) and corrupted vectors.
+    if not (10.0 <= spd <= 4500.0):
         return False, 0.0
     return True, spd
 
@@ -158,7 +159,7 @@ def classify_seeker_type(wep_name: str) -> str:
     # Check bombs before unguided rockets to avoid 'us_500lb' matching 's_5'
     if any(k in w for k in ("bomb", "fab", "ofab", "betab", "mk_8", "mk8", "mk7", "mk82", "mk83", "mk84", "mk77", "sc_", "sd_", "pc_", "rbk", "an_m", "500lb", "1000lb", "250lb", "2000lb", "750lb")):
         return "BOMB"
-    if any(k in w for k in ("s_8", "s_13", "s_24", "s_25", "hvar", "zuni", "hydra", "ffar", "sneb", "wgr", "m8", "rbs", "rs_", "m270", "9k79", "9k58", "uragan")) or ("s_5" in w and "us_5" not in w):
+    if any(k in w for k in ("s_8", "s_13", "s_24", "s_25", "hvar", "zuni", "hydra", "ffar", "mighty", "mightymouse", "sneb", "wgr", "m8", "rbs", "rs_", "m270", "9k79", "9k58", "uragan")) or ("s_5" in w and "us_5" not in w):
         return "ROCKET"
     if any(k in w for k in ("kh_31p", "kh31p", "kh_58", "kh58", "agm_88", "agm88", "ld_10", "ld10")):
         return "ARM"
@@ -172,7 +173,7 @@ def classify_seeker_type(wep_name: str) -> str:
 # ====================================================================
 class MissileInfo:
     __slots__ = (
-        'ptr', 'pos', 'vel', 'speed', 'owner', 'state',
+        'ptr', 'pos', 'vel', 'speed', 'owner', 'state', 'phase',
         'entity_id', 'guidance_ptr', 'name', 'profile',
         'is_locked', 'is_tracking', 'tracking', 'target_id',
         'entry_idx', 'launch_pos',
@@ -185,6 +186,7 @@ class MissileInfo:
         self.speed = 0.0
         self.owner = 0
         self.state = 0
+        self.phase = 0
         self.entity_id = 0
         self.guidance_ptr = 0
         self.name = ""
@@ -288,8 +290,17 @@ class MissileScanner:
         seen_ptrs = set()
         
         # 1. Primary: Projectile List (OFF_PROJ_LIST) - covers player missiles and active projectiles
-        proj_list_off = getattr(mul, "OFF_PROJ_LIST", 0xac02ab8)
+        proj_list_off = getattr(mul, "OFF_PROJ_LIST", 0xadf9598)
         table_ptr = _rp(scanner, base + proj_list_off)
+        if not _is_valid_ptr(table_ptr):
+            for alt_proj_off in (0xadf9598, 0xac02ab8):
+                if alt_proj_off != proj_list_off:
+                    t_cand = _rp(scanner, base + alt_proj_off)
+                    if _is_valid_ptr(t_cand):
+                        table_ptr = t_cand
+                        proj_list_off = alt_proj_off
+                        mul.OFF_PROJ_LIST = alt_proj_off
+                        break
         if _is_valid_ptr(table_ptr):
             cnt_cap = scanner.read_mem(base + proj_list_off + 8, 8)
             if cnt_cap and len(cnt_cap) == 8:
@@ -475,29 +486,55 @@ class MissileScanner:
     
     def _check_rocket(self, scanner, ptr, entry_idx):
         """
-        Check if pointer is a valid rocket using 1 SINGLE block memory read (0x720 bytes).
-        Pure starned layout (0x23c / 0x258) - applies to all player missiles, enemy missiles, and bot SAMs.
+        Check if pointer is a valid rocket using 1 SINGLE block memory read (0x780 bytes).
+        Pure starned layout (0x23c / 0x258) with dual-layout fallback (0x2c0 / 0x2dc).
+        Applies to all player missiles, enemy missiles, and bot SAMs.
         """
-        header = scanner.read_mem(ptr, 0x720)
+        header = scanner.read_mem(ptr, 0x780)
         if not header or len(header) < 0x270:
             return None
         
-        # 1. Extract position & velocity (Pure starned layout: 0x23c, 0x258)
+        # 1. Extract position & velocity (Primary: 0x23c, 0x258 / Fallback: 0x2c0, 0x2dc)
         pos = struct.unpack_from("<fff", header, OFF_RKT_POS)
         vel = struct.unpack_from("<fff", header, OFF_RKT_VEL)
         is_ok, speed = _is_valid_missile_motion(pos, vel)
         if not is_ok:
+            # 🛡️ Fallback ONLY if primary position at 0x23c is not a valid 3D world coordinate at all!
+            # If pos at 0x23c is already a valid coordinate but speed < 10.0 m/s, the projectile has STOPPED/IMPACTED.
+            # We MUST NOT fallback to 0x2c0/0x2dc in that case, because 0x2dc often contains static vectors/matrices.
+            primary_pos_valid = (
+                _is_valid_vec3(pos) and
+                all(abs(x) <= 250000.0 for x in pos) and
+                (pos[0]*pos[0] + pos[1]*pos[1] + pos[2]*pos[2]) >= 2500.0
+            )
+            if not primary_pos_valid and len(header) >= 0x2ec:
+                pos_alt = struct.unpack_from("<fff", header, 0x2c0)
+                vel_alt = struct.unpack_from("<fff", header, 0x2dc)
+                alt_ok, alt_spd = _is_valid_missile_motion(pos_alt, vel_alt)
+                if alt_ok:
+                    pos = pos_alt
+                    vel = vel_alt
+                    speed = alt_spd
+                    is_ok = True
+        if not is_ok:
+            self._entity_name_cache.pop(ptr, None)
+            self._entity_id_cache.pop(ptr, None)
             return None
         
         # Note: 0x420 is a flight timer/component pointer (float/ptr), NOT a detonation boolean flag.
-        # Dead/stationary rockets are already filtered by _is_valid_missile_motion (speed >= 10.0 m/s).
+        # Check projectile phase (3 = in-flight, 6 = terminated/impacted/detonated)
         phase = struct.unpack_from("<I", header, OFF_RKT_PHASE)[0] if len(header) >= OFF_RKT_PHASE + 4 else 0
-        if phase == 6:
+        phase_alt = struct.unpack_from("<I", header, OFF_RKT_PHASE_ALT)[0] if len(header) >= OFF_RKT_PHASE_ALT + 4 else 0
+        if phase == 6 or phase_alt == 6:
+            self._entity_name_cache.pop(ptr, None)
+            self._entity_id_cache.pop(ptr, None)
             return None
         detonated = struct.unpack_from("<I", header, OFF_RKT_DETONATED)[0] if len(header) >= OFF_RKT_DETONATED + 4 else 0
         
         # Header metadata with fallback support
         owner = struct.unpack_from("<Q", header, OFF_RKT_OWNER)[0] if len(header) >= OFF_RKT_OWNER + 8 else 0
+        if not owner and len(header) >= 0x60:
+            owner = struct.unpack_from("<Q", header, 0x58)[0]
         if not owner and len(header) >= 0x48:
             owner = struct.unpack_from("<Q", header, 0x40)[0]
         state = header[OFF_RKT_STATE] if len(header) > OFF_RKT_STATE else 0
@@ -558,50 +595,61 @@ class MissileScanner:
         # it never blinks due to transient memory read dropouts.
         cached_entity_name = self._entity_name_cache.get((ptr, eid)) or self._entity_name_cache.get(ptr)
         if cached_entity_name:
-            name = cached_entity_name
+            # 🛡️ Verify that entity still has valid weapon props before accepting cached name!
+            # If props pointer is null/invalid, the weapon has detonated or been freed by the engine.
+            has_valid_props = False
+            for poff in (0x718, OFF_RKT_PROPS, 0x720, 0x728, 0x710, 0x700, 0x6c8):
+                if len(header) >= poff + 8:
+                    p_cand = struct.unpack_from("<Q", header, poff)[0]
+                    if _is_valid_ptr(p_cand) and (p_cand & 7 == 0):
+                        has_valid_props = True
+                        break
+            if has_valid_props:
+                name = cached_entity_name
+            else:
+                self._entity_name_cache.pop(ptr, None)
+                self._entity_name_cache.pop((ptr, eid), None)
+                self._entity_id_cache.pop(ptr, None)
+                return None
         else:
-            props = 0
-            for poff in (OFF_RKT_PROPS, 0x710, 0x700, 0x6c8, 0x690, 0x6a0, 0x620):
+            name = ""
+            # Priority A: props / name containers (0x718 verified 2026-11, 0x720 Bomb, 0x728 Missile, 0x710, 0x700, 0x6c8)
+            for poff in (0x718, OFF_RKT_PROPS, 0x720, 0x728, 0x710, 0x700, 0x6c8, 0x690, 0x6a0, 0x620):
                 if len(header) >= poff + 8:
                     p_cand = struct.unpack_from("<Q", header, poff)[0]
                     if _is_valid_ptr(p_cand) and (p_cand & 7 == 0):
                         props = p_cand
-                        break
-            name = ""
-            
-            # Priority A: props pointer
-            if _is_valid_ptr(props):
-                cached_n = self._props_name_cache.get(props)
-                if cached_n and cached_n not in ("guided_missile.blk", "missile.blk"):
-                    name = cached_n
-                else:
-                    found_cm = False
-                    cand_name = ""
-                    for poff in (0x28, 0x50, 0x58, 0x10, 0x20, 0x30, 0x38, 0x08):
-                        n_ptr = _rp(scanner, props + poff)
-                        if _is_valid_ptr(n_ptr):
-                            s = _rstr(scanner, n_ptr)
-                            if not s:
-                                continue
-                            s_lower = s.lower()
-                            # 🚫 คัดทิ้งเป้าลวง/แฟลร์ทันที 100% ถ้าพบคำใน COUNTERMEASURE_KEYWORDS
-                            if any(ign in s_lower for ign in COUNTERMEASURE_KEYWORDS):
-                                found_cm = True
+                        cached_n = self._props_name_cache.get(props)
+                        if cached_n and cached_n not in ("guided_missile.blk", "missile.blk"):
+                            name = cached_n
+                            break
+                        else:
+                            found_cm = False
+                            cand_name = ""
+                            for noff in (0x10, 0x28, 0x50, 0x58, 0x20, 0x30, 0x38, 0x08, 0x940):
+                                n_ptr = _rp(scanner, props + noff)
+                                if _is_valid_ptr(n_ptr):
+                                    s = _rstr(scanner, n_ptr)
+                                    if not s:
+                                        continue
+                                    s_lower = s.lower()
+                                    # 🚫 คัดทิ้งเป้าลวง/แฟลร์ทันที 100% ถ้าพบคำใน COUNTERMEASURE_KEYWORDS
+                                    if any(ign in s_lower for ign in COUNTERMEASURE_KEYWORDS):
+                                        found_cm = True
+                                        break
+                                    # ตรวจหาชื่อไฟล์ .blk หรือคีย์เวิร์ดอาวุธจรวด/ขีปนาวุธ/ลูกระเบิด
+                                    if not cand_name:
+                                        if s.endswith(".blk") or any(k in s_lower for k in WEAPON_NAME_KEYWORDS):
+                                            clean_s = s.split("/")[-1].split("\\")[-1]
+                                            cand_name = clean_s
+                            if found_cm:
+                                return None
+                            if cand_name:
+                                name = cand_name
+                                if len(self._props_name_cache) > 500:
+                                    self._props_name_cache.clear()
+                                self._props_name_cache[props] = name
                                 break
-                            # ตรวจหาชื่อไฟล์ .blk หรือคีย์เวิร์ดอาวุธจรวด/ขีปนาวุธ/ลูกระเบิด
-                            if not cand_name:
-                                if s.endswith(".blk") or any(k in s_lower for k in WEAPON_NAME_KEYWORDS):
-                                    clean_s = s.split("/")[-1].split("\\")[-1]
-                                    cand_name = clean_s
-                    
-                    if found_cm:
-                        return None
-                    
-                    if cand_name:
-                        name = cand_name
-                        if len(self._props_name_cache) > 500:
-                            self._props_name_cache.clear()
-                        self._props_name_cache[props] = name
             
             # Priority B: Component Weapon pointers (+0x420, +0x440)
             if not name:
@@ -661,6 +709,7 @@ class MissileScanner:
         m.speed = speed
         m.owner = owner
         m.state = state
+        m.phase = phase
         m.entity_id = eid
         m.guidance_ptr = guid
         m.name = name

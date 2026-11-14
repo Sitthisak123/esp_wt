@@ -74,6 +74,7 @@ class TargetSnapshot:
     u_ptr: int = 0
     raw_name: str = ""
     short_name: str = ""
+    subclass: str = ""
     family_name: str = ""
     name_key: str = ""
     profile_tag: str = ""
@@ -137,6 +138,8 @@ class FrameSnapshot:
     my_vel: Tuple[float, float, float] = (0.0, 0.0, 0.0)
     my_omega: Tuple[float, float, float] = (0.0, 0.0, 0.0)
     my_is_air: bool = False
+    my_state: int = 0
+    my_is_dead: bool = False
     my_name: str = ""
     my_name_key: str = ""
     my_box_data: Any = None
@@ -369,9 +372,17 @@ class DataPumpWorker(QThread):
         my_pos = get_unit_pos(self.scanner, my_unit) if my_unit else None
         snap.my_pos = my_pos
 
-        # 🛡️ Match / Vehicle Gate: หากไม่มีตัวรถของตนเอง หรือไม่มีเป้าหมายในฉาก (Loading Screen, Hangar, Spectator)
-        # ให้ล้างแคชเป้าหมายทิ้งทันที และไม่ส่งเป้าหมายหลอกที่ค้างอยู่เด็ดขาด
-        if (not my_unit) or (not my_pos) or (len(all_units_data) == 0):
+        my_state = 0
+        if my_unit:
+            st_raw = self.scanner.read_mem(my_unit + OFF_UNIT_STATE, 2)
+            if st_raw and len(st_raw) == 2:
+                my_state = struct.unpack("<H", st_raw)[0]
+        snap.my_state = my_state
+        snap.my_is_dead = bool(my_state >= 2)
+
+        # 🛡️ Match / Vehicle Gate: หากไม่มีตัวรถของตนเอง หรือไม่มีเป้าหมายในฉาก หรือตัวเราตายแล้ว (Dead/Spectator)
+        # ให้ล้างแคชเป้าหมายและขีปนาวุธทิ้งทันที และไม่ส่งเป้าหมายหลอกที่ค้างอยู่เด็ดขาด
+        if (not my_unit) or (not my_pos) or (len(all_units_data) == 0) or snap.my_is_dead:
             self.profile_cache.clear()
             self.unit_id_cache.clear()
             self.active_targets.clear()
@@ -382,6 +393,7 @@ class DataPumpWorker(QThread):
                 self._reset_ballistic()
             snap.all_unit_ptrs = set()
             snap.valid_targets = []
+            snap.missiles = []
             snap.ballistic_profile = get_unarmed_ballistic_profile()
             snap.is_valid = False
             return snap
@@ -599,6 +611,7 @@ class DataPumpWorker(QThread):
                 continue
 
             short_name = (dna.get("short_name") or "").strip()
+            subclass = (dna.get("subclass") or profile.get("subclass") or "").strip()
             family_name = (dna.get("family") or "").strip()
             name_key = (dna.get("name_key") or "").strip()
             profile_unit_key = profile.get("unit_key") or ""
@@ -703,17 +716,23 @@ class DataPumpWorker(QThread):
                         resolved_is_air,
                         self.scanner,
                         u_ptr,
+                        subclass=subclass,
                     )
+                    if unit_family is None:
+                        unit_family = 0
                     if cached_prof:
                         cached_prof["unit_family"] = unit_family
                 except Exception:
-                    pass
+                    unit_family = 0
+                    if cached_prof:
+                        cached_prof["unit_family"] = 0
 
             # ===== PRE-FETCH HEAVY DATA (bbox, barrel) =====
             t_snap = TargetSnapshot(
                 u_ptr=u_ptr,
                 raw_name=resolved_name,
                 short_name=short_name,
+                subclass=subclass,
                 family_name=family_name,
                 name_key=name_key,
                 profile_tag=profile_tag,

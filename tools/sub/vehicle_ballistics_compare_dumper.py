@@ -97,17 +97,17 @@ def read_live_profile(scanner, weapon_ptr):
     if not mul.is_valid_ptr(weapon_ptr):
         return {}
     model_enum = read_u32(scanner, weapon_ptr + MODEL_ENUM_OFF)
-    speed_off = getattr(mul, "OFF_BULLET_SPEED", 0x2118)
-    mass_off = getattr(mul, "OFF_BULLET_MASS", 0x2124)
-    caliber_off = getattr(mul, "OFF_BULLET_CALIBER", 0x2128)
-    cx_off = getattr(mul, "OFF_BULLET_CD", 0x212C)
+    speed_off = getattr(mul, "OFF_BULLET_SPEED", 0x2140)
+    mass_off = getattr(mul, "OFF_BULLET_MASS", 0x214C)
+    caliber_off = getattr(mul, "OFF_BULLET_CALIBER", 0x2150)
+    cx_off = getattr(mul, "OFF_BULLET_CD", 0x2160)
     speed = read_f32(scanner, weapon_ptr + speed_off)
     mass = read_f32(scanner, weapon_ptr + mass_off)
     caliber = read_f32(scanner, weapon_ptr + caliber_off)
     cx = read_f32(scanner, weapon_ptr + cx_off)
-    max_distance = read_f32(scanner, weapon_ptr + 0x2130)
-    vel_lo = read_f32(scanner, weapon_ptr + 0x2144)
-    vel_hi = read_f32(scanner, weapon_ptr + 0x2148)
+    max_distance = read_f32(scanner, weapon_ptr + 0x2158)
+    vel_lo = read_f32(scanner, weapon_ptr + 0x216C)
+    vel_hi = read_f32(scanner, weapon_ptr + 0x2170)
     return {
         "model_enum": model_enum,
         "model_label": MODEL_ENUM_LABELS.get(model_enum, f"model_{model_enum}_unknown"),

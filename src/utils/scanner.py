@@ -308,6 +308,7 @@ def _load_ecs_persistence():
             "ecs_mgr_off": int(data.get("ecs_mgr_off", 0)),
             "ecs_node_off": int(data.get("ecs_node_off", 0x180)),
             "ecs_class_off": int(data.get("ecs_class_off", 0x7f0)),
+            "proj_list_off": int(data.get("proj_list_off", 0xadf9598)),
             "source": data.get("source") or "persisted",
             "updated_by_tool": data.get("updated_by_tool", "unknown"),
             "confidence": float(data.get("confidence", 0.0) or 0.0),
@@ -326,6 +327,7 @@ def _write_ecs_persistence(ecs_mgr_off, source, updated_by_tool, confidence=0.98
             "ecs_mgr_off": int(ecs_mgr_off),
             "ecs_node_off": int(getattr(mul, "OFF_ECS_NODE_TABLE", 0x180)),
             "ecs_class_off": int(getattr(mul, "OFF_ECS_CLASS_TABLE", 0x7f0)),
+            "proj_list_off": int(getattr(mul, "OFF_PROJ_LIST", 0xadf9598)),
             "source": source,
             "updated_by_tool": updated_by_tool,
             "confidence": float(confidence),
@@ -732,7 +734,7 @@ def _looks_like_view_matrix(matrix_data):
         return False
     if not all(math.isfinite(v) for v in values):
         return False
-    if any(abs(v) > 1e6 for v in values):
+    if any(abs(v) > 1e9 for v in values):
         return False
     non_zero = sum(1 for v in values if abs(v) > 1e-6)
     if non_zero < 8:
@@ -985,6 +987,9 @@ def init_dynamic_offsets(scanner, base_address):
                     mul.OFF_ECS_MANAGER = p_off
                     mul.OFF_ECS_NODE_TABLE = p_node_off
                     mul.OFF_ECS_CLASS_TABLE = int(ecs_persistence.get("ecs_class_off", getattr(mul, "OFF_ECS_CLASS_TABLE", 0x7f0)))
+                    p_proj = ecs_persistence.get("proj_list_off")
+                    if p_proj:
+                        mul.OFF_PROJ_LIST = int(p_proj)
                     print(f"  [+] ✅ OVERRIDE! ECS Manager from persistence = {hex(mul.OFF_ECS_MANAGER)} (tool:{ecs_persistence.get('updated_by_tool', 'scanner')} conf:{ecs_persistence.get('confidence', 0.98):.2f})")
 
     # 1. Check verified candidate offsets
@@ -1044,6 +1049,53 @@ def init_dynamic_offsets(scanner, base_address):
             _write_ecs_persistence(found_off, "scanner_dynamic_discovery", "scanner", 0.98)
         else:
             print(f"  [!] ⚠️ ใช้ค่า Default สำหรับ ECS Manager: {hex(mul.OFF_ECS_MANAGER)}")
+
+    # ---------------------------------------------------------
+    # 🎯 Phase 5b: ค้นหา Projectile Table (OFF_PROJ_LIST)
+    # ---------------------------------------------------------
+    cand_proj_off = getattr(mul, "OFF_PROJ_LIST", 0xadf9598)
+    test_tbl = mul._read_ptr(scanner, base_address + cand_proj_off)
+    proj_ok = False
+    if mul.is_valid_ptr(test_tbl):
+        cnt_cap = scanner.read_mem(base_address + cand_proj_off + 8, 8)
+        if cnt_cap and len(cnt_cap) == 8:
+            t_cnt, t_cap = struct.unpack("<II", cnt_cap)
+            if t_cap < 65536:
+                proj_ok = True
+                mul.OFF_PROJ_LIST = cand_proj_off
+                print(f"  [+] ✅ BINGO! Projectile Table = {hex(mul.OFF_PROJ_LIST)} (count={t_cnt}, capacity={t_cap})")
+
+    if not proj_ok:
+        text_start = base_address + 0xb000
+        text_end = base_address + 0x9000000
+        dna = bytes.fromhex("4c8d47204989f448c1e005")
+        chunk_sz = 2 * 1024 * 1024
+        found_proj_off = 0
+        for cur in range(text_start, text_end, chunk_sz):
+            sz = min(chunk_sz, text_end - cur)
+            buf = scanner.read_mem(cur, sz)
+            if not buf:
+                continue
+            idx = buf.find(dna)
+            if idx != -1:
+                dna_addr = cur + idx
+                insn_buf = scanner.read_mem(dna_addr - 40, 40)
+                if insn_buf:
+                    mov_idx = insn_buf.rfind(b"\x48\x8b\x3d")
+                    if mov_idx != -1:
+                        mov_addr = (dna_addr - 40) + mov_idx
+                        disp32 = struct.unpack_from("<i", insn_buf, mov_idx + 3)[0]
+                        target_addr = mov_addr + 7 + disp32
+                        found_proj_off = target_addr - base_address
+                        break
+            if found_proj_off:
+                break
+        if found_proj_off:
+            mul.OFF_PROJ_LIST = found_proj_off
+            print(f"  [+] 🎉 DYNAMIC BINGO! OFF_PROJ_LIST = {hex(mul.OFF_PROJ_LIST)}")
+        else:
+            mul.OFF_PROJ_LIST = 0xadf9598
+            print(f"  [!] ⚠️ ใช้ค่า Default สำหรับ Projectile Table: {hex(mul.OFF_PROJ_LIST)}")
 
     # 5️⃣ หา OFF_AIR_VEL (0x318)
     # 🧬 DNA: 0F 10 ?? 18 03 00 00 0F 10 ?? 24 03 00 00 (จาก 025effcb)
@@ -1154,7 +1206,7 @@ def init_dynamic_offsets(scanner, base_address):
     if not visual_valid and target_cgame_ptr:
         # Dynamic Auto-Scan: ค้นหากล้องและเมทริกซ์จาก CGame candidate
         cam_offsets_to_try = [0x660, 0x670, 0x668, 0x6f8, 0x708, 0x640, 0x648, 0x698, 0x6b8, 0x6c0, 0x5d8]
-        mat_offsets_to_try = [0x1d8, 0x1c0, 0x1a0, 0x120, 0x198, 0x118, 0x228]
+        mat_offsets_to_try = [0x1d8, 0x1c0, 0x1a0, 0x120, 0x198, 0x118]
         found_visual = False
         for c_off in cam_offsets_to_try:
             raw_cam = scanner.read_mem(target_cgame_ptr + c_off, 8)

@@ -77,7 +77,7 @@ def dump_ccip_offsets():
     
     weapon_ptr = 0
     weapon_src = "None"
-    off_w = getattr(mul, "OFF_WEAPON_PTR", 0x3F0)
+    off_w = getattr(mul, "OFF_WEAPON_PTR", 0x400)
 
     # Check cgame_base + OFF_WEAPON_PTR (Primary global weapon container)
     if mul.is_valid_ptr(cgame_base):
@@ -125,10 +125,10 @@ def dump_ccip_offsets():
 
     print_header("2. BULLET & BALLISTICS PROPERTIES SCAN")
     known_fields = {
-        "Muzzle Speed": getattr(mul, "OFF_BULLET_SPEED", 0x2118),
-        "Bullet Mass": getattr(mul, "OFF_BULLET_MASS", 0x2124),
-        "Caliber (m)": getattr(mul, "OFF_BULLET_CALIBER", 0x2128),
-        "Drag Coeff (Cd)": getattr(mul, "OFF_BULLET_CD", 0x212C),
+        "Muzzle Speed": getattr(mul, "OFF_BULLET_SPEED", 0x2140),
+        "Bullet Mass": getattr(mul, "OFF_BULLET_MASS", 0x214C),
+        "Caliber (m)": getattr(mul, "OFF_BULLET_CALIBER", 0x2150),
+        "Drag Coeff (Cd)": getattr(mul, "OFF_BULLET_CD", 0x2160),
     }
     
     for label, off in known_fields.items():

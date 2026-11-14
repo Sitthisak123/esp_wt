@@ -82,7 +82,7 @@ def read_matrix(scanner, camera_ptr, matrix_off):
     values = struct.unpack("<16f", raw[:64])
     if len(values) != 16 or not all(math.isfinite(v) for v in values):
         return None
-    if any(abs(v) > 1e6 for v in values):
+    if any(abs(v) > 1e9 for v in values):
         return None
     if sum(1 for v in values if abs(v) > 1e-6) < 6:
         return None

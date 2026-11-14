@@ -9,8 +9,8 @@ import subprocess
 import traceback
 import mss
 from collections import deque
-from PyQt5.QtGui import QImage, QPixmap, QPolygon
-from PyQt5.QtCore import QRect, QPoint
+from PyQt5.QtGui import QImage, QPixmap, QPolygon, QPolygonF
+from PyQt5.QtCore import QRect, QPoint, QPointF
 
 try:
     import keyboard
@@ -153,70 +153,154 @@ def _unit_family_from_code(code):
 def _match_pragmatic_unit_family_code(family_tag, token):
     family_tag = str(family_tag or "").lower()
     token = str(token or "").lower()
+    token_clean = token.replace("-", "_").replace(" ", "_").replace(".", "_")
 
-    if family_tag == "exp_tank":
-        light_patterns = (
-            "pt_76",
-            "pzkpfw_ii",
-            "m22_",
-            "m24_",
-            "m41",
-            "amx_13",
-            "asu_57",
-            "asu_85",
-            "bmp_",
-            "brdm",
-            "btr_",
-            "pt-76",
-        )
-        heavy_patterns = (
-            "tiger_ii",
-            "tiger ii",
-            "is_",
-            "is-",
-            "js_",
-            "js-",
-            "kv_",
-            "kv-",
-            "churchill",
-            "t26e5",
-            "t29",
-            "t30",
-            "t32",
-            "m103",
-            "conqueror",
-        )
-        td_patterns = (
-            "panzerjager",
-            "jagd",
-            "su_85",
-            "su-85",
-            "su_100",
-            "su-100",
-            "asu_57",
-            "asu-57",
-            "asu_85",
-            "asu-85",
-        )
-        aa_patterns = (
-            "sdkfz_6_2",
-            "zsu_",
-            "wirbelwind",
-            "ostwind",
-            "coelian",
-            "spaa",
-        )
+    light_patterns = (
+        "pt_76", "pt-76",
+        "pzkpfw_ii", "pz_ii", "pz-ii", "pz_2", "pz-2",
+        "m22_", "m22",
+        "m24_", "m24",
+        "m41",
+        "amx_13", "amx-13",
+        "asu_57", "asu-57",
+        "asu_85", "asu-85",
+        "bmp_", "bmp-", "bmp",
+        "brdm",
+        "btr_", "btr-", "btr",
+        "bradley",
+        "marder",
+        "warrior",
+        "dardo",
+        "vbc",
+        "freccia",
+        "type_89", "type-89",
+        "strf",
+        "cv90", "cv_90",
+        "rooikat",
+        "centauro",
+        "puma",
+        "tam", "tam_2",
+        "wiesel",
+        "type_16", "type-16",
+        "bmd",
+        "sprut",
+        "ratel",
+        "stryker", "m1128",
+        "m8_", "m8-",
+        "m5a1", "m5_stuart",
+        "sheridan",
+        "begleit", "begleitpanzer",
+        "studebaker", "truck",
+        "t_70", "t-70",
+        "t_80_light",
+        "t_60", "t-60",
+        "t_50", "t-50",
+        "t_26", "t-26",
+        "bt_5", "bt-5",
+        "bt_7", "bt-7",
+        "lvt",
+        "m3_stuart", "m3 stuart",
+    )
+    heavy_patterns = (
+        "tiger",
+        "churchill",
+        "is_", "is-", "is_1", "is_2", "is_3", "is_4", "is_6", "is_7",
+        "t_10", "t-10",
+        "js_", "js-",
+        "kv_", "kv-", "kv_1", "kv_2",
+        "t26e5",
+        "t29",
+        "t30",
+        "t32",
+        "m103",
+        "conqueror",
+        "black_prince",
+        "tortoise",
+        "maus",
+        "e_100", "e-100",
+        "object_279",
+        "super_pershing",
+        "t34_heavy",
+        "caernarvon",
+    )
+    td_patterns = (
+        "panzerjager", "panzerjaeger",
+        "jagd",
+        "su_85", "su-85",
+        "su_100", "su-100",
+        "su_122", "su-122",
+        "su_152", "su-152",
+        "isu_152", "isu-152",
+        "isu_122", "isu-122",
+        "asu_57", "asu-57",
+        "asu_85", "asu-85",
+        "stug",
+        "hetzer",
+        "m18",
+        "m10",
+        "m36",
+        "dicker_max",
+        "sturer_emil",
+        "nashorn",
+        "charioteer",
+        "t95",
+        "t28",
+        "strv_103", "strv103",
+        "vidar",
+        "m109",
+        "fv4005", "fv4004",
+        "ferdinand",
+        "elefant",
+        "waffentrager",
+        "marder_iii",
+        "archer",
+        "achilles",
+        "hellcat",
+        "ho_ri",
+        "type_75_sph",
+        "bandkanon",
+    )
+    aa_patterns = (
+        "sdkfz_6_2", "sdkfz",
+        "zsu_", "zsu-", "zsu",
+        "wirbelwind",
+        "ostwind",
+        "coelian",
+        "spaa",
+        "sam",
+        "roland",
+        "tor_", "tor-", "tor_m", "tor-m",
+        "gepard",
+        "adats",
+        "flakpanzer",
+        "kugelblitz",
+        "m163",
+        "m19", "m19a1",
+        "m42",
+        "sidam",
+        "marksman",
+        "falcon",
+        "strela",
+        "tunguska",
+        "pantsir",
+        "chaparral",
+        "lav_ad", "lav-ad",
+        "ito_90", "ito-90",
+        "stormer",
+        "type_87", "type_93",
+        "pgz",
+        "shilka",
+        "flak",
+    )
 
-        if any(p in token for p in aa_patterns):
-            return "AA"
-        if any(p in token for p in td_patterns):
-            return "TD"
-        if any(p in token for p in heavy_patterns):
-            return "HT"
-        if any(p in token for p in light_patterns):
-            return "LT"
-        return ""
-
+    if any(p in token or p in token_clean for p in aa_patterns):
+        return "AA"
+    if any(p in token or p in token_clean for p in td_patterns):
+        return "TD"
+    if any(p in token or p in token_clean for p in heavy_patterns):
+        return "HT"
+    if any(p in token or p in token_clean for p in light_patterns):
+        return "LT"
     return ""
 
 COLOR_INFO_TEXT                 = (255, 228, 64, 255)   
@@ -364,10 +448,10 @@ AUTO_CM_STAGE2_TIME_LEFT        = 2.5           # เวลาบินถึง
 AUTO_CM_STAGE2_COUNTDOWN        = 0.25          # ระยะห่างการกดปล่อยซ้ำแบบเร่งด่วน (วินาที)
 
 BULLET_GRAVITY       = 9.80665   
-BOMB_CCIP_DRAG_K     = 0.0000175  # Calibrated ballistic drag k (m^-1) for aerial bombs (0.0001 was too much, 0.0 was slightly too little)
-ENABLE_REAL_BOMB_CCIP = True      # set False are Broken ; Use aerodynamic drag + atmospheric density simulation for Real CCIP
-ENABLE_ARCADE_CCIP_COMPARISON = True # Draw secondary subtle marker for arcade impact comparison
-DEBUG_DRAW_BOMB_TRAJECTORY = False # Draw 3D bomb flight trajectory arc
+BOMB_CCIP_DRAG_K     = 0.0000175  # Calibrated ballistic drag k (m^-1) for aerial bombs
+ENABLE_REAL_BOMB_CCIP = False     # 🎯 ใช้งาน Direct CCIP จากเอนจินเกมตรง (+0x1CCC) เป็นระบบหลัก (Real CCIP simulation ปิดไว้)
+ENABLE_ARCADE_CCIP_COMPARISON = False # ปิดการเปรียบเทียบสองวง เพื่อให้เห็นเฉพาะเป้าเล็ง Direct CCIP หลักที่แม่นยำ
+DEBUG_DRAW_BOMB_TRAJECTORY = False  # วาดเส้นวิถี 3D Trajectory จากเครื่องบินไปยังจุดตก Direct CCIP
 
 # ==========================================
 # 🚀 ROCKET CCIP FOR AIR (FFAR Mighty Mouse telemetry-fitted)
@@ -407,7 +491,7 @@ DEBUG_AXIS_LENGTH_GROUND = 2.4
 DEBUG_AXIS_LENGTH_AIR = 8.0
 
 # 💣 & 🚀 CCIP OVERLAY FLAGS
-BOMB_CCIP_SMOOTHING_ALPHA        = 0.35   # Smoothing factor for Bomb CCIP (1.0=instant/raw, 0.30=smooth EMA filtering)
+BOMB_CCIP_SMOOTHING_ALPHA        = 0.85   # Smoothing factor for Bomb CCIP (0.85=fast responsive tracking, 1.0=instant/raw)
 
 ENABLE_ROCKET_CCIP               = False   # Set to False to turn OFF Air-to-Ground Rocket CCIP
 ROCKET_CCIP_SMOOTHING_ALPHA      = 0.3   # Smoothing factor (1.0=instant/raw, 0.30=smooth EMA filtering)
@@ -543,14 +627,14 @@ VERTICAL_BASELINE_LAST_MATCH = {
 DYNAMIC_PARALLAX_SCALE = 1
 DYNAMIC_WORLDSPACE_ENABLE = True
 
-BALLISTIC_STRUCT_BASE_OFF = 0x2120
-BALLISTIC_SPEED_OFF = 0x2118
-BALLISTIC_MASS_OFF = 0x2124
-BALLISTIC_CALIBER_OFF = 0x2128
-BALLISTIC_CX_OFF = 0x212C
-BALLISTIC_MAX_DISTANCE_OFF = 0x2130
-BALLISTIC_VEL_RANGE_X_OFF = 0x2144
-BALLISTIC_VEL_RANGE_Y_OFF = 0x2148
+BALLISTIC_STRUCT_BASE_OFF = 0x2140
+BALLISTIC_SPEED_OFF = 0x2140
+BALLISTIC_MASS_OFF = 0x214C
+BALLISTIC_CALIBER_OFF = 0x2150
+BALLISTIC_CX_OFF = 0x2160
+BALLISTIC_MAX_DISTANCE_OFF = 0x2158
+BALLISTIC_VEL_RANGE_X_OFF = 0x216C
+BALLISTIC_VEL_RANGE_Y_OFF = 0x2170
 
 BALLISTIC_PERSISTENCE_PATH = os.path.join("config", "ballistic_layout_persistence.json")
 BBOX_PERSISTENCE_PATH = os.path.join("config", "unit_bbox_persistence.json")
@@ -881,6 +965,16 @@ def _infer_ballistic_layout_name():
     max_dist_rel = BALLISTIC_MAX_DISTANCE_OFF - BALLISTIC_STRUCT_BASE_OFF
     vel_x_rel = BALLISTIC_VEL_RANGE_X_OFF - BALLISTIC_STRUCT_BASE_OFF
     vel_y_rel = BALLISTIC_VEL_RANGE_Y_OFF - BALLISTIC_STRUCT_BASE_OFF
+    if (
+        speed_rel == 0x00
+        and mass_rel == 0x0C
+        and caliber_rel == 0x10
+        and cx_rel == 0x20
+        and max_dist_rel == 0x18
+        and vel_x_rel == 0x2C
+        and vel_y_rel == 0x30
+    ):
+        return "layout_verified_ref5"
     if (
         speed_rel == -0x08
         and mass_rel == 0x04
@@ -1662,8 +1756,23 @@ def _resolve_dynamic_ground_subclass(scanner, u_ptr, family_tag):
 
 
 
-def _resolve_unit_family_enum(family_name, profile_tag, profile_path, unit_key, name_key, short_name, is_air, scanner=None, u_ptr=0):
-    family_tag = (family_name or profile_tag or "").lower()
+def _resolve_unit_family_enum(family_name, profile_tag, profile_path, unit_key, name_key, short_name, is_air, scanner=None, u_ptr=0, subclass=None, **kwargs):
+    family_tag = (family_name or profile_tag or "").lower().strip()
+    sub_l = str(subclass or "").lower().replace("\xa0", " ").strip()
+    
+    # Read subclass/family directly from memory if missing and scanner/u_ptr provided
+    if scanner and u_ptr:
+        info_ptr = _read_u64_fast(scanner, u_ptr + OFF_UNIT_INFO)
+        if _is_valid_ptr(info_ptr):
+            if not sub_l:
+                s_raw = mul._read_info_string(scanner, info_ptr, OFF_INFO_SUBCLASS, 64)
+                if s_raw:
+                    sub_l = s_raw.lower().replace("\xa0", " ").strip()
+            if not family_tag or family_tag == "none":
+                f_raw = mul._read_info_string(scanner, info_ptr, OFF_INFO_FAMILY, 64)
+                if f_raw:
+                    family_tag = f_raw.lower().strip()
+
     token = " ".join((
         family_name or "",
         profile_tag or "",
@@ -1671,17 +1780,98 @@ def _resolve_unit_family_enum(family_name, profile_tag, profile_path, unit_key, 
         unit_key or "",
         name_key or "",
         short_name or "",
+        sub_l or "",
     )).lower()
 
-    if family_tag == "exp_helicopter":
-        return UNIT_FAMILY_AIR_HELICOPTER
-    if family_tag == "exp_bomber":
-        return UNIT_FAMILY_AIR_BOMBER
-    if family_tag in ("exp_assault", "exp_attacker"):
-        return UNIT_FAMILY_AIR_ATTACKER
-    if family_tag == "exp_fighter":
+    # 1. AIR CHECK
+    is_air_candidate = is_air or (
+        family_tag.startswith("exp_") and (
+            "fighter" in family_tag or "bomber" in family_tag or 
+            "assault" in family_tag or "attacker" in family_tag or 
+            "helicopter" in family_tag
+        )
+    )
+    if is_air_candidate:
+        if family_tag == "exp_helicopter" or "helicopter" in sub_l or "helicopter" in token:
+            return UNIT_FAMILY_AIR_HELICOPTER
+        if family_tag == "exp_bomber" or "bomber" in sub_l or "bomber" in token:
+            return UNIT_FAMILY_AIR_BOMBER
+        if (
+            family_tag in ("exp_assault", "exp_attacker") or
+            "assault" in sub_l or "attacker" in sub_l or "strike" in sub_l or
+            "assault" in token or "attacker" in token
+        ):
+            return UNIT_FAMILY_AIR_ATTACKER
+        if family_tag == "exp_fighter" or "fighter" in sub_l or "fighter" in token:
+            return UNIT_FAMILY_AIR_FIGHTER
         return UNIT_FAMILY_AIR_FIGHTER
-    if family_tag in (
+
+    # 2. SHIP CHECK
+    is_ship_candidate = (
+        family_tag in ("exp_cruiser", "exp_destroyer", "exp_torpedo_gun_boat", "exp_gun_boat", "exp_torpedo_boat") or
+        any(s in sub_l for s in ("battleship", "carrier", "cruiser", "frigate", "boat", "fast attack craft")) or
+        ("destroyer" in sub_l and "tank" not in sub_l) or
+        any(s in token for s in ("battleship", "battlecruiser", "frigate", "ships/")) or
+        ("destroyer" in token and "tank" not in token)
+    )
+    if is_ship_candidate:
+        if "battleship" in sub_l or "battlecruiser" in token or "battleship" in token:
+            return UNIT_FAMILY_SHIP_BATTLESHIP
+        if "carrier" in sub_l or "cruiser" in sub_l or "cruiser" in token or family_tag == "exp_cruiser":
+            return UNIT_FAMILY_SHIP_CRUISER
+        if ("destroyer" in sub_l and "tank" not in sub_l) or ("destroyer" in token and "tank" not in token) or family_tag == "exp_destroyer":
+            return UNIT_FAMILY_SHIP_DESTROYER
+        if "frigate" in sub_l or "frigate" in token:
+            return UNIT_FAMILY_SHIP_FRIGATE
+        if (
+            "boat" in sub_l or "fast attack craft" in sub_l or
+            family_tag in ("exp_torpedo_gun_boat", "exp_gun_boat", "exp_torpedo_boat") or
+            any(b in token for b in ("gun_boat", "torpedo_boat", "type143", "s38", "lcs_"))
+        ):
+            return UNIT_FAMILY_SHIP_BOAT
+
+    # 3. GROUND - High-Confidence Subclass String (0x30) [ZERO SYSCALL FIRST!]
+    if sub_l:
+        if sub_l in ("spaa", "sam") or "air defence" in sub_l or "air_defence" in sub_l or "anti-aircraft" in sub_l:
+            return UNIT_FAMILY_GROUND_SPAA
+        if sub_l in ("light tank", "light", "scout", "recon", "vehicle", "truck") or "light tank" in sub_l or "armored car" in sub_l or "armoured car" in sub_l or "ifv" in sub_l or "apc" in sub_l:
+            return UNIT_FAMILY_GROUND_LIGHT_TANK
+        if sub_l in ("heavy tank", "infantry tank") or "heavy tank" in sub_l or "infantry tank" in sub_l:
+            return UNIT_FAMILY_GROUND_HEAVY_TANK
+        if sub_l in ("tank destroyer", "spg", "gun carrier") or "tank destroyer" in sub_l or "assault gun" in sub_l:
+            return UNIT_FAMILY_GROUND_TANK_DESTROYER
+        if sub_l in ("mbt", "medium tank") or "medium tank" in sub_l or "mbt" in sub_l:
+            return UNIT_FAMILY_GROUND_MEDIUM_TANK
+
+    # 4. GROUND - Engine Family Tag (0x38)
+    if family_tag == "exp_spaa":
+        return UNIT_FAMILY_GROUND_SPAA
+    if family_tag in ("exp_light_tank", "exp_tank_light", "exp_ltank"):
+        return UNIT_FAMILY_GROUND_LIGHT_TANK
+    if family_tag == "exp_heavy_tank":
+        return UNIT_FAMILY_GROUND_HEAVY_TANK
+    if family_tag in ("exp_tank_destroyer", "exp_tank_destr"):
+        return UNIT_FAMILY_GROUND_TANK_DESTROYER
+
+    # 5. GROUND - Direct Token Substrings
+    if "spaa" in token or "sam" in token:
+        return UNIT_FAMILY_GROUND_SPAA
+    if "light_tank" in token or "light tank" in token:
+        return UNIT_FAMILY_GROUND_LIGHT_TANK
+    if "tank_destroyer" in token or "tank_destr" in token:
+        return UNIT_FAMILY_GROUND_TANK_DESTROYER
+    if "heavy_tank" in token:
+        return UNIT_FAMILY_GROUND_HEAVY_TANK
+
+    # 6. GROUND - Pragmatic Pattern Matching
+    pragmatic_code = _match_pragmatic_unit_family_code(family_tag, token)
+    if pragmatic_code:
+        family_from_code = _unit_family_from_code(pragmatic_code)
+        if family_from_code != UNIT_FAMILY_UNKNOWN:
+            return family_from_code
+
+    # 7. GROUND - Dynamic Subclass Check (Fallback only if string match inconclusive & scanner available)
+    if scanner and u_ptr and family_tag in (
         "exp_spaa",
         "exp_light_tank",
         "exp_tank_light",
@@ -1694,70 +1884,7 @@ def _resolve_unit_family_enum(family_name, profile_tag, profile_path, unit_key, 
         dynamic_ground_family = _resolve_dynamic_ground_subclass(scanner, u_ptr, family_tag)
         if dynamic_ground_family is not None:
             return dynamic_ground_family
-    if family_tag == "exp_destroyer":
-        return UNIT_FAMILY_SHIP_DESTROYER
-    if family_tag == "exp_cruiser":
-        return UNIT_FAMILY_SHIP_CRUISER
-    if family_tag in ("exp_torpedo_gun_boat", "exp_gun_boat", "exp_torpedo_boat"):
-        return UNIT_FAMILY_SHIP_BOAT
 
-    if is_air:
-        if "helicopter" in token:
-            return UNIT_FAMILY_AIR_HELICOPTER
-        if "bomber" in token:
-            return UNIT_FAMILY_AIR_BOMBER
-        if "attacker" in token or "assault" in token:
-            return UNIT_FAMILY_AIR_ATTACKER
-        if "fighter" in token:
-            return UNIT_FAMILY_AIR_FIGHTER
-        return UNIT_FAMILY_AIR_FIGHTER
-
-    if (
-        "battleship" in token or
-        "battlecruiser" in token
-    ):
-        return UNIT_FAMILY_SHIP_BATTLESHIP
-    if "cruiser" in token:
-        return UNIT_FAMILY_SHIP_CRUISER
-    if "destroyer" in token:
-        return UNIT_FAMILY_SHIP_DESTROYER
-    if "frigate" in token:
-        return UNIT_FAMILY_SHIP_FRIGATE
-    if (
-        "torpedo_gun_boat" in token or
-        "gun_boat" in token or
-        "torpedo_boat" in token or
-        "type143" in token or
-        "s38" in token or
-        "lcs_" in token or
-        "ships/" in token
-    ):
-        return UNIT_FAMILY_SHIP_BOAT
-    if "spaa" in token:
-        return UNIT_FAMILY_GROUND_SPAA
-    if (
-        "light_tank" in token or
-        "light tank" in token or
-        "exp_light_tank" in token or
-        "exp_tank_light" in token
-    ):
-        return UNIT_FAMILY_GROUND_LIGHT_TANK
-    if "tank_destroyer" in token or "tank_destr" in token:
-        return UNIT_FAMILY_GROUND_TANK_DESTROYER
-    if "heavy_tank" in token:
-        return UNIT_FAMILY_GROUND_HEAVY_TANK
-    if "tank" in token:
-        pragmatic_code = _match_pragmatic_unit_family_code(family_tag, token)
-        if pragmatic_code:
-            family_from_code = _unit_family_from_code(pragmatic_code)
-            if family_from_code != UNIT_FAMILY_UNKNOWN:
-                return family_from_code
-        return UNIT_FAMILY_GROUND_MEDIUM_TANK
-    pragmatic_code = _match_pragmatic_unit_family_code(family_tag, token)
-    if pragmatic_code:
-        family_from_code = _unit_family_from_code(pragmatic_code)
-        if family_from_code != UNIT_FAMILY_UNKNOWN:
-            return family_from_code
     if not is_air:
         return UNIT_FAMILY_GROUND_MEDIUM_TANK
     return UNIT_FAMILY_UNKNOWN
@@ -2003,6 +2130,23 @@ def _draw_unit_class_icon(painter, center_x, center_y, unit_family, size, is_rec
         painter.drawLine(int(center_x - half), int(center_y), int(center_x), int(center_y - 6))
         painter.drawLine(int(center_x + half), int(center_y), int(center_x), int(center_y - 6))
         painter.drawLine(int(center_x - 4), int(center_y + 3), int(center_x + 4), int(center_y + 3))
+        return
+
+    if not is_air:
+        # Fallback for ground units: draw generic medium tank / vehicle polygon (never draw airplane on ground units)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(color)
+        poly = QPolygon([
+            QPoint(int(center_x - body_hw), y1),  
+            QPoint(int(center_x + body_hw), y1),  
+            QPoint(int(center_x + body_hw), y3),  
+            QPoint(int(center_x + inner_hw), y3), 
+            QPoint(int(center_x + inner_hw), y2), 
+            QPoint(int(center_x - inner_hw), y2), 
+            QPoint(int(center_x - inner_hw), y3), 
+            QPoint(int(center_x - body_hw), y3)   
+        ])
+        painter.drawPolygon(poly)
         return
 
     painter.drawLine(int(center_x), int(center_y - 10), int(center_x), int(center_y + 8))
@@ -2668,7 +2812,7 @@ def _read_ballistic_from_air_unit(scanner, my_unit, cgame_base=0):
     if not scanner:
         return None
 
-    # 1. 🎯 Dynamic Memory Read: อ่านข้อมูลขีปนาวุธสดจาก cgame + OFF_WEAPON_PTR (0x3f0)
+    # 1. 🎯 Dynamic Memory Read: อ่านข้อมูลขีปนาวุธสดจาก cgame + OFF_WEAPON_PTR (0x400)
     if cgame_base:
         w_ptr = mul._read_ptr(scanner, cgame_base + mul.OFF_WEAPON_PTR)
         if mul.is_valid_ptr(w_ptr):
@@ -2676,17 +2820,22 @@ def _read_ballistic_from_air_unit(scanner, my_unit, cgame_base=0):
             if raw and len(raw) >= 0x100:
                 best_cal = None
                 cal_off = None
-                # สแกนหา Caliber ในช่วง 0x2140 - 0x2160
-                for off in range(0x40, 0x60, 4):
-                    val = struct.unpack_from("<f", raw, off)[0]
-                    if 0.007 <= val <= 0.080:  # 7.62mm ถึง 80mm
-                        best_cal = val
-                        cal_off = off
-                        break
+                # ตรวจสอบ Caliber ที่ Offset มาตรฐาน 0x50 (0x2150 ตาม ref5.txt) ก่อนเสมอ
+                cand_cal = struct.unpack_from("<f", raw, 0x50)[0]
+                if 0.005 <= cand_cal <= 0.150:
+                    best_cal = cand_cal
+                    cal_off = 0x50
+                else:
+                    for off in (0x50, 0x48, 0x54, 0x44):
+                        val = struct.unpack_from("<f", raw, off)[0]
+                        if 0.005 <= val <= 0.150:
+                            best_cal = val
+                            cal_off = off
+                            break
 
                 if best_cal is not None:
-                    # Muzzle Velocity (Speed)
-                    speed = struct.unpack_from("<f", raw, cal_off - 0x0c)[0]
+                    # Muzzle Velocity (Speed) - อยู่ที่ cal_off - 0x10 (0x2140)
+                    speed = struct.unpack_from("<f", raw, cal_off - 0x10)[0]
                     if not (BALLISTIC_MIN_SPEED <= speed <= BALLISTIC_MAX_SPEED):
                         for off in range(cal_off - 0x20, cal_off, 4):
                             s_cand = struct.unpack_from("<f", raw, off)[0]
@@ -2694,20 +2843,20 @@ def _read_ballistic_from_air_unit(scanner, my_unit, cgame_base=0):
                                 speed = s_cand
                                 break
 
-                    # Aerodynamic Drag (Cx)
+                    # Aerodynamic Drag (Cx) - อยู่ที่ cal_off + 0x10 (0x2160)
                     cx = 0.30
-                    for off in (cal_off + 0x08, cal_off + 0x04):
+                    for off in (cal_off + 0x10, cal_off + 0x08, cal_off + 0x04):
                         c_cand = struct.unpack_from("<f", raw, off)[0]
                         if BALLISTIC_MIN_CX <= c_cand <= BALLISTIC_MAX_CX_FOR_DRAG:
                             cx = c_cand
                             break
 
-                    # Projectile Mass (kg)
-                    mass_cand = struct.unpack_from("<f", raw, 0x34)[0]
+                    # Projectile Mass (kg) - อยู่ที่ cal_off - 0x04 (0x214C)
+                    mass_cand = struct.unpack_from("<f", raw, cal_off - 0x04)[0]
                     mass = mass_cand if (BALLISTIC_MIN_MASS <= mass_cand <= BALLISTIC_MAX_MASS) else (best_cal ** 3 * 10000.0)
 
-                    # Max Distance (m)
-                    dist_cand = struct.unpack_from("<f", raw, cal_off + 0x0c)[0]
+                    # Max Distance (m) - อยู่ที่ cal_off + 0x08 (0x2158)
+                    dist_cand = struct.unpack_from("<f", raw, cal_off + 0x08)[0]
                     max_dist = dist_cand if (BALLISTIC_MIN_DISTANCE <= dist_cand <= BALLISTIC_MAX_DISTANCE) else 4000.0
 
                     if BALLISTIC_MIN_SPEED <= speed <= BALLISTIC_MAX_SPEED:
@@ -3527,6 +3676,8 @@ class ESPOverlay(QOpenGLWidget):
         self.f10_pressed_last = False
         self.max_reload_cache = {}
         self.profile_cache = {} # 🛡️ New Profile Cache
+        self.gui_unit_family_cache = {} # 🎯 Fast GUI Unit Family Cache (Zero-Syscall)
+        self.gui_dna_cache = {}         # 🧬 Fast GUI DNA Cache (Zero-Syscall)
         self.unit_name_by_ptr = {}
         self.unit_team_by_ptr = {}
         self.unit_is_air_by_ptr = {}
@@ -3710,6 +3861,10 @@ class ESPOverlay(QOpenGLWidget):
             self.vel_window.clear()
         if hasattr(self, 'profile_cache'):
             self.profile_cache.clear()
+        if hasattr(self, 'gui_unit_family_cache'):
+            self.gui_unit_family_cache.clear()
+        if hasattr(self, 'gui_dna_cache'):
+            self.gui_dna_cache.clear()
         if hasattr(self, 'air_alert_seen'):
             self.air_alert_seen.clear()
         if hasattr(self, 'recon_spawn_watch'):
@@ -4794,13 +4949,26 @@ class ESPOverlay(QOpenGLWidget):
             my_is_recon = _is_recon_drone_like(f"{my_name} {my_name_key}")
             my_can_auto_cm = bool(my_is_air and not my_is_recon)
 
-            # Cache reset on my_unit change or when no my_unit
-            if not my_unit:
+            my_state = getattr(snapshot, 'my_state', 0) if (snapshot and snapshot.is_valid) else 0
+            if not my_state and my_unit:
+                st_raw = self.scanner.read_mem(my_unit + mul.OFF_UNIT_STATE, 2)
+                if st_raw and len(st_raw) == 2:
+                    my_state = struct.unpack("<H", st_raw)[0]
+            my_is_dead = bool(my_state >= 2)
+            self.my_is_dead = my_is_dead
+
+            # Cache reset on my_unit change or when no my_unit or unit is destroyed
+            if not my_unit or my_is_dead:
                 if self.last_my_unit != 0:
                     reset_ballistic_cache()
                     if hasattr(self, 'ballistic_zero_cache'):
                         self.ballistic_zero_cache.clear()
                     self.last_my_unit = 0
+                if hasattr(self, "missile_tracks") and self.missile_tracks:
+                    self.missile_tracks.clear()
+                self.missile_cache = []
+                if hasattr(self, "missile_scanner"): self.missile_scanner.clear_cache()
+                if hasattr(self, "_data_pump") and self._data_pump: self._data_pump.clear_missile_cache()
             elif self.last_my_unit and my_unit != self.last_my_unit:
                 reset_runtime_caches(clear_view=True)
                 reset_ballistic_cache()
@@ -4926,8 +5094,8 @@ class ESPOverlay(QOpenGLWidget):
                     painter.setPen(QColor(255, 180, 50, ecs_alpha))
                     painter.drawText(20, hud_y, f"🔄 ECS: {ecs_state}")
 
-            # 5. Active Missiles
-            active_m_count = len(self.missile_tracks) if hasattr(self, 'missile_tracks') and self.missile_tracks else (len(self.missile_cache) if hasattr(self, 'missile_cache') and self.missile_cache else 0)
+            # 5. Active Missiles (Only live, active missile tracks)
+            active_m_count = len(self.missile_tracks) if hasattr(self, 'missile_tracks') and self.missile_tracks else 0
             if active_m_count > 0:
                 hud_y += 25
                 painter.setFont(QFont("Arial", 11, QFont.Bold))
@@ -5303,6 +5471,12 @@ class ESPOverlay(QOpenGLWidget):
             for ptr in list(self.profile_cache.keys()):
                 if ptr not in current_seen_ptrs:
                     del self.profile_cache[ptr]
+            for ptr in list(self.gui_unit_family_cache.keys()):
+                if ptr not in current_seen_ptrs:
+                    del self.gui_unit_family_cache[ptr]
+            for ptr in list(self.gui_dna_cache.keys()):
+                if ptr not in current_seen_ptrs:
+                    del self.gui_dna_cache[ptr]
             for ptr in list(self.recon_spawn_watch.keys()):
                 if (curr_t - float(self.recon_spawn_watch[ptr].get("last_seen", curr_t))) > 5.0:
                     del self.recon_spawn_watch[ptr]
@@ -5590,7 +5764,7 @@ class ESPOverlay(QOpenGLWidget):
                     elif t_snap:
                         box_data = None
                         dynamic_box_source = ""
-                        target_rot = get_unit_rotation(self.scanner, u_ptr)
+                        target_rot = t_snap.rot
                     else:
                         box_data, dynamic_box_source = _get_dynamic_target_box_data(self.scanner, u_ptr, is_air_target)
                         if box_data and len(box_data) > 3:
@@ -5616,7 +5790,7 @@ class ESPOverlay(QOpenGLWidget):
                     # 💥 เพิ่มตัวแปรสำหรับวาดเส้นปืน (Barrel) และแจ้งเตือนภัยคุกคาม
                     barrel_base_2d = None
                     barrel_data = None
-                    if t_snap and t_snap.barrel_data:
+                    if t_snap:
                         barrel_data = t_snap.barrel_data
                     elif target_rot and (not is_air_target):
                         barrel_data = get_weapon_barrel(self.scanner, u_ptr, pos, target_rot, should_log=False)
@@ -5882,8 +6056,11 @@ class ESPOverlay(QOpenGLWidget):
                     physics_is_air = is_air_target
                     unit_family = getattr(t_snap, 'unit_family', None) if t_snap else None
                     if unit_family is None:
+                        unit_family = self.gui_unit_family_cache.get(u_ptr)
+                    if unit_family is None:
                         unit_family = self.profile_cache.get(u_ptr, {}).get('unit_family')
                     if unit_family is None:
+                        unit_subclass = getattr(t_snap, 'subclass', '') if t_snap else ''
                         unit_family = _resolve_unit_family_enum(
                             family_name,
                             profile_tag,
@@ -5892,9 +6069,13 @@ class ESPOverlay(QOpenGLWidget):
                             name_key,
                             short_name,
                             physics_is_air,
-                            self.scanner,
-                            u_ptr,
+                            None if t_snap else self.scanner,
+                            0 if t_snap else u_ptr,
+                            subclass=unit_subclass,
                         )
+                        if unit_family is None:
+                            unit_family = UNIT_FAMILY_UNKNOWN
+                        self.gui_unit_family_cache[u_ptr] = unit_family
                         if u_ptr in self.profile_cache:
                             self.profile_cache[u_ptr]['unit_family'] = unit_family
                     family_is_air = unit_family in (
@@ -6629,22 +6810,6 @@ class ESPOverlay(QOpenGLWidget):
                         raw_mag = vel_meta.get('raw_mag', 0.0) * 3.6
                         pos_mag = vel_meta.get('pos_mag', 0.0) * 3.6
                         chosen_mag = math.sqrt(vx**2 + vy**2 + vz**2) * 3.6
-                        info_ptr = 0
-                        mov_ptr = 0
-                        mov_off = OFF_AIR_MOVEMENT if physics_is_air else OFF_GROUND_MOVEMENT
-                        try:
-                            info_raw = self.scanner.read_mem(u_ptr + mul.OFF_UNIT_INFO, 8)
-                            if info_raw and len(info_raw) == 8:
-                                info_ptr = struct.unpack("<Q", info_raw)[0]
-                        except:
-                            info_ptr = 0
-                        try:
-                            mov_raw = self.scanner.read_mem(u_ptr + mov_off, 8)
-                            if mov_raw and len(mov_raw) == 8:
-                                mov_ptr = struct.unpack("<Q", mov_raw)[0]
-                        except:
-                            mov_ptr = 0
-                        # ใช้ ANSI Code ย้อน Cursor ไปบนสุด และล้างถึงท้ายหน้าจอ (\033[H\033[J)
                         my_vel_meta = self.last_velocity_meta.get(my_unit, {})
                         my_vel_source = my_vel_meta.get('source', 'raw')
                         my_speed = math.sqrt(my_vx**2 + my_vy**2 + my_vz**2) * 3.6
@@ -6670,63 +6835,81 @@ class ESPOverlay(QOpenGLWidget):
                             },
                         }
                         
-                        out =  "================================================================\n"
-                        out += f"📊 WTM TACTICAL DASHBOARD | FPS: {int(self.current_fps):<3} | Units: {len(valid_targets):<2}\n"
-                        out += "================================================================\n"
-                        out += f"🟢 [MY UNIT]  : {hex(my_unit)}\n"
-                        out += f"🚀 Velocity   : {my_speed:>6.1f} km/h | V:({my_vx:>6.2f}, {my_vy:>6.2f}, {my_vz:>6.2f}) | SRC:{my_vel_source}\n"
-                        out += "-" * 64 + "\n"
-                        lock_label = '[🔒 LOCKED]' if self.target_locked_ptr != 0 else '[AUTO]'
-                        out += f"🎯 [TARGET]   : {clean_name.upper()} {lock_label:>35}\n"
-                        out += f"🧷 Ptr/Off    : UNIT:{hex(u_ptr)} | INFO:{hex(info_ptr) if info_ptr else '0x0'} | MOV:{hex(mov_ptr) if mov_ptr else '0x0'} @ {hex(mov_off)}\n"
-                        
-                        # 🧬 [DNA] ดึงและแสดงข้อมูลเชิงลึก
-                        dna = (self.profile_cache.get(u_ptr) or {}).get('dna')
-                        if not dna:
-                            dna = get_unit_detailed_dna(self.scanner, u_ptr)
-                            if u_ptr in self.profile_cache:
-                                self.profile_cache[u_ptr]['dna'] = dna or {}
-                        if dna:
-                            invul_str = " [GOD MODE]" if dna['is_invul'] else ""
-                            out += f"🧬 DNA        : NATION:{dna['nation_id']} | CLASS:{dna['class_id']} | STATE:{dna['state']}{invul_str}\n"
-                            out += f"🏷️ UNIT       : {dna['short_name']} ({dna['family']})\n"
-                            out += f"📛 KEY        : {dna['name_key']}\n"
-                        
-                        range_limit_text = (
-                            f"{leadmark_range_limit:.0f}m" if leadmark_range_limit > 0.0 else "OFF"
-                        )
-                        tof_limit_text = (
-                            f"{leadmark_tof_limit:.2f}s" if leadmark_tof_limit > 0.0 else "OFF"
-                        )
-                        tof_min_text = (
-                            "OFF(AIR)"
-                            if physics_is_air else
-                            (f"{float(MIN_TOF_LEADMARK):.2f}s" if float(MIN_TOF_LEADMARK) > 0.0 else "OFF")
-                        )
-                        out += f"📏 Distance   : {dist:>6.1f} m      | TOF: {best_t:>6.3f} s\n"
-                        out += f"🚀 Velocity   : {target_speed:>6.1f} km/h | V:({vx:>6.2f}, {vy:>6.2f}, {vz:>6.2f}) | SRC:{vel_source}\n"
-                        if physics_is_air and alt_smoothed_vel:
-                            alt_spd = math.hypot(*alt_smoothed_vel) * 3.6
-                            out += f"🌐 Alt Pos-Vel: {alt_spd:>6.1f} km/h | V:({alt_smoothed_vel[0]:>6.2f}, {alt_smoothed_vel[1]:>6.2f}, {alt_smoothed_vel[2]:>6.2f}) | Δspd:{abs(target_speed - alt_spd):>5.1f} km/h\n"
-                        out += f"📡 Vel Check  : raw={raw_mag:>6.1f} km/h | pos={pos_mag:>6.1f} km/h | PTR:{hex(u_ptr)}\n"
-                        out += f"🌪️ Accel      : {accel_mag:>6.2f} m/s² | A:({ax:>6.2f}, {ay:>6.2f}, {az:>6.2f})\n"
-                        out += f"🎯 Lead Limit : {range_limit_text} | RangeOK:{'Y' if leadmark_range_ok else 'N'} | TOFMin:{tof_min_text} | TOFLimit:{tof_limit_text} | TOFOK:{'Y' if leadmark_tof_ok else 'N'} | InRange:{'Y' if leadmark_in_range else 'N'}\n"
-                        out += "-" * 64 + "\n"
-                        out += f"📉 [BALLISTICS]\n"
-                        vel_lo, vel_hi = ballistic_profile["vel_range"]
-                        out += f"🔫 Bullet     : Spd:{current_bullet_speed:.0f} m/s | CD:{current_bullet_cd:.2f} | Mass:{current_bullet_mass:.2f} | Cal:{current_bullet_caliber:.3f}\n"
-                        gun_disp = getattr(self, 'current_gun_info', {}).get('hud_str', '')
-                        if gun_disp:
-                            out += f"🎯 Weapon     : {gun_disp[3:]}\n"
-                        out += f"📉 Drop       : Bullet: +{gravity_offset:>5.2f} m | Zero: {math.degrees(zero_pitch):>5.2f} deg | VRange:{vel_lo:.0f}-{vel_hi:.0f}\n"
-                        out += f"🧪 Model      : {ballistic_profile.get('model_enum', 0)} | drag_k:{ballistic_model.get('drag_k', 0.0):.6e}\n"
-                        out += "================================================================\n"
-                        out += " [Auto] Closest Target | [Ctrl+C] Exit\n"
-
                         should_refresh_console = (
                             (curr_t - self.last_debug_log_time) >= DEBUG_LOG_INTERVAL
                         )
                         if should_refresh_console:
+                            info_ptr = 0
+                            mov_ptr = 0
+                            mov_off = OFF_AIR_MOVEMENT if physics_is_air else OFF_GROUND_MOVEMENT
+                            try:
+                                info_raw = self.scanner.read_mem(u_ptr + mul.OFF_UNIT_INFO, 8)
+                                if info_raw and len(info_raw) == 8:
+                                    info_ptr = struct.unpack("<Q", info_raw)[0]
+                            except:
+                                info_ptr = 0
+                            try:
+                                mov_raw = self.scanner.read_mem(u_ptr + mov_off, 8)
+                                if mov_raw and len(mov_raw) == 8:
+                                    mov_ptr = struct.unpack("<Q", mov_raw)[0]
+                            except:
+                                mov_ptr = 0
+                            
+                            out =  "================================================================\n"
+                            out += f"📊 WTM TACTICAL DASHBOARD | FPS: {int(self.current_fps):<3} | Units: {len(valid_targets):<2}\n"
+                            out += "================================================================\n"
+                            out += f"🟢 [MY UNIT]  : {hex(my_unit)}\n"
+                            out += f"🚀 Velocity   : {my_speed:>6.1f} km/h | V:({my_vx:>6.2f}, {my_vy:>6.2f}, {my_vz:>6.2f}) | SRC:{my_vel_source}\n"
+                            out += "-" * 64 + "\n"
+                            lock_label = '[🔒 LOCKED]' if self.target_locked_ptr != 0 else '[AUTO]'
+                            out += f"🎯 [TARGET]   : {clean_name.upper()} {lock_label:>35}\n"
+                            out += f"🧷 Ptr/Off    : UNIT:{hex(u_ptr)} | INFO:{hex(info_ptr) if info_ptr else '0x0'} | MOV:{hex(mov_ptr) if mov_ptr else '0x0'} @ {hex(mov_off)}\n"
+                            
+                            # 🧬 [DNA] ดึงและแสดงข้อมูลเชิงลึก
+                            dna = self.gui_dna_cache.get(u_ptr) or (self.profile_cache.get(u_ptr) or {}).get('dna')
+                            if not dna:
+                                dna = get_unit_detailed_dna(self.scanner, u_ptr)
+                                if dna:
+                                    self.gui_dna_cache[u_ptr] = dna
+                                if u_ptr in self.profile_cache:
+                                    self.profile_cache[u_ptr]['dna'] = dna or {}
+                            if dna:
+                                invul_str = " [GOD MODE]" if dna.get('is_invul') else ""
+                                out += f"🧬 DNA        : NATION:{dna.get('nation_id')} | CLASS:{dna.get('class_id')} | STATE:{dna.get('state')}{invul_str}\n"
+                                out += f"🏷️ UNIT       : {dna.get('short_name')} ({dna.get('family')})\n"
+                                out += f"📛 KEY        : {dna.get('name_key')}\n"
+                            
+                            range_limit_text = (
+                                f"{leadmark_range_limit:.0f}m" if leadmark_range_limit > 0.0 else "OFF"
+                            )
+                            tof_limit_text = (
+                                f"{leadmark_tof_limit:.2f}s" if leadmark_tof_limit > 0.0 else "OFF"
+                            )
+                            tof_min_text = (
+                                "OFF(AIR)"
+                                if physics_is_air else
+                                (f"{float(MIN_TOF_LEADMARK):.2f}s" if float(MIN_TOF_LEADMARK) > 0.0 else "OFF")
+                            )
+                            out += f"📏 Distance   : {dist:>6.1f} m      | TOF: {best_t:>6.3f} s\n"
+                            out += f"🚀 Velocity   : {target_speed:>6.1f} km/h | V:({vx:>6.2f}, {vy:>6.2f}, {vz:>6.2f}) | SRC:{vel_source}\n"
+                            if physics_is_air and alt_smoothed_vel:
+                                alt_spd = math.hypot(*alt_smoothed_vel) * 3.6
+                                out += f"🌐 Alt Pos-Vel: {alt_spd:>6.1f} km/h | V:({alt_smoothed_vel[0]:>6.2f}, {alt_smoothed_vel[1]:>6.2f}, {alt_smoothed_vel[2]:>6.2f}) | Δspd:{abs(target_speed - alt_spd):>5.1f} km/h\n"
+                            out += f"📡 Vel Check  : raw={raw_mag:>6.1f} km/h | pos={pos_mag:>6.1f} km/h | PTR:{hex(u_ptr)}\n"
+                            out += f"🌪️ Accel      : {accel_mag:>6.2f} m/s² | A:({ax:>6.2f}, {ay:>6.2f}, {az:>6.2f})\n"
+                            out += f"🎯 Lead Limit : {range_limit_text} | RangeOK:{'Y' if leadmark_range_ok else 'N'} | TOFMin:{tof_min_text} | TOFLimit:{tof_limit_text} | TOFOK:{'Y' if leadmark_tof_ok else 'N'} | InRange:{'Y' if leadmark_in_range else 'N'}\n"
+                            out += "-" * 64 + "\n"
+                            out += f"📉 [BALLISTICS]\n"
+                            vel_lo, vel_hi = ballistic_profile["vel_range"]
+                            out += f"🔫 Bullet     : Spd:{current_bullet_speed:.0f} m/s | CD:{current_bullet_cd:.2f} | Mass:{current_bullet_mass:.2f} | Cal:{current_bullet_caliber:.3f}\n"
+                            gun_disp = getattr(self, 'current_gun_info', {}).get('hud_str', '')
+                            if gun_disp:
+                                out += f"🎯 Weapon     : {gun_disp[3:]}\n"
+                            out += f"📉 Drop       : Bullet: +{gravity_offset:>5.2f} m | Zero: {math.degrees(zero_pitch):>5.2f} deg | VRange:{vel_lo:.0f}-{vel_hi:.0f}\n"
+                            out += f"🧪 Model      : {ballistic_profile.get('model_enum', 0)} | drag_k:{ballistic_model.get('drag_k', 0.0):.6e}\n"
+                            out += "================================================================\n"
+                            out += " [Auto] Closest Target | [Ctrl+C] Exit\n"
+
                             if _console_supports_sticky_dashboard():
                                 if not self.console_initialized:
                                     sys.stdout.write("\033[2J\033[H")
@@ -7225,11 +7408,15 @@ class ESPOverlay(QOpenGLWidget):
                 bomb_path = []
 
                 if direct_bomb_impact:
-                    # 🎯 อ้างอิงระดับความสูงพื้นดิน: ใช้ความสูงเป้าหมายที่ล็อค หรือความสูงพื้นผิวภูมิประเทศจริงจากเอนจิน
-                    bomb_ground_y = locked_ground_target_y if locked_ground_target_y is not None else direct_bomb_impact[1]
+                    # 🎯 Direct CCIP เป็นระบบหลัก: อ่านจุดตกกระทบ 3D โดยตรงจากเอนจินเกม (+0x1CCC)
+                    bomb_impact_pos = direct_bomb_impact
+                    if my_pos:
+                        h_drop = max(0.0, my_pos[1] - direct_bomb_impact[1])
+                        bomb_tof = math.sqrt(2.0 * h_drop / BULLET_GRAVITY) if h_drop > 0 else 0.0
 
                     if ENABLE_REAL_BOMB_CCIP:
-                        # 🌪️ Real CCIP: จำลองวิถีระเบิดจริงชดเชยแรงต้านอากาศและความหนาแน่นบรรยากาศตามความสูง
+                        # 🌪️ Real CCIP (จำลองสำรองกรณีเปิดใช้งาน)
+                        bomb_ground_y = locked_ground_target_y if locked_ground_target_y is not None else direct_bomb_impact[1]
                         sim_res = _simulate_bomb_impact(
                             my_pos,
                             my_vel,
@@ -7239,10 +7426,22 @@ class ESPOverlay(QOpenGLWidget):
                         )
                         if sim_res and sim_res[0]:
                             bomb_impact_pos, bomb_tof, bomb_path = sim_res
-                        else:
-                            bomb_impact_pos = direct_bomb_impact
-                    else:
-                        bomb_impact_pos = direct_bomb_impact
+
+                    # 🎯 วาดเส้นวิถี 3D Trajectory จากเครื่องบินไปยังจุดตก Direct CCIP
+                    if DEBUG_DRAW_BOMB_TRAJECTORY and my_pos and bomb_impact_pos and not bomb_path:
+                        steps = 20
+                        p0 = my_pos
+                        p1 = bomb_impact_pos
+                        bomb_path = [p0]
+                        total_dx = p1[0] - p0[0]
+                        total_dz = p1[2] - p0[2]
+                        total_dy = p1[1] - p0[1]
+                        for s in range(1, steps + 1):
+                            frac = s / float(steps)
+                            px = p0[0] + total_dx * frac
+                            pz = p0[2] + total_dz * frac
+                            py = p0[1] + total_dy * (frac ** 1.35)
+                            bomb_path.append((px, py, pz))
 
                 if bomb_impact_pos:
                     if self.last_bomb_impact_pos is None or BOMB_CCIP_SMOOTHING_ALPHA >= 1.0:
@@ -7256,35 +7455,6 @@ class ESPOverlay(QOpenGLWidget):
                         )
                     draw_bomb_pos = self.last_bomb_impact_pos
 
-                    # 🎯 แสดงเปรียบเทียบจุดตก Arcade (No Drag) เดิมแบบจางๆ เมื่อมีความต่างของระยะ
-                    if ENABLE_REAL_BOMB_CCIP and ENABLE_ARCADE_CCIP_COMPARISON and direct_bomb_impact:
-                        drag_diff = math.hypot(
-                            direct_bomb_impact[0] - draw_bomb_pos[0],
-                            direct_bomb_impact[2] - draw_bomb_pos[2]
-                        )
-                        if drag_diff > 15.0:
-                            arc_screen = world_to_screen(
-                                view_matrix,
-                                direct_bomb_impact[0],
-                                direct_bomb_impact[1],
-                                direct_bomb_impact[2],
-                                self.screen_width,
-                                self.screen_height,
-                            )
-                            if arc_screen and arc_screen[2] > 0:
-                                asx, asy = int(arc_screen[0]), int(arc_screen[1])
-                                painter.setPen(QPen(QColor(180, 180, 180, 130), 1, Qt.DashLine))
-                                painter.setBrush(Qt.NoBrush)
-                                painter.drawEllipse(asx - 16, asy - 16, 32, 32)
-                                painter.drawLine(asx, asy - 20, asx, asy + 20)
-                                painter.drawLine(asx - 20, asy, asx + 20, asy)
-                                f_arc = painter.font()
-                                f_arc.setPixelSize(9)
-                                f_arc.setBold(False)
-                                painter.setFont(f_arc)
-                                painter.setPen(QColor(180, 180, 180, 150))
-                                painter.drawText(asx - 60, asy + 20, 120, 14, Qt.AlignCenter, "ARCADE")
-
                     # 🎯 วาดเส้นวิถี 3D Trajectory ของลูกระเบิด (ถ้าเปิด)
                     if DEBUG_DRAW_BOMB_TRAJECTORY and bomb_path and len(bomb_path) > 1:
                         painter.setPen(QPen(QColor(255, 180, 50, 160), 1, Qt.DashLine))
@@ -7297,7 +7467,7 @@ class ESPOverlay(QOpenGLWidget):
                             for i in range(len(pts_screen) - 1):
                                 painter.drawLine(pts_screen[i], pts_screen[i+1])
 
-                    # 🎯 วาดวงเล็ง Real CCIP หลัก (ชดเชยแรงต้านอากาศแล้ว)
+                    # 🎯 วาดวงเล็ง Direct CCIP หลัก
                     bomb_screen = world_to_screen(
                         view_matrix,
                         draw_bomb_pos[0],
@@ -7326,7 +7496,8 @@ class ESPOverlay(QOpenGLWidget):
                             painter.setFont(f)
                             painter.setPen(ccip_color)
                             tof_txt = f" | {bomb_tof:.1f}s" if bomb_tof > 0 else ""
-                            painter.drawText(b_sx - 80, b_sy + radius + 4, 160, 18, Qt.AlignCenter, f"REAL CCIP [{int(b_dist)}m{tof_txt}]")
+                            label = f"DIRECT CCIP [{int(b_dist)}m{tof_txt}]"
+                            painter.drawText(b_sx - 80, b_sy + radius + 4, 160, 18, Qt.AlignCenter, label)
                 else:
                     self.last_bomb_impact_pos = None
 
@@ -8054,7 +8225,7 @@ class ESPOverlay(QOpenGLWidget):
             # ============================================================
             # 🚀 MISSILE WARNING SYSTEM (Kinematic Dead Reckoning & Anti-Blink)
             # ============================================================
-            if my_pos and view_matrix:
+            if my_pos and view_matrix and not getattr(self, 'my_is_dead', False):
                 try:
                     # Scan for missiles (retrieved from background worker snapshot, 0ms in paintGL!)
                     is_new_missile_scan = False
@@ -8082,8 +8253,10 @@ class ESPOverlay(QOpenGLWidget):
                                 else:
                                     continue
 
-                            # 🚫 กรองข้าม entity ความเร็วผิดปกติ (เร็วเกิน 4500 m/s หรือช้ากว่า 2 m/s สำหรับลูกระเบิดช่วงปล่อยตัว)
-                            if m.speed > 4500.0 or m.speed < 2.0:
+                            # 🚫 กรองข้าม entity ความเร็วผิดปกติ หรือระเบิด/กระทบพื้นแล้ว (Phase 6 หรือความเร็วต่ำกว่า 10 m/s)
+                            if m.speed > 4500.0 or m.speed < 10.0 or getattr(m, 'phase', 0) == 6:
+                                if m.ptr in self.missile_tracks:
+                                    del self.missile_tracks[m.ptr]
                                 continue
 
                             # 🚫 กรองข้าม Entity ID ผิดปกติ (EntityID < 32 เป็น engine internal dummy/anchor)
@@ -8289,17 +8462,17 @@ class ESPOverlay(QOpenGLWidget):
                         for ptr, tr in list(self.missile_tracks.items()):
                             if ptr not in current_scan_ptrs:
                                 tr['missed_scans'] = tr.get('missed_scans', 0) + 1
-                                # หายไป 4 รอบสแกนติดกัน (~400ms) หรือเกิน Timeout -> ลบทันที ป้องกัน Ghosting
-                                if tr['missed_scans'] >= 4 or (curr_t - tr.get('last_meas_t', tr.get('last_seen', curr_t))) > MISSILE_TRACK_TIMEOUT_S:
+                                # หายไป 2 รอบสแกนติดกัน (~160ms) หรือเกิน Timeout -> ลบทันที ป้องกัน Ghosting เมื่อจรวดกระทบพื้น
+                                if tr['missed_scans'] >= 2 or (curr_t - tr.get('last_meas_t', tr.get('last_seen', curr_t))) > 0.20:
                                     del self.missile_tracks[ptr]
                             else:
                                 tr['missed_scans'] = 0
 
-                    # Purge stale missile tracks (grace period exceeded or missed scans >= 4)
+                    # Purge stale missile tracks (grace period exceeded or missed scans >= 2)
                     stale_ptrs = [
                         ptr for ptr, tr in self.missile_tracks.items()
-                        if (curr_t - tr.get('last_meas_t', tr.get('last_seen', 0.0))) > MISSILE_TRACK_TIMEOUT_S
-                        or tr.get('missed_scans', 0) >= 4
+                        if (curr_t - tr.get('last_meas_t', tr.get('last_seen', 0.0))) > 0.20
+                        or tr.get('missed_scans', 0) >= 2
                     ]
                     for ptr in stale_ptrs:
                         del self.missile_tracks[ptr]
@@ -8309,8 +8482,8 @@ class ESPOverlay(QOpenGLWidget):
                     for ptr, tr in list(self.missile_tracks.items()):
                         m = tr['missile']
 
-                        # 🚫 กรองข้าม entity ความเร็วผิดปกติ หรือ EntityID ผิดปกติ
-                        if m.speed > 4500.0 or getattr(m, 'entity_id', 0) < 32:
+                        # 🚫 กรองข้าม entity ความเร็วผิดปกติ หรือระเบิดแล้ว หรือ EntityID ผิดปกติ
+                        if m.speed > 4500.0 or m.speed < 10.0 or getattr(m, 'phase', 0) == 6 or getattr(m, 'entity_id', 0) < 32:
                             del self.missile_tracks[ptr]
                             continue
 
@@ -8332,7 +8505,12 @@ class ESPOverlay(QOpenGLWidget):
 
                         # ตรวจสอบขีดจำกัดเวลา Timeout และ Missed Scans
                         time_since_meas = curr_t - tr.get('last_meas_t', curr_t)
-                        if time_since_meas > MISSILE_TRACK_TIMEOUT_S or tr.get('missed_scans', 0) >= 4:
+                        if time_since_meas > 0.20 or tr.get('missed_scans', 0) >= 2:
+                            del self.missile_tracks[ptr]
+                            continue
+
+                        # ลบขีปนาวุธของเครื่องเราทันทีหากเครื่องเราตาย/ตกกระแทกพื้นแล้ว
+                        if getattr(self, 'my_is_dead', False) and (tr.get('is_my_missile') or tr.get('owner_unit') == my_unit):
                             del self.missile_tracks[ptr]
                             continue
 
@@ -8578,7 +8756,7 @@ class ESPOverlay(QOpenGLWidget):
                             w_profile = getattr(m, 'profile', '') or tr.get('weapon_profile', '')
                             prof_badge = f" [{w_profile}]" if w_profile else ""
                             is_bomb = any(k in (m.name or "").lower() for k in ("bomb", "fab", "ofab", "kab", "gbu", "betab", "mk_8", "mk8", "mk7", "mk82", "mk83", "mk84", "mk77", "500lb", "1000lb", "250lb", "2000lb", "750lb", "jdam")) or "bomb" in w_profile.lower()
-                            is_rocket = (w_profile == "ROCKET") or any(k in (m.name or "").lower() for k in ("s_8", "s_13", "s_24", "s_25", "hvar", "zuni", "hydra", "ffar", "sneb", "m270", "9k79", "9k58", "uragan")) or ("s_5" in (m.name or "").lower() and "us_5" not in (m.name or "").lower())
+                            is_rocket = (w_profile == "ROCKET") or any(k in (m.name or "").lower() for k in ("s_8", "s_13", "s_24", "s_25", "hvar", "zuni", "hydra", "ffar", "mighty", "mightymouse", "mighty_mouse", "sneb", "m270", "9k79", "9k58", "uragan")) or ("s_5" in (m.name or "").lower() and "us_5" not in (m.name or "").lower())
                             icon = "💣" if is_bomb else "🚀"
                             type_title = 'Bomb' if is_bomb else ('Rocket' if is_rocket else 'Missile')
                             short_name = f"{icon} {type_title}{prof_badge}"
@@ -8983,6 +9161,12 @@ class ESPOverlay(QOpenGLWidget):
                             })
                 except Exception as e:
                     dprint(f"Missile warning error: {e}", force=True)
+            else:
+                if hasattr(self, 'missile_tracks') and self.missile_tracks:
+                    self.missile_tracks.clear()
+                if hasattr(self, 'missile_cache'):
+                    self.missile_cache = []
+                self.missile_warning_active = False
 
             if hasattr(self, 'profiler'):
                 self.profiler.mark("missiles")

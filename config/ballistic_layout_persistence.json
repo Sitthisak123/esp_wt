@@ -1,24 +1,24 @@
 {
-  "updated_at": "2026-11-14T16:14:16",
+  "updated_at": "2026-11-14T16:50:00",
   "build_fingerprint": {
     "path": "/home/xda-7/MyGames/WarThunder/linux64/aces",
     "size": 182187792,
     "mtime_ns": 1794536232000000000
   },
-  "weapon_source": "runtime_effective_offsets",
-  "best_layout_score": 0,
-  "source": "radar_overlay_auto_fallback",
-  "updated_by_tool": "radar_overlay",
-  "confidence": 0.68,
+  "weapon_source": "cgame+OFF_WEAPON_PTR",
+  "best_layout_score": 100,
+  "source": "verified_linux_sdk_ref5",
+  "updated_by_tool": "manual_sync_ref5",
+  "confidence": 0.98,
   "layout": {
-    "layout_name": "layout_old_guess",
-    "base_off": 8480,
-    "speed_off": 8472,
-    "mass_off": 8484,
-    "caliber_off": 8488,
-    "cx_off": 8492,
-    "max_distance_off": 8496,
-    "vel_range_x_off": 8516,
-    "vel_range_y_off": 8520
+    "layout_name": "layout_verified_ref5",
+    "base_off": 8512,
+    "speed_off": 8512,
+    "mass_off": 8524,
+    "caliber_off": 8528,
+    "cx_off": 8544,
+    "max_distance_off": 8536,
+    "vel_range_x_off": 8556,
+    "vel_range_y_off": 8560
   }
 }

@@ -43,7 +43,7 @@ def values_matrix_ok(values):
         return False
     if not all(math.isfinite(v) for v in values):
         return False
-    if any(abs(v) > 1e6 for v in values):
+    if any(abs(v) > 1e9 for v in values):
         return False
     non_zero = sum(1 for v in values if abs(v) > 1e-6)
     return non_zero >= 6
