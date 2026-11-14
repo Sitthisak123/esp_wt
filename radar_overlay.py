@@ -507,7 +507,7 @@ BASE_HITPOINT_SIZE_MULT = 1
 DEBUG_DRAW_CALIBRATION_HIT = False
 SHOW_MY_UNIT_BOX = False                 # เปิด/ปิด การแสดงผล Bounding Box บนรถของผู้เล่นเอง
 SHOW_MY_UNIT_XRAY = False               # เปิด/ปิด การแสดงผลโมดูล X-Ray (Crew, Ammo, Engine, Breech) บนรถของผู้เล่นเอง (Disabled)
-SHOW_BOT_UNITS = False               # 🤖 เปิด/ปิด การแสดงผลยูนิต AI Bot (False = ซ่อนบอท, True = แสดงพร้อมป้าย [BOT])
+SHOW_BOT_UNITS = True                # 🤖 เปิด/ปิด การแสดงผลยูนิต AI Bot (False = ซ่อนบอท, True = แสดงพร้อมป้าย [BOT])
 CALIBRATION_SAVE_PATH = os.path.join("dumps", "hitpoint_calibration_samples.jsonl")
 LOCK_CAMERA_PARALLAX = True
 DYNAMIC_GEOMETRY_ENABLE = True
@@ -1022,11 +1022,11 @@ def _load_unit_bbox_persistence():
 
 _bbox_persistence_loaded = _load_unit_bbox_persistence()
 if not _bbox_persistence_loaded:
-    print("[*] 📦 Bounding Box Persistence missing or invalid; falling back to verified default (0x260, 0x26c) and auto-syncing...")
-    OFF_UNIT_BBMIN = 0x260
-    OFF_UNIT_BBMAX = 0x26C
-    mul.OFF_UNIT_BBMIN = 0x260
-    mul.OFF_UNIT_BBMAX = 0x26C
+    print("[*] 📦 Bounding Box Persistence missing or invalid; falling back to verified default (0x220, 0x22c) and auto-syncing...")
+    OFF_UNIT_BBMIN = 0x220
+    OFF_UNIT_BBMAX = 0x22C
+    mul.OFF_UNIT_BBMIN = 0x220
+    mul.OFF_UNIT_BBMAX = 0x22C
     _write_unit_bbox_persistence(OFF_UNIT_BBMIN, OFF_UNIT_BBMAX, source="radar_overlay_auto_fallback", updated_by_tool="radar_overlay", confidence=0.72)
 
 
@@ -3754,12 +3754,12 @@ class ESPOverlay(QOpenGLWidget):
         print(f"CGame  : {hex(self.last_cgame_base) if self.last_cgame_base else '0x0'}")
         print(
             "Offsets: "
-            f"UNIT_X={hex(OFF_UNIT_X)} "
-            f"INFO={hex(OFF_UNIT_INFO)} "
-            f"TEAM={hex(OFF_UNIT_TEAM)} "
-            f"STATE={hex(OFF_UNIT_STATE)} "
-            f"CAM={hex(OFF_CAMERA_PTR)} "
-            f"VM={hex(OFF_VIEW_MATRIX)}"
+            f"UNIT_X={hex(mul.OFF_UNIT_X)} "
+            f"INFO={hex(mul.OFF_UNIT_INFO)} "
+            f"TEAM={hex(mul.OFF_UNIT_TEAM)} "
+            f"STATE={hex(mul.OFF_UNIT_STATE)} "
+            f"CAM={hex(mul.OFF_CAMERA_PTR)} "
+            f"VM={hex(mul.OFF_VIEW_MATRIX)}"
         )
         print("=" * 72)
 
@@ -5173,7 +5173,7 @@ class ESPOverlay(QOpenGLWidget):
                     current_seen_ptrs.add(u_ptr)
                     
                     # 🛡️ Cache-based Profile & Status Retrieval
-                    info_ptr_now = _read_ptr_fast(self.scanner, u_ptr + OFF_UNIT_INFO)
+                    info_ptr_now = _read_ptr_fast(self.scanner, u_ptr + mul.OFF_UNIT_INFO)
                     status = get_unit_status(self.scanner, u_ptr)
                     if not status:
                         continue
@@ -6633,7 +6633,7 @@ class ESPOverlay(QOpenGLWidget):
                         mov_ptr = 0
                         mov_off = OFF_AIR_MOVEMENT if physics_is_air else OFF_GROUND_MOVEMENT
                         try:
-                            info_raw = self.scanner.read_mem(u_ptr + OFF_UNIT_INFO, 8)
+                            info_raw = self.scanner.read_mem(u_ptr + mul.OFF_UNIT_INFO, 8)
                             if info_raw and len(info_raw) == 8:
                                 info_ptr = struct.unpack("<Q", info_raw)[0]
                         except:
@@ -9008,6 +9008,15 @@ class ESPOverlay(QOpenGLWidget):
 
 if __name__ == '__main__':
     try:
+        # 🛡️ ระงับคำเตือน QStandardPaths เมื่อรันสคริปต์ด้วย sudo / root
+        if hasattr(os, 'geteuid') and os.geteuid() == 0 and "XDG_RUNTIME_DIR" in os.environ:
+            root_runtime = "/tmp/runtime-root"
+            try:
+                os.makedirs(root_runtime, mode=0o700, exist_ok=True)
+                os.environ["XDG_RUNTIME_DIR"] = root_runtime
+            except Exception:
+                pass
+
         # 🎯 บังคับใช้ Desktop OpenGL สำหรับ Hardware Acceleration เต็มรูปแบบผ่าน GPU
         QCoreApplication.setAttribute(Qt.AA_UseDesktopOpenGL, True)
         QApplication.setAttribute(Qt.AA_DisableHighDpiScaling, True)

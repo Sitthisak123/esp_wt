@@ -24,27 +24,27 @@ DAT_CONTROLLED_UNIT = 0xb02d508
 DAT_BALLISTIC       = 0xb0a2100
 BALLISTIC_OFFSET    = 0xaca2100
 
-OFF_CAMERA_PTR      = 0x660
+OFF_CAMERA_PTR      = 0x670
 OFF_VIEW_MATRIX     = 0x1D8
 
-OFF_UNIT_X          = 0x0D38
+OFF_UNIT_X          = 0x0CF0
 OFF_UNIT_ROTATION   = OFF_UNIT_X - 0x24
-OFF_UNIT_BBMIN      = 0x0260
-OFF_UNIT_BBMAX      = 0x026C
+OFF_UNIT_BBMIN      = 0x0220
+OFF_UNIT_BBMAX      = 0x022C
 _BBOX_FALLBACK_LOGGED = set()
 
 # 🟢 สถานะและข้อมูลของยูนิต (เพิ่งอัปเดตใหม่)
 OFF_UNIT_ID         = 0x08      # Session Unit ID (u16) ตรงกับ target_id ของขีปนาวุธ
-OFF_UNIT_STATE      = 0x0F90    # สถานะรถถัง (เป็น/ตาย: 0=alive, 1=burning, >=2 dead)
-OFF_UNIT_TEAM       = 0x1010    # ทีม (มิตร/ศัตรู: 1=friendly, 2=enemy)
-OFF_UNIT_INFO       = 0x1020    # 🎯 ฐานข้อมูล Unit Info
-OFF_PLAYER_INFO     = 0x0F98    # 👤 Pointer ไปยัง PlayerInfo (Human Player)
-OFF_INFO_NAME_KEY   = 0x40         # 📛 Key สำหรับชื่อจริง (Localized)
-OFF_INFO_SHORT_NAME = 0x28         # 🏷️ ชื่อย่อยูนิต (เช่น T-34-85)
-OFF_INFO_FAMILY     = 0x38         # 📂 ตระกูลยูนิต (เช่น exp_tank)
-OFF_INFO_STATUS     = 0x290        # 📊 สถานะพิเศษ (Class ID)
-OFF_UNIT_NATION     = 0x98c        # 🏳️ ID ประเทศ
-OFF_UNIT_INVUL      = 0x0E90       # 🛡️ สถานะอมตะ (Is Invulnerable - 0x0E90)
+OFF_UNIT_STATE      = 0x0F88    # สถานะรถถัง (เป็น/ตาย: 0=alive, 1=burning, >=2 dead)
+OFF_UNIT_TEAM       = 0x1008    # ทีม (มิตร/ศัตรู: 1=friendly, 2=enemy)
+OFF_UNIT_INFO       = 0x1018    # 🎯 ฐานข้อมูล Unit Info (Linux verified: ref5.txt Win 0x1020 - 8 = 0x1018)
+OFF_PLAYER_INFO     = 0x0F90    # 👤 Pointer ไปยัง PlayerInfo (Human Player)
+OFF_INFO_NAME_KEY   = 0x40      # 📛 Key สำหรับชื่อจริง (Localized)
+OFF_INFO_SHORT_NAME = 0x20      # 🏷️ ชื่อย่อยูนิต (เช่น T-34-85, Pz.II C) (Linux verified: ref5.txt 0x20)
+OFF_INFO_FAMILY     = 0x38      # 📂 ตระกูลยูนิต (เช่น exp_tank, exp_SPAA)
+OFF_INFO_STATUS     = 0x290     # 📊 สถานะพิเศษ (Class ID)
+OFF_UNIT_NATION     = 0x98c     # 🏳️ ID ประเทศ
+OFF_UNIT_INVUL      = 0x0E88    # 🛡️ สถานะอมตะ (Is Invulnerable - Linux verified: ref5.txt Win 0xE90 - 8 = 0x0E88)
 OFF_UNIT_TYPE       = 0x80         # ✈️ Unit Type discriminator (0x80=1, 0x84=2 for Air; 0 for Ground)
 OFF_UNIT_SUBCLASS   = 0x0F68       # 🎯 Subclass Enum Flags (0x100=LT, 0x200=MT, 0x400=HT, 0x800=TD, 0x1000=AA)
 OFF_UNIT_SUBCLASS_MASK = 0x1F00
@@ -55,12 +55,13 @@ OFF_UNIT_NAME_PTR   = 0x28   # 🎯 Pointer ไปหาชื่อย่อ (�
 OFF_UNIT_RELOADING  = 0
 OFF_UNIT_RELOAD     = 0
 
-OFF_ACTIVE_UNITS    = (0x310, True, 0x10)   # Air units (active count at +0x10)
+OFF_ACTIVE_UNITS    = (0x350, False, 0x10)  # Universal all active units (count at +0x10)
 OFF_ACTIVE_EXTRA_UNIT_LISTS = (
-    (0x328, False, 0x10),  # Ground units (active count at +0x10)
+    (0x338, False, 0x10),  # Ground units (active count at +0x10)
+    (0x320, True, 0x10),   # Air units (active count at +0x10)
 )
 ENABLE_WORLD_UNIT_LIST_FALLBACK = True
-OFF_AIR_UNITS       = (0x310, True)
+OFF_AIR_UNITS       = (0x320, True)
 OFF_AIR_MOVEMENT    = 0x0018      # 🎯 Air-specific movement ptr from air kinematics dumpers (Legacy net)
 OFF_AIR_VEL         = 0x0318      # 🎯 Velocity (FLOAT Vector 12-byte)
 OFF_AIR_OMEGA       = 0x0550      # 🌪️ Angular Velocity (Updated 2026-09: 0x0550 FLOAT vec3)
@@ -79,9 +80,9 @@ OFF_MY_AIR_OMEGA    = 0x0098      # 🌪️ My air angular velocity: DOUBLE vec3
 
 # 🚀 Missile/Rocket Projectile & ECS Offsets (confirmed 2026-09)
 OFF_PROJ_LIST       = 0xac02ab8   # base + this → pointer to active projectile table (Tab<Projectile>)
-OFF_ECS_MANAGER     = 0x8cd5940   # base + this → ECS manager ptr (confirmed active 2026-10 match)
-OFF_ECS_NODE_TABLE  = 0x178       # manager + this → node_table ptr
-OFF_ECS_CLASS_TABLE = 0x570       # manager + this → class_table ptr (confirmed active 2026-10 match)
+OFF_ECS_MANAGER     = 0x8e46120   # base + this → ECS manager ptr (confirmed active Nov 2026 patch)
+OFF_ECS_NODE_TABLE  = 0x180       # manager + this → node_table ptr (+8 bytes shift in Nov 2026 patch)
+OFF_ECS_CLASS_TABLE = 0x7f0       # manager + this → class_table ptr (confirmed active Nov 2026 patch)
 OFF_RKT_ENTITY_ID   = 0x40        # rocket + this → entity id (u32)
 OFF_RKT_OWNER       = 0x50        # rocket + this → owner unit pointer (u_ptr | 1)
 OFF_RKT_STATE       = 0x94        # rocket + this → state byte
@@ -96,7 +97,7 @@ OFF_GUID_LOCKED     = 0x4C        # guidance + this → isLocked byte (updated f
 OFF_GUID_TRACKING   = 0x4D        # guidance + this → isTracking byte (updated from 0x51)
 OFF_GUID_TARGET_ID  = 0x84        # guidance + this → target unit id (i16) (updated from 0x8C)
 
-OFF_GROUND_UNITS    = (0x328, False)
+OFF_GROUND_UNITS    = (0x338, False)
 OFF_GROUND_MOVEMENT = 0x0D30
 OFF_GROUND_VEL      = 0x0068
 OFF_GROUND_OMEGA    = 0
@@ -142,9 +143,9 @@ OFF_AIR_FS_ENT_CALIBER   = 0x20     # float32: caliber (mm, e.g. 23.0, 27.0, 30.
 OFF_AIR_FS_SPEED         = 0xD24    # float32: dynamic effective projected speed (m/s)
 OFF_AIR_FS_SPEED_ALT     = 0xD08    # float32: alternate speed slot
 
-OFF_INVUL_TIMER     = 0x0E6C       # 🛡️ นับถอยหลังอมตะเกิดใหม่ (วินาที)
-OFF_INVULNERABLE    = 0x0E90       # 🛡️ แฟล็กอมตะเกิดใหม่ (bool)
-OFF_PLAYER_INFO     = 0x0F98       # 👤 พอยเตอร์ PlayerInfo (มีค่าเฉพาะผู้เล่นจริง, บอท/ซากเป็น Null)
+OFF_INVUL_TIMER     = 0x0CB8       # 🛡️ นับถอยหลังอมตะเกิดใหม่ (วินาที, Linux verified: ref5.txt Win 0xCC0 - 8 = 0x0CB8)
+OFF_INVULNERABLE    = 0x0E88       # 🛡️ แฟล็กอมตะเกิดใหม่ (bool, Linux verified: ref5.txt Win 0xE90 - 8 = 0x0E88)
+OFF_PLAYER_INFO     = 0x0F90       # 👤 พอยเตอร์ PlayerInfo (มีค่าเฉพาะผู้เล่นจริง, บอท/ซากเป็น Null)
 
 
 OFF_WEAPON_BARREL   = 0x480  # 🎯 ตัวคูณทิศทางลำกล้อง
@@ -347,13 +348,13 @@ def _read_c_string(scanner, ptr, max_len=96):
     if not data:
         return None
     raw = data.split(b"\x00")[0]
-    if len(raw) < 3:
+    if len(raw) < 2:
         return None
     try:
         text = raw.decode("utf-8", errors="ignore").strip()
     except Exception:
         return None
-    if len(text) < 3:
+    if len(text) < 2:
         return None
     if not any(ch.isalnum() for ch in text):
         return None
@@ -472,6 +473,13 @@ def get_unit_filter_profile(scanner, u_ptr):
         unit_key = _read_info_string(scanner, info_ptr, 0x08, 96)
     unit_key = unit_key or ""
 
+    short_name = _read_info_string(scanner, info_ptr, OFF_INFO_SHORT_NAME, 64)
+    if not short_name and OFF_INFO_SHORT_NAME != 0x20:
+        short_name = _read_info_string(scanner, info_ptr, 0x20, 64)
+    if not short_name and OFF_INFO_SHORT_NAME != 0x28:
+        short_name = _read_info_string(scanner, info_ptr, 0x28, 64)
+    short_name = short_name or ""
+
     tag_l = tag.lower()
     path_l = path.lower()
     key_l = unit_key.lower()
@@ -503,7 +511,7 @@ def get_unit_filter_profile(scanner, u_ptr):
         skip = True
         reason = "path_block"
 
-    display_name = unit_key
+    display_name = short_name if short_name else unit_key
     profile = {
         "skip": skip,
         "reason": reason,
@@ -511,12 +519,13 @@ def get_unit_filter_profile(scanner, u_ptr):
         "tag": tag,
         "path": path,
         "unit_key": unit_key,
+        "short_name": short_name,
         "display_name": display_name,
     }
 
     # Cache only when enough source data is readable. This avoids poisoning cache
     # with transient empty reads during map/match transitions.
-    cacheable = bool(tag or path or unit_key or skip or kind)
+    cacheable = bool(tag or path or unit_key or short_name or skip or kind)
     if cacheable:
         UNIT_FILTER_CACHE[info_ptr] = {"sig": info_sig, "profile": profile.copy()}
     else:
@@ -796,7 +805,22 @@ def _score_cgame_live(scanner, cgame_ptr):
     total_units = 0
     score = 0
 
-    for unit_off, _ in (OFF_AIR_UNITS, OFF_GROUND_UNITS, (0x340, False)):
+    cands = [
+        OFF_ACTIVE_UNITS[0],
+        OFF_GROUND_UNITS[0],
+        OFF_AIR_UNITS[0],
+        0x350,
+        0x338,
+        0x320,
+        0x310,
+        0x328,
+        0x340,
+    ]
+    seen_unit_offs = set()
+    for unit_off in cands:
+        if unit_off in seen_unit_offs:
+            continue
+        seen_unit_offs.add(unit_off)
         raw_array_ptr = scanner.read_mem(cgame_ptr + unit_off, 8)
         raw_count = scanner.read_mem(cgame_ptr + unit_off + 16, 4)
         if not raw_array_ptr or len(raw_array_ptr) < 8 or not raw_count or len(raw_count) < 4:
@@ -1011,6 +1035,28 @@ def get_all_units(scanner, cgame_base):
                           u_ptr = struct.unpack_from("<Q", ptr_data, i * 8)[0]
                           if is_valid_ptr(u_ptr):
                               units.append((u_ptr, is_air))
+
+    if not units:
+        fallback_candidates = (
+            (0x350, False, 0x10),
+            (0x338, False, 0x10),
+            (0x320, True, 0x10),
+            (0x310, True, 0x10),
+            (0x328, False, 0x10),
+        )
+        for off, is_air, count_off in fallback_candidates:
+            raw_array_ptr = scanner.read_mem(cgame_base + off, 8)
+            raw_count = scanner.read_mem(cgame_base + off + count_off, 4)
+            if raw_array_ptr and raw_count:
+                array_ptr = struct.unpack("<Q", raw_array_ptr)[0]
+                count = struct.unpack("<I", raw_count)[0]
+                if 0 < count <= 2048 and is_valid_ptr(array_ptr):
+                    ptr_data = scanner.read_mem(array_ptr, count * 8)
+                    if ptr_data:
+                        for i in range(count):
+                            u_ptr = struct.unpack_from("<Q", ptr_data, i * 8)[0]
+                            if is_valid_ptr(u_ptr):
+                                units.append((u_ptr, is_air))
     deduped = list({u[0]: u for u in units}.values())
     refined = []
     for u_ptr, is_air in deduped:
@@ -1817,7 +1863,7 @@ def get_unit_status(scanner, u_ptr, read_name=True):
             if info_raw:
                 info_ptr = struct.unpack("<Q", info_raw)[0]
                 if is_valid_ptr(info_ptr):
-                    for name_off in (OFF_INFO_SHORT_NAME, 0x28, 0x20, 0x10, 0x08):
+                    for name_off in (OFF_INFO_SHORT_NAME, 0x20, 0x28, 0x10, 0x08):
                         name_ptr_raw = scanner.read_mem(info_ptr + name_off, 8) 
                         if name_ptr_raw:
                             name_ptr = struct.unpack("<Q", name_ptr_raw)[0]
@@ -1825,10 +1871,21 @@ def get_unit_status(scanner, u_ptr, read_name=True):
                                 str_data = scanner.read_mem(name_ptr, 64)
                                 if str_data:
                                     raw_str = str_data.split(b'\x00')[0].decode('utf-8', errors='ignore')
-                                    clean_name = "".join([c for c in raw_str if c.isalnum() or c in '-_ ']).strip()
+                                    clean_name = "".join([c for c in raw_str if c.isprintable()]).strip()
                                     if clean_name:
                                         unit_name = clean_name
                                         break
+            if unit_name == "UNKNOWN":
+                session_name_raw = scanner.read_mem(u_ptr + 0x1030, 8)
+                if session_name_raw:
+                    s_ptr = struct.unpack("<Q", session_name_raw)[0]
+                    if is_valid_ptr(s_ptr):
+                        str_data = scanner.read_mem(s_ptr, 64)
+                        if str_data:
+                            raw_str = str_data.split(b'\x00')[0].decode('utf-8', errors='ignore')
+                            clean_name = "".join([c for c in raw_str if c.isprintable()]).strip()
+                            if clean_name:
+                                unit_name = clean_name
                                 
         # 🎯 ดึงสถานะ Reload (ตอนนี้เป็น 1 ไบต์: 0-16)
         reload_raw = scanner.read_mem(u_ptr + OFF_UNIT_RELOAD, 1)
@@ -1861,9 +1918,9 @@ def get_unit_detailed_dna(scanner, u_ptr):
         # 2. INVULNERABLE & TIMER
         invul_raw = scanner.read_mem(u_ptr + OFF_INVULNERABLE, 1)
         timer_raw = scanner.read_mem(u_ptr + OFF_INVUL_TIMER, 4)
-        timer_val = struct.unpack("<f", timer_raw)[0] if timer_raw else 0.0
+        timer_val = struct.unpack("<f", timer_raw)[0] if timer_raw else -1.0
         dna["invul_timer"] = max(0.0, timer_val)
-        dna["is_invul"] = bool((invul_raw and invul_raw[0]) or timer_val > 0.05)
+        dna["is_invul"] = bool((invul_raw and invul_raw[0] != 0) or timer_val > 0.05)
 
         # 2.1 PLAYER INFO (HUMAN VS BOT)
         pinfo_raw = scanner.read_mem(u_ptr + OFF_PLAYER_INFO, 8)
@@ -1889,8 +1946,11 @@ def get_unit_detailed_dna(scanner, u_ptr):
                 
                 # Short Name
                 short_ptr_raw = scanner.read_mem(info_ptr + OFF_INFO_SHORT_NAME, 8)
-                if short_ptr_raw:
-                    short_ptr = struct.unpack("<Q", short_ptr_raw)[0]
+                short_ptr = struct.unpack("<Q", short_ptr_raw)[0] if short_ptr_raw else 0
+                if not is_valid_ptr(short_ptr) and OFF_INFO_SHORT_NAME != 0x28:
+                    short_ptr_raw = scanner.read_mem(info_ptr + 0x28, 8)
+                    short_ptr = struct.unpack("<Q", short_ptr_raw)[0] if short_ptr_raw else 0
+                if is_valid_ptr(short_ptr):
                     dna["short_name"] = _read_c_string(scanner, short_ptr) or "None"
                 
                 # Family
@@ -1902,6 +1962,20 @@ def get_unit_detailed_dna(scanner, u_ptr):
                 # Class ID
                 class_raw = scanner.read_mem(info_ptr + OFF_INFO_STATUS, 4)
                 dna["class_id"] = struct.unpack("<i", class_raw)[0] if class_raw else -1
+
+        if dna["short_name"] in ("None", ""):
+            session_name_raw = scanner.read_mem(u_ptr + 0x1030, 8)
+            if session_name_raw:
+                s_ptr = struct.unpack("<Q", session_name_raw)[0]
+                if is_valid_ptr(s_ptr):
+                    str_data = scanner.read_mem(s_ptr, 64)
+                    if str_data:
+                        raw_str = str_data.split(b'\x00')[0].decode('utf-8', errors='ignore')
+                        clean_name = "".join([c for c in raw_str if c.isprintable()]).strip()
+                        if clean_name:
+                            dna["short_name"] = clean_name
+                            if dna["name_key"] in ("None", ""):
+                                dna["name_key"] = clean_name
         
         return dna
     except: return None
@@ -2447,13 +2521,18 @@ def get_unit_invulnerable(scanner, u_ptr) -> Tuple[bool, float]:
     if not u_ptr or not scanner:
         return False, 0.0
     try:
-        raw = scanner.read_mem(u_ptr + OFF_INVUL_TIMER, OFF_INVULNERABLE - OFF_INVUL_TIMER + 1)
-        if not raw:
+        min_off = min(OFF_INVUL_TIMER, OFF_INVULNERABLE)
+        max_off = max(OFF_INVUL_TIMER + 4, OFF_INVULNERABLE + 1)
+        span = max_off - min_off
+        raw = scanner.read_mem(u_ptr + min_off, span)
+        if not raw or len(raw) < span:
             return False, 0.0
-        timer = struct.unpack_from("<f", raw, 0)[0]
-        invul_byte = raw[OFF_INVULNERABLE - OFF_INVUL_TIMER]
+        timer = struct.unpack_from("<f", raw, OFF_INVUL_TIMER - min_off)[0]
+        invul_byte = raw[OFF_INVULNERABLE - min_off]
         is_invul = bool(invul_byte != 0 or timer > 0.05)
         return is_invul, max(0.0, float(timer))
+    except Exception:
+        return False, 0.0
     except Exception:
         return False, 0.0
 

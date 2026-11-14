@@ -1,13 +1,13 @@
 {
-  "bbmin_off": 608,
-  "bbmax_off": 620,
+  "bbmin_off": 544,
+  "bbmax_off": 556,
   "source": "bbox_dumper_manual_write",
   "updated_by_tool": "bbox_dumper",
   "confidence": 0.95,
   "notes": "Written by tools/bbox_dumper.py",
   "build_fingerprint": {
     "path": "/home/xda-7/MyGames/WarThunder/linux64/aces",
-    "size": 180341376,
-    "mtime_ns": 1793094462000000000
+    "size": 182187792,
+    "mtime_ns": 1794536232000000000
   }
 }

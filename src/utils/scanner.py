@@ -306,8 +306,8 @@ def _load_ecs_persistence():
             return None
         return {
             "ecs_mgr_off": int(data.get("ecs_mgr_off", 0)),
-            "ecs_node_off": int(data.get("ecs_node_off", 0x178)),
-            "ecs_class_off": int(data.get("ecs_class_off", 0x570)),
+            "ecs_node_off": int(data.get("ecs_node_off", 0x180)),
+            "ecs_class_off": int(data.get("ecs_class_off", 0x7f0)),
             "source": data.get("source") or "persisted",
             "updated_by_tool": data.get("updated_by_tool", "unknown"),
             "confidence": float(data.get("confidence", 0.0) or 0.0),
@@ -324,8 +324,8 @@ def _write_ecs_persistence(ecs_mgr_off, source, updated_by_tool, confidence=0.98
         payload = {
             "updated_at": __import__("datetime").datetime.now().isoformat(),
             "ecs_mgr_off": int(ecs_mgr_off),
-            "ecs_node_off": int(getattr(mul, "OFF_ECS_NODE_TABLE", 0x178)),
-            "ecs_class_off": int(getattr(mul, "OFF_ECS_CLASS_TABLE", 0x570)),
+            "ecs_node_off": int(getattr(mul, "OFF_ECS_NODE_TABLE", 0x180)),
+            "ecs_class_off": int(getattr(mul, "OFF_ECS_CLASS_TABLE", 0x7f0)),
             "source": source,
             "updated_by_tool": updated_by_tool,
             "confidence": float(confidence),
@@ -781,7 +781,8 @@ def init_dynamic_offsets(scanner, base_address):
                 continue
 
             struct_score = 0
-            for unit_off, _ in (mul.OFF_AIR_UNITS, mul.OFF_GROUND_UNITS):
+            for unit_entry in (mul.OFF_AIR_UNITS, mul.OFF_GROUND_UNITS, mul.OFF_ACTIVE_UNITS, (0x350, False), (0x338, False), (0x320, True)):
+                unit_off = unit_entry[0]
                 raw_array_ptr = scanner.read_mem(cgame_ptr + unit_off, 8)
                 raw_count = scanner.read_mem(cgame_ptr + unit_off + 16, 4)
                 if not raw_array_ptr or len(raw_array_ptr) < 8 or not raw_count or len(raw_count) < 4:
@@ -856,9 +857,9 @@ def init_dynamic_offsets(scanner, base_address):
             f" tool:{bbox_persistence['updated_by_tool']} conf:{bbox_persistence['confidence']:.2f})"
         )
     else:
-        mul.OFF_UNIT_BBMIN = 0x260
-        mul.OFF_UNIT_BBMAX = 0x26C
-        print("  [!] Warning: Bounding Box Persistence missing or invalid, using verified fallback (0x260, 0x26c) and auto-syncing...")
+        mul.OFF_UNIT_BBMIN = 0x220
+        mul.OFF_UNIT_BBMAX = 0x22C
+        print("  [!] Warning: Bounding Box Persistence missing or invalid, using verified fallback (0x220, 0x22c) and auto-syncing...")
         _write_bbox_persistence(
             mul.OFF_UNIT_BBMIN,
             mul.OFF_UNIT_BBMAX,
@@ -900,11 +901,16 @@ def init_dynamic_offsets(scanner, base_address):
         info_cands = []
         for p in PAT_UNIT_INFO: info_cands.extend(scanner.find_all_struct_offsets(p, 3))
         valid_info = [v for v in info_cands if 0xF00 <= v <= 0x1100]
-        if valid_info:
+        if 0x1018 in valid_info:
+            mul.OFF_UNIT_INFO = 0x1018
+            print("  [+] ✅ BINGO! INFO = 0x1018 (Linux verified)")
+        elif valid_info:
             top_info, votes = Counter(valid_info).most_common(1)[0]
-            mul.OFF_UNIT_INFO = top_info
-            print(f"  [+] ✅ BINGO! INFO = {hex(top_info)} (โหวต {votes} เสียง)")
-        else: print("  [-] ❌ หา INFO ไม่เจอ")
+            mul.OFF_UNIT_INFO = 0x1018 if top_info == 0x1090 else top_info
+            print(f"  [+] ✅ BINGO! INFO = {hex(mul.OFF_UNIT_INFO)} (โหวต {votes} เสียง)")
+        else:
+            mul.OFF_UNIT_INFO = 0x1018
+            print("  [+] ✅ FALLBACK! INFO = 0x1018")
 
     # 2️⃣ หา OFF_UNIT_TEAM
     if not has_status_persistence or mul.OFF_UNIT_TEAM == 0:
@@ -941,13 +947,13 @@ def init_dynamic_offsets(scanner, base_address):
     # 🎯 Runtime Auto-Sync สำหรับ Unit Status Persistence
     if not has_status_persistence:
         status_offsets = {
-            "invul_timer_off": getattr(mul, "OFF_INVUL_TIMER", 0xE6C),
-            "invulnerable_off": getattr(mul, "OFF_INVULNERABLE", 0xE90),
-            "player_info_off": getattr(mul, "OFF_PLAYER_INFO", 0xF98),
-            "unit_state_off": mul.OFF_UNIT_STATE or 0xF90,
-            "unit_team_off": mul.OFF_UNIT_TEAM or 0x1010,
-            "unit_info_off": mul.OFF_UNIT_INFO or 0x1020,
-            "unit_type_off": getattr(mul, "OFF_UNIT_TYPE", 0x1030),
+            "invul_timer_off": getattr(mul, "OFF_INVUL_TIMER", 0xCB8),
+            "invulnerable_off": getattr(mul, "OFF_INVULNERABLE", 0xE88),
+            "player_info_off": getattr(mul, "OFF_PLAYER_INFO", 0xF90),
+            "unit_state_off": mul.OFF_UNIT_STATE or 0xF88,
+            "unit_team_off": mul.OFF_UNIT_TEAM or 0x1008,
+            "unit_info_off": mul.OFF_UNIT_INFO or 0x1018,
+            "unit_type_off": getattr(mul, "OFF_UNIT_TYPE", 0x80),
         }
         saved_status = _write_unit_status_persistence(
             status_offsets,
@@ -970,29 +976,35 @@ def init_dynamic_offsets(scanner, base_address):
         p_off = ecs_persistence.get("ecs_mgr_off", 0)
         test_mgr = mul._read_ptr(scanner, base_address + p_off)
         if mul.is_valid_ptr(test_mgr):
-            test_node = mul._read_ptr(scanner, test_mgr + getattr(mul, "OFF_ECS_NODE_TABLE", 0x178))
+            p_node_off = ecs_persistence.get("ecs_node_off", getattr(mul, "OFF_ECS_NODE_TABLE", 0x180))
+            test_node = mul._read_ptr(scanner, test_mgr + p_node_off)
             if mul.is_valid_ptr(test_node):
                 node_bytes = scanner.read_mem(test_node, 128)
                 if node_bytes and any(b != 0 for b in node_bytes):
                     ecs_ok = True
                     mul.OFF_ECS_MANAGER = p_off
-                    mul.OFF_ECS_CLASS_TABLE = int(ecs_persistence.get("ecs_class_off", getattr(mul, "OFF_ECS_CLASS_TABLE", 0x570)))
+                    mul.OFF_ECS_NODE_TABLE = p_node_off
+                    mul.OFF_ECS_CLASS_TABLE = int(ecs_persistence.get("ecs_class_off", getattr(mul, "OFF_ECS_CLASS_TABLE", 0x7f0)))
                     print(f"  [+] ✅ OVERRIDE! ECS Manager from persistence = {hex(mul.OFF_ECS_MANAGER)} (tool:{ecs_persistence.get('updated_by_tool', 'scanner')} conf:{ecs_persistence.get('confidence', 0.98):.2f})")
 
     # 1. Check verified candidate offsets
     if not ecs_ok:
-        for cand_off in (getattr(mul, "OFF_ECS_MANAGER", 0x8cd5940), 0x8cd5940, 0x8ccd918, 0xb0e29b8, 0xb0e2b98, 0x8225aa0, 0x8226ba0):
+        for cand_off in (getattr(mul, "OFF_ECS_MANAGER", 0x8e46120), 0x8e46120, 0x8cd5940, 0x8ccd918, 0x8cf8ba0, 0xb0e29b8, 0xb0e2b98):
             test_mgr = mul._read_ptr(scanner, base_address + cand_off)
             if mul.is_valid_ptr(test_mgr):
-                test_node = mul._read_ptr(scanner, test_mgr + getattr(mul, "OFF_ECS_NODE_TABLE", 0x178))
-                if mul.is_valid_ptr(test_node):
-                    node_bytes = scanner.read_mem(test_node, 128)
-                    if node_bytes and any(b != 0 for b in node_bytes):
-                        ecs_ok = True
-                        mul.OFF_ECS_MANAGER = cand_off
-                        print(f"  [+] ✅ BINGO! ECS Manager = {hex(mul.OFF_ECS_MANAGER)} (Confirmed Active)")
-                        _write_ecs_persistence(cand_off, "scanner_candidate_check", "scanner", 0.98)
-                        break
+                for n_off in (getattr(mul, "OFF_ECS_NODE_TABLE", 0x180), 0x180, 0x178):
+                    test_node = mul._read_ptr(scanner, test_mgr + n_off)
+                    if mul.is_valid_ptr(test_node):
+                        node_bytes = scanner.read_mem(test_node, 128)
+                        if node_bytes and any(b != 0 for b in node_bytes):
+                            ecs_ok = True
+                            mul.OFF_ECS_MANAGER = cand_off
+                            mul.OFF_ECS_NODE_TABLE = n_off
+                            print(f"  [+] ✅ BINGO! ECS Manager = {hex(mul.OFF_ECS_MANAGER)} (node_table: {hex(n_off)}) (Confirmed Active)")
+                            _write_ecs_persistence(cand_off, "scanner_candidate_check", "scanner", 0.98)
+                            break
+                if ecs_ok:
+                    break
 
     # 2. If game updated and offset shifted, scan base region dynamically
     if not ecs_ok:
@@ -1007,25 +1019,28 @@ def init_dynamic_offsets(scanner, base_address):
             for i in range(0, len(chunk) - 8, 8):
                 ptr_val = struct.unpack_from("<Q", chunk, i)[0]
                 if mul.is_valid_ptr(ptr_val) and (ptr_val & 7 == 0):
-                    test_node = mul._read_ptr(scanner, ptr_val + mul.OFF_ECS_NODE_TABLE)
-                    if mul.is_valid_ptr(test_node) and (test_node & 7 == 0):
-                        nb = scanner.read_mem(test_node, 128)
-                        if nb and len(nb) >= 64:
-                            valid_nodes = 0
-                            for entry_idx in range(len(nb) // 32):
-                                st = struct.unpack_from("<Q", nb, entry_idx * 32)[0]
-                                cnt = struct.unpack_from("<I", nb, entry_idx * 32 + 8)[0]
-                                cap = struct.unpack_from("<I", nb, entry_idx * 32 + 0x14)[0]
-                                if mul.is_valid_ptr(st) and (st & 7 == 0) and 0 < cnt <= cap <= 8192:
-                                    valid_nodes += 1
-                            if valid_nodes >= 2:
-                                found_off = (addr + i) - base_address
-                                break
+                    for n_off in (getattr(mul, "OFF_ECS_NODE_TABLE", 0x180), 0x180, 0x178):
+                        test_node = mul._read_ptr(scanner, ptr_val + n_off)
+                        if mul.is_valid_ptr(test_node) and (test_node & 7 == 0):
+                            nb = scanner.read_mem(test_node, 128)
+                            if nb and len(nb) >= 64:
+                                valid_nodes = 0
+                                for entry_idx in range(len(nb) // 32):
+                                    st = struct.unpack_from("<Q", nb, entry_idx * 32)[0]
+                                    cnt = struct.unpack_from("<I", nb, entry_idx * 32 + 8)[0]
+                                    cap = struct.unpack_from("<I", nb, entry_idx * 32 + 0x14)[0]
+                                    if mul.is_valid_ptr(st) and (st & 7 == 0) and 0 < cnt <= cap <= 8192:
+                                        valid_nodes += 1
+                                if valid_nodes >= 3:
+                                    found_off = (addr + i) - base_address
+                                    mul.OFF_ECS_NODE_TABLE = n_off
+                                    break
+                    if found_off: break
             if found_off: break
         
         if found_off:
             mul.OFF_ECS_MANAGER = found_off
-            print(f"  [+] 🎉 DYNAMIC BINGO! OFF_ECS_MANAGER = {hex(mul.OFF_ECS_MANAGER)}")
+            print(f"  [+] 🎉 DYNAMIC BINGO! OFF_ECS_MANAGER = {hex(mul.OFF_ECS_MANAGER)} (node_table: {hex(mul.OFF_ECS_NODE_TABLE)})")
             _write_ecs_persistence(found_off, "scanner_dynamic_discovery", "scanner", 0.98)
         else:
             print(f"  [!] ⚠️ ใช้ค่า Default สำหรับ ECS Manager: {hex(mul.OFF_ECS_MANAGER)}")

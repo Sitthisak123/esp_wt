@@ -104,8 +104,8 @@ def dump_and_verify(scanner, base_address, write_to_disk=True, confidence=0.95):
         val64 = struct.unpack("<Q", buf)[0] if buf else 0
         mem_is_air = (val64 == 0x0000000200000001)
 
-        start_off = 0x0E40
-        chunk = scanner.read_mem(u_ptr + start_off, 0x1D0)
+        start_off = 0x0CB0
+        chunk = scanner.read_mem(u_ptr + start_off, 0x380)
         if not chunk:
             continue
 

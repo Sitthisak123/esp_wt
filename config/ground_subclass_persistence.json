@@ -1,15 +1,15 @@
 {
-  "updated_at": "2026-10-30T17:20:41",
+  "updated_at": "2026-11-14T16:14:16",
   "subclass_off": 3944,
   "subclass_mask": 7936,
-  "source": "subclass_offset_dumper",
-  "updated_by_tool": "subclass_offset_dumper",
-  "confidence": 0.95,
+  "source": "radar_overlay_auto_fallback",
+  "updated_by_tool": "radar_overlay",
+  "confidence": 0.75,
   "notes": "Auto-dumper for Ground Unit Subclass Enum Offsets",
   "build_fingerprint": {
     "path": "/home/xda-7/MyGames/WarThunder/linux64/aces",
-    "size": 180341376,
-    "mtime_ns": 1793176862000000000
+    "size": 182187792,
+    "mtime_ns": 1794536232000000000
   },
   "layout": {
     "0x100": "LIGHT_TANK",

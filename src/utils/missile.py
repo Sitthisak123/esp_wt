@@ -23,9 +23,9 @@ except Exception:
 # ====================================================================
 # Rocket Struct Offsets (confirmed 2026-09)
 # ====================================================================
-OFF_ECS_MANAGER    = getattr(mul, 'OFF_ECS_MANAGER', 0x8ccd918)
-OFF_ECS_NODE_TABLE = getattr(mul, 'OFF_ECS_NODE_TABLE', 0x178)
-OFF_ECS_CLASS_TABLE= getattr(mul, 'OFF_ECS_CLASS_TABLE', 0x570)
+OFF_ECS_MANAGER    = getattr(mul, 'OFF_ECS_MANAGER', 0x8e46120)
+OFF_ECS_NODE_TABLE = getattr(mul, 'OFF_ECS_NODE_TABLE', 0x180)
+OFF_ECS_CLASS_TABLE= getattr(mul, 'OFF_ECS_CLASS_TABLE', 0x7f0)
 OFF_PROJ_LIST      = getattr(mul, 'OFF_PROJ_LIST', 0xac02ab8)
 
 OFF_RKT_ENTITY_ID  = getattr(mul, 'OFF_RKT_ENTITY_ID', 0x40)
@@ -309,21 +309,25 @@ class MissileScanner:
                                 found_missiles.append(m)
         
         # 2. Complement: ECS Node Table - covers network/enemy missiles that may not be in proj_list
-        ecs_mgr_off = getattr(mul, "OFF_ECS_MANAGER", 0x8cd5940)
-        ecs_node_off = getattr(mul, "OFF_ECS_NODE_TABLE", 0x178)
+        ecs_mgr_off = getattr(mul, "OFF_ECS_MANAGER", 0x8e46120)
+        ecs_node_off = getattr(mul, "OFF_ECS_NODE_TABLE", 0x180)
         
         mgr = _rp(scanner, base + ecs_mgr_off)
         node_t = _rp(scanner, mgr + ecs_node_off) if _is_valid_ptr(mgr) else 0
         if not _is_valid_ptr(node_t):
             # Fallback search candidate offsets if shifted or stale on rematch
-            for cand_off in (0x8cd5940, 0x8ccd918, 0x88b9248, 0xb0e29b8, 0xb0e2b98, 0x8225aa0, 0x8226ba0):
+            for cand_off in (0x8e46120, 0x8cd5940, 0x8ccd918, 0x8cf8ba0, 0xb0e29b8, 0xb0e2b98):
                 test_m = _rp(scanner, base + cand_off)
                 if _is_valid_ptr(test_m):
-                    test_node = _rp(scanner, test_m + ecs_node_off)
-                    if _is_valid_ptr(test_node):
-                        mgr = test_m
-                        node_t = test_node
-                        mul.OFF_ECS_MANAGER = cand_off
+                    for n_off in (ecs_node_off, 0x180, 0x178):
+                        test_node = _rp(scanner, test_m + n_off)
+                        if _is_valid_ptr(test_node):
+                            mgr = test_m
+                            node_t = test_node
+                            mul.OFF_ECS_MANAGER = cand_off
+                            mul.OFF_ECS_NODE_TABLE = n_off
+                            break
+                    if _is_valid_ptr(node_t):
                         break
         
         if _is_valid_ptr(mgr) and _is_valid_ptr(node_t):
@@ -338,7 +342,7 @@ class MissileScanner:
             fast_sublists = set(self._active_entries.keys())
             class_t = self._class_table
             if not _is_valid_ptr(class_t):
-                for c_off in (0x570, 0x5e8, OFF_ECS_CLASS_TABLE, 0x4a8):
+                for c_off in (0x7f0, 0x570, 0x5e8, OFF_ECS_CLASS_TABLE, 0x4a8):
                     cand_c = _rp(scanner, mgr + c_off)
                     if _is_valid_ptr(cand_c) and cand_c != node_t:
                         class_t = cand_c

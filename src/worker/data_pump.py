@@ -487,13 +487,18 @@ class DataPumpWorker(QThread):
             cached_name = cached_prof.get("resolved_name") if cached_prof else None
             need_read_name = not (cached_name and cached_name.lower() not in ("none", "unknown", "c", ""))
 
-            # 🚀 Fast single-chunk status read: 0x0E40 to 0x1008 (covers timer, invul, state, player_info, team, info_ptr)
-            start_off = 0x0E40
-            buf_len = max(0x1D0, (mul.OFF_UNIT_INFO - start_off + 8) if mul.OFF_UNIT_INFO else 0x1D0)
+            # 🚀 Fast single-chunk status read: 0x0CB0 to 0x1030 (covers timer, invul, state, player_info, team, info_ptr)
+            start_off = min(0x0CB0, mul.OFF_INVUL_TIMER, mul.OFF_INVULNERABLE) if (mul.OFF_INVUL_TIMER and mul.OFF_INVULNERABLE) else 0x0CB0
+            max_end = max(
+                (mul.OFF_UNIT_INFO + 8) if mul.OFF_UNIT_INFO else 0x1020,
+                (mul.OFF_UNIT_TEAM + 1) if mul.OFF_UNIT_TEAM else 0x1009,
+                start_off + 0x380
+            )
+            buf_len = max_end - start_off
             status_chunk = self.scanner.read_mem(u_ptr + start_off, buf_len)
             if status_chunk and len(status_chunk) >= buf_len:
-                invul_timer_raw = struct.unpack_from("<f", status_chunk, mul.OFF_INVUL_TIMER - start_off)[0]
-                invul_byte = status_chunk[mul.OFF_INVULNERABLE - start_off]
+                invul_timer_raw = struct.unpack_from("<f", status_chunk, mul.OFF_INVUL_TIMER - start_off)[0] if mul.OFF_INVUL_TIMER else -1.0
+                invul_byte = status_chunk[mul.OFF_INVULNERABLE - start_off] if mul.OFF_INVULNERABLE else 0
                 u_state = struct.unpack_from("<H", status_chunk, mul.OFF_UNIT_STATE - start_off)[0] if mul.OFF_UNIT_STATE else 0
                 p_info = struct.unpack_from("<Q", status_chunk, mul.OFF_PLAYER_INFO - start_off)[0] if mul.OFF_PLAYER_INFO else 0
                 u_team = status_chunk[mul.OFF_UNIT_TEAM - start_off] if (mul.OFF_UNIT_TEAM and (mul.OFF_UNIT_TEAM - start_off) < len(status_chunk)) else 0
