@@ -29,6 +29,18 @@ from src.utils.mul import (
 _NODE_NAME_CACHE: Dict[int, List[str]] = {}
 
 
+BAD_SILHOUETTE_SUBSTRINGS = (
+    "optic", "sight", "camera", "antenna", "phx", "aerial", "flag", "wire",
+    "flame", "light", "root", "emtr", "smoke", "exhaust", "sound", "radio",
+    "hit", "collision", "commander_panoramic"
+)
+
+INTERNAL_DM_SUBSTRINGS = (
+    "ammo", "fuel", "engine", "transmission", "radiator",
+    "driver", "gunner", "loader", "commander_dm", "drive_shaft"
+)
+
+
 def convex_hull_2d(points: List[Tuple[float, float]]) -> List[Tuple[float, float]]:
     """
     Computes 2D Convex Hull of a list of points using Andrew's Monotone Chain algorithm.
@@ -75,24 +87,22 @@ def build_target_silhouette_path(
     if not u_ptr or not scanner or not pos or not rot or not view_matrix:
         return None
 
-    # 16 distinct anatomical clusters to preserve concave recesses and curves
+    # 7 high-fidelity anatomical volumes for maximum polygon detail and crisp contour steps:
+    # 1. upper_hull (Sloped Front Glacis, Mudguards, Flat Engine Deck)
+    # 2. driver_cab (Stepped Driver Front Visor & Cabin Plate under the barrel)
+    # 3. turret (Turret Front Face, Roof, Mantlet Shield)
+    # 4. stowage_bin (Rear Turret Stowage Box / Rommelkiste / Bustle Rack)
+    # 5. cupola (Multi-point Commander Cupola Dome)
+    # 6. tracks (Multi-point Circular Drive Sprocket, Roadwheels, Idler Wheel)
+    # 7. barrel (Tapered Multi-segment Tube & Dual-Baffle Muzzle Brake)
     clusters: Dict[str, List[Tuple[float, float]]] = {
-        "track_l_front": [],
-        "track_l_mid": [],
-        "track_l_rear": [],
-        "track_r_front": [],
-        "track_r_mid": [],
-        "track_r_rear": [],
-        "glacis_front": [],
-        "hull_side_l": [],
-        "hull_side_r": [],
-        "engine_deck": [],
-        "turret_front": [],
-        "turret_rear": [],
-        "turret_cupola": [],
-        "gun_mantlet": [],
-        "barrel_tube": [],
-        "barrel_muzzle": [],
+        "upper_hull": [],
+        "driver_cab": [],
+        "turret": [],
+        "stowage_bin": [],
+        "cupola": [],
+        "tracks": [],
+        "barrel": [],
     }
 
     def add_world_pt(c_name: str, wx: float, wy: float, wz: float):
@@ -105,6 +115,66 @@ def build_target_silhouette_path(
         wy = lx * rot[1] + ly * rot[4] + lz * rot[7] + pos[1]
         wz = lx * rot[2] + ly * rot[5] + lz * rot[8] + pos[2]
         add_world_pt(c_name, wx, wy, wz)
+
+    max_allowed_y = (bmax[1] + 0.05) if bmax else 10.0
+    min_allowed_y = (bmin[1] - 0.02) if bmin else -5.0
+    y_ground = bmin[1] if bmin else 0.0
+    y_fender = (bmin[1] + (bmax[1] - bmin[1]) * 0.40) if (bmin and bmax) else 1.05
+    y_deck = (bmin[1] + (bmax[1] - bmin[1]) * 0.50) if (bmin and bmax) else 1.30
+    x_len = (bmax[0] - bmin[0]) if (bmin and bmax) else 6.0
+    x_t_center = (bmin[0] + x_len * 0.48) if (bmin and bmax) else 0.0
+    x_t_front = (x_t_center + x_len * 0.18) if (bmin and bmax) else 1.0
+    x_t_rear = (x_t_center - x_len * 0.16) if (bmin and bmax) else -1.0
+
+    # High-poly geometric anchors for crisp steps, curved wheels, and distinct silhouettes
+    if bmin and bmax:
+        for z in (bmin[2], bmax[2]):
+            # 1. Driver Cabin & Visor Plate (creates distinct stepped shape directly under barrel)
+            add_local_pt("driver_cab", x_t_front + 0.45, y_deck + 0.12, z)
+            add_local_pt("driver_cab", x_t_front + 0.45, y_fender, z)
+            add_local_pt("driver_cab", x_t_front - 0.10, y_deck + 0.12, z)
+            add_local_pt("driver_cab", x_t_front - 0.10, y_fender - 0.10, z)
+            add_local_pt("driver_cab", x_t_front + 0.45, y_fender - 0.10, z)
+
+            # 2. Upper Hull (Angled nose beak, sloped glacis, mudguards, flat engine deck)
+            add_local_pt("upper_hull", bmax[0], y_fender, z)
+            add_local_pt("upper_hull", bmax[0] + 0.08, y_fender - 0.15, z)
+            add_local_pt("upper_hull", bmax[0] * 0.90, y_ground + 0.65, z)
+            add_local_pt("upper_hull", bmax[0] * 0.75, y_ground + 0.15, z)
+            add_local_pt("upper_hull", x_t_front + 0.45, y_fender, z)
+            add_local_pt("upper_hull", x_t_rear, y_deck, z)
+            add_local_pt("upper_hull", bmin[0] + 0.30, y_deck, z)
+            add_local_pt("upper_hull", bmin[0], y_fender, z)
+            add_local_pt("upper_hull", bmin[0] - 0.08, y_fender - 0.20, z)
+            add_local_pt("upper_hull", bmin[0], y_fender - 0.15, z)
+            add_local_pt("upper_hull", bmax[0], y_fender - 0.15, z)
+
+            # 3. High-poly circular arcs for Front Drive Sprocket & Rear Idler Wheel
+            for a in range(8):
+                ang = -math.pi * 0.5 + math.pi * a / 7.0
+                add_local_pt("tracks", bmax[0] * 0.90 + 0.38 * math.cos(ang), (y_ground + 0.38) + 0.38 * math.sin(ang), z)
+            for a in range(8):
+                ang = math.pi * 0.5 + math.pi * a / 7.0
+                add_local_pt("tracks", (bmin[0] + 0.20) + 0.35 * math.cos(ang), (y_ground + 0.35) + 0.35 * math.sin(ang), z)
+
+            # Return track top & ground baseline
+            add_local_pt("tracks", 0.0, y_fender + 0.05, z)
+            add_local_pt("tracks", 0.0, y_ground, z)
+
+        # 4. Turret Stowage Box / Rommelkiste (distinct tiered step behind turret)
+        z_mid = (bmin[2] + bmax[2]) * 0.5
+        add_local_pt("stowage_bin", x_t_rear, y_deck + 0.70, z_mid)
+        add_local_pt("stowage_bin", x_t_rear - 0.35, y_deck + 0.65, z_mid)
+        add_local_pt("stowage_bin", x_t_rear - 0.35, y_deck + 0.30, z_mid)
+        add_local_pt("stowage_bin", x_t_rear, y_deck + 0.25, z_mid)
+
+        # 5. Commander Cupola Dome (smooth multi-point circular arc)
+        for a in range(8):
+            ang = math.pi * a / 7.0
+            cx = x_t_center + 0.22 * math.cos(ang)
+            cy = (bmax[1] - 0.35) + 0.37 * math.sin(ang)
+            add_local_pt("cupola", cx, cy, z_mid)
+        add_local_pt("cupola", x_t_center, y_deck + 0.20, z_mid)
 
     tb, ta = get_unit_bone_trees(scanner, u_ptr)
     bones_loaded = False
@@ -123,102 +193,54 @@ def build_target_silhouette_path(
             raw_anim = scanner.read_mem(ta + 0x30, cnt * 64)
             if raw_anim and len(raw_anim) == cnt * 64:
                 bones_loaded = True
+
                 for i in range(cnt):
                     name = node_strings[i] if node_strings and i < len(node_strings) else ""
-                    if any(bad in name for bad in ("optic", "sight", "camera", "antenna", "flame", "light", "root", "emtr_fire")):
+                    if any(bad in name for bad in BAD_SILHOUETTE_SUBSTRINGS):
                         continue
+                    if any(bad in name for bad in INTERNAL_DM_SUBSTRINGS):
+                        continue
+
                     lx, ly, lz = struct.unpack_from("<fff", raw_anim, i * 64 + 0x30)
                     if not math.isfinite(lx) or abs(lx) > 20.0 or abs(ly) > 12.0 or abs(lz) > 20.0:
                         continue
 
-                    # 1. Left Track & Wheels
-                    if "track_l" in name or "wheel_l" in name:
-                        if lx >= 1.0:
-                            c_name = "track_l_front"
-                        elif lx <= -1.0:
-                            c_name = "track_l_rear"
-                        else:
-                            c_name = "track_l_mid"
-                        add_local_pt(c_name, lx, ly, lz)
-                        add_local_pt(c_name, lx, ly + 0.18, lz)
-                        add_local_pt(c_name, lx, ly - 0.18, lz)
-                        if "wheel" in name or "sprocket" in name or "drive" in name:
-                            add_local_pt(c_name, lx + 0.16, ly, lz)
-                            add_local_pt(c_name, lx - 0.16, ly, lz)
+                    # 🛡️ Strictly clamp/filter points outside physical vehicle bounds (removes sky antennas & ground spikes)
+                    if ly > max_allowed_y or ly < min_allowed_y:
+                        continue
 
-                    # 2. Right Track & Wheels
-                    elif "track_r" in name or "wheel_r" in name:
-                        if lx >= 1.0:
-                            c_name = "track_r_front"
-                        elif lx <= -1.0:
-                            c_name = "track_r_rear"
-                        else:
-                            c_name = "track_r_mid"
-                        add_local_pt(c_name, lx, ly, lz)
-                        add_local_pt(c_name, lx, ly + 0.18, lz)
-                        add_local_pt(c_name, lx, ly - 0.18, lz)
-                        if "wheel" in name or "sprocket" in name or "drive" in name:
-                            add_local_pt(c_name, lx + 0.16, ly, lz)
-                            add_local_pt(c_name, lx - 0.16, ly, lz)
+                    y_track_up = min(max_allowed_y, ly + 0.18)
+                    y_track_dn = max(min_allowed_y, ly - 0.18)
 
-                    # 3. Gun Mantlet / Breech Mask
-                    elif "gun_mask" in name or "cannon" in name or "cls_gun" in name:
-                        c_name = "gun_mantlet"
-                        add_local_pt(c_name, lx, ly, lz)
-                        add_local_pt(c_name, lx + 0.25, ly, lz)
-                        add_local_pt(c_name, lx, ly + 0.20, lz)
-                        add_local_pt(c_name, lx, ly - 0.12, lz)
+                    is_cupola = "cupola" in name
+                    is_turret_name = any(k in name for k in ("turret", "gun_mask", "cannon", "cls_gun", "breech")) and not any(k in name for k in ("hull", "body", "engine", "chassis", "track", "wheel", "fender", "glacis", "deck"))
+                    in_turret_zone = (x_t_rear <= lx <= x_t_front + 0.15)
 
-                    # 4. Turret & Commander Cupola
-                    elif "turret" in name or "cupola" in name:
-                        if "cupola" in name or "commander" in name:
-                            c_name = "turret_cupola"
-                            add_local_pt(c_name, lx, ly, lz)
-                            add_local_pt(c_name, lx, ly + 0.22, lz)
-                            add_local_pt(c_name, lx + 0.15, ly + 0.10, lz)
-                            add_local_pt(c_name, lx - 0.15, ly + 0.10, lz)
-                        elif lx >= 0.2:
-                            c_name = "turret_front"
-                            add_local_pt(c_name, lx, ly, lz)
-                            add_local_pt(c_name, lx, ly + 0.12, lz)
-                            add_local_pt(c_name, lx + 0.15, ly, lz)
-                        else:
-                            c_name = "turret_rear"
-                            add_local_pt(c_name, lx, ly, lz)
-                            add_local_pt(c_name, lx, ly + 0.12, lz)
-                            add_local_pt(c_name, lx - 0.15, ly, lz)
-
-                    # 5. Superstructure / Casemate
-                    elif "superstructure" in name:
-                        c_name = "turret_front" if lx >= 0 else "turret_rear"
-                        add_local_pt(c_name, lx, ly, lz)
-                        add_local_pt(c_name, lx, ly + 0.15, lz)
-
-                    # 6. Body / Hull / Glacis / Fenders
-                    elif "body" in name or "cls_body" in name or "ex_decor" in name:
-                        if lx >= 0.7:
-                            c_name = "glacis_front"
-                            add_local_pt(c_name, lx, ly, lz)
-                            add_local_pt(c_name, lx + 0.25, ly - 0.15, lz)
-                        elif lx <= -0.7:
-                            c_name = "engine_deck"
-                            add_local_pt(c_name, lx, ly, lz)
-                            add_local_pt(c_name, lx - 0.20, ly, lz)
-                        else:
-                            c_name = "hull_side_l" if lz > 0 else "hull_side_r"
-                            add_local_pt(c_name, lx, ly, lz)
-                            add_local_pt(c_name, lx, ly + 0.15, lz)
-
+                    if is_cupola:
+                        add_local_pt("cupola", lx, ly, lz)
+                        add_local_pt("cupola", lx, min(max_allowed_y, ly + 0.18), lz)
+                        add_local_pt("cupola", lx, y_deck + 0.20, lz)
+                    elif (is_turret_name or in_turret_zone) and in_turret_zone and ly >= y_deck - 0.08:
+                        # Turret is strictly bounded in X to preserve the step-down (deep line) to engine deck
+                        add_local_pt("turret", lx, ly, lz)
+                        add_local_pt("turret", lx, min(max_allowed_y, ly + 0.14), lz)
+                        add_local_pt("turret", lx, y_deck - 0.08, lz)  # anchors bottom of turret into deck
+                        if "mask" in name or "cannon" in name or "cls_gun" in name:
+                            add_local_pt("turret", lx + 0.25, ly, lz)
+                    elif "track" in name or "wheel" in name or "sprocket" in name or "drive" in name or "roller" in name:
+                        add_local_pt("tracks", lx, ly, lz)
+                        add_local_pt("tracks", lx, y_track_dn, lz)
+                        add_local_pt("tracks", lx, y_track_up, lz)
+                        # Multi-point circular roadwheel curvature
+                        rw = 0.28
+                        for a in (0, 1, 2, 3, 4, 5, 6, 7):
+                            ang = a * 0.785398  # pi / 4
+                            add_local_pt("tracks", lx + rw * math.cos(ang), max(min_allowed_y, ly + rw * math.sin(ang)), lz)
                     else:
-                        # Dynamic spatial classification
-                        if ly >= 1.4:
-                            add_local_pt("turret_front" if lx >= 0 else "turret_rear", lx, ly, lz)
-                        elif lz > 0.8:
-                            add_local_pt("track_l_mid", lx, ly, lz)
-                        elif lz < -0.8:
-                            add_local_pt("track_r_mid", lx, ly, lz)
-                        else:
-                            add_local_pt("hull_side_l" if lz >= 0 else "hull_side_r", lx, ly, lz)
+                        # Hull & armor plates
+                        add_local_pt("upper_hull", lx, ly, lz)
+                        add_local_pt("upper_hull", lx, min(y_deck, ly + 0.12), lz)
+                        add_local_pt("upper_hull", lx, y_fender - 0.08, lz)
 
     # Emergency fallback only if no DM bones could be loaded
     if not bones_loaded and bmin and bmax:
@@ -226,14 +248,14 @@ def build_target_silhouette_path(
         for x in (bmin[0], bmax[0]):
             for y in (bmin[1], y_split):
                 for z in (bmin[2], bmax[2]):
-                    add_local_pt("glacis_front" if x > 0 else "engine_deck", x, y, z)
+                    add_local_pt("upper_hull", x, y, z)
         turret_w = (bmax[2] - bmin[2]) * 0.35
-        for x in (-0.5, 0.8):
+        for x in (x_t_rear, x_t_front):
             for y in (y_split, bmax[1]):
                 for z in (-turret_w, turret_w):
-                    add_local_pt("turret_front" if x > 0 else "turret_rear", x, y, z)
+                    add_local_pt("turret", x, y, z)
 
-    # 7. Multi-Segment Gun Barrel Tube & Muzzle Brake
+    # 7. Tapered Gun Barrel Tube & Dual-Baffle Muzzle Brake
     if barrel_data and barrel_data[0] and barrel_data[1]:
         try:
             b_start, b_end = barrel_data
@@ -244,28 +266,30 @@ def build_target_silhouette_path(
             if blen >= 0.3:
                 px = -dz / blen
                 pz = dx / blen
-                r = 0.08  # 8cm cylinder radius
-                # Multi-segment barrel steps
-                for step in (0.0, 0.2, 0.4, 0.6, 0.8, 0.95):
+                # Multi-segment tapered barrel steps (radius smoothly tapers towards muzzle)
+                for step in (0.0, 0.15, 0.30, 0.50, 0.70, 0.85, 0.95):
+                    r_tube = 0.095 - step * 0.040  # 9.5cm down to 5.5cm
                     bx = b_start[0] + dx * step
                     by = b_start[1] + dy * step
                     bz = b_start[2] + dz * step
                     for s in (-1.0, 1.0):
-                        add_world_pt("barrel_tube", bx + px * r * s, by + r * 0.5 * s, bz + pz * r * s)
-                        add_world_pt("barrel_tube", bx + px * r * s, by - r * 0.5 * s, bz + pz * r * s)
-                # Muzzle brake
-                rm = 0.14
+                        add_world_pt("barrel", bx + px * r_tube * s, by + r_tube * 0.5 * s, bz + pz * r_tube * s)
+                        add_world_pt("barrel", bx + px * r_tube * s, by - r_tube * 0.5 * s, bz + pz * r_tube * s)
+
+                # High-poly Dual-baffle Muzzle Brake
+                rm = 0.15
                 for s in (-1.0, 1.0):
-                    add_world_pt("barrel_muzzle", b_end[0] + px * rm * s, b_end[1] + rm * 0.6 * s, b_end[2] + pz * rm * s)
-                    add_world_pt("barrel_muzzle", b_end[0] + px * rm * s, b_end[1] - rm * 0.6 * s, b_end[2] + pz * rm * s)
-                    add_world_pt("barrel_muzzle", b_end[0] - dx * 0.05 + px * rm * s, b_end[1] + rm * 0.6 * s, b_end[2] - dz * 0.05 + pz * rm * s)
+                    add_world_pt("barrel", b_end[0] + px * rm * s, b_end[1] + rm * 0.65 * s, b_end[2] + pz * rm * s)
+                    add_world_pt("barrel", b_end[0] + px * rm * s, b_end[1] - rm * 0.65 * s, b_end[2] + pz * rm * s)
+                    add_world_pt("barrel", b_end[0] - dx * 0.06 + px * rm * s, b_end[1] + rm * 0.65 * s, b_end[2] - dz * 0.06 + pz * rm * s)
+                    add_world_pt("barrel", b_end[0] - dx * 0.12 + px * (rm * 0.85) * s, b_end[1] + rm * 0.55 * s, b_end[2] - dz * 0.12 + pz * (rm * 0.85) * s)
         except Exception:
             pass
 
-    # 8. Union all active anatomical clusters into high-polygon contour
+    # 8. Union active anatomical volumes into one watertight, continuous silhouette
     union_path = QPainterPath()
-
-    for pts in clusters.values():
+    for c_name in ("upper_hull", "driver_cab", "turret", "stowage_bin", "cupola", "barrel", "tracks"):
+        pts = clusters.get(c_name, [])
         if len(pts) >= 3:
             poly = convex_hull_2d(pts)
             p = QPainterPath()
@@ -276,9 +300,19 @@ def build_target_silhouette_path(
     if union_path.isEmpty():
         return None
 
-    # Viewport culling
-    screen_rect = QRectF(0.0, 0.0, float(screen_w), float(screen_h))
-    if not union_path.boundingRect().intersects(screen_rect):
+    # 9. Extract ONLY the largest exterior contour to eliminate any internal lines or stray holes
+    subpath_polys = union_path.toSubpathPolygons()
+    if not subpath_polys:
         return None
 
-    return union_path
+    best_poly = max(subpath_polys, key=lambda poly: poly.boundingRect().width() * poly.boundingRect().height())
+    clean_path = QPainterPath()
+    clean_path.addPolygon(best_poly)
+    clean_path.closeSubpath()
+
+    # Viewport culling
+    screen_rect = QRectF(0.0, 0.0, float(screen_w), float(screen_h))
+    if not clean_path.boundingRect().intersects(screen_rect):
+        return None
+
+    return clean_path
