@@ -1330,6 +1330,28 @@ def _score_barrel_pair(pair, raw_anim, bmin, bmax):
     return score
 
 
+def get_unit_bone_trees(scanner, u_ptr):
+    """
+    ดึงคู่ (t_bind, t_anim) สำหรับ Dagor GeomNodeTree ของยูนิต
+    รองรับทั้ง DamageModelContainer (u_ptr + 0x1090 / 0x1098 -> +0x80, +0x88)
+    และ GeomNodeTree Legacy Direct Pointers (u_ptr + 0x208, 0x250)
+    """
+    if not u_ptr or not scanner:
+        return 0, 0
+    for dm_off in (0x1090, 0x1098):
+        dm_cont = _read_ptr(scanner, u_ptr + dm_off)
+        if is_valid_ptr(dm_cont):
+            tb = _read_ptr(scanner, dm_cont + 0x80)
+            ta = _read_ptr(scanner, dm_cont + 0x88)
+            if is_valid_ptr(tb) and is_valid_ptr(ta):
+                return tb, ta
+    tb = _read_ptr(scanner, u_ptr + 0x208)
+    ta = _read_ptr(scanner, u_ptr + 0x250)
+    if is_valid_ptr(tb) and is_valid_ptr(ta):
+        return tb, ta
+    return 0, 0
+
+
 def get_weapon_barrel(scanner, u_ptr, unit_pos, unit_rot_matrix, should_log=False):
     if u_ptr == 0: return None
     if not hasattr(scanner, "bone_cache"): scanner.bone_cache = {}
@@ -1358,11 +1380,11 @@ def get_weapon_barrel(scanner, u_ptr, unit_pos, unit_rot_matrix, should_log=Fals
                        (cache.get('info_ptr') and current_info_ptr and cache.get('info_ptr') != current_info_ptr and not model_key):
                         del scanner.bone_cache[u_ptr]
                     else:
-                        t250 = _read_ptr(scanner, u_ptr + 0x250)
-                        if not is_valid_ptr(t250):
+                        _tb, ta = get_unit_bone_trees(scanner, u_ptr)
+                        if not is_valid_ptr(ta):
                             del scanner.bone_cache[u_ptr]
                         else:
-                            anim_wtm = t250 + 0x30
+                            anim_wtm = ta + 0x30
                             breech_idx = cache.get('breech_idx', -1)
                             muzzle_idx = cache.get('muzzle_idx', -1)
                             is_launcher = cache.get('is_launcher', False)
@@ -1395,9 +1417,9 @@ def get_weapon_barrel(scanner, u_ptr, unit_pos, unit_rot_matrix, should_log=Fals
             if cached_model:
                 breech_idx, muzzle_idx = cached_model[0], cached_model[1]
                 is_launcher = cached_model[2] if len(cached_model) > 2 else False
-                t250 = _read_ptr(scanner, u_ptr + 0x250)
-                if is_valid_ptr(t250):
-                    anim_wtm = t250 + 0x30
+                _tb, ta = get_unit_bone_trees(scanner, u_ptr)
+                if is_valid_ptr(ta):
+                    anim_wtm = ta + 0x30
                     b_bytes = scanner.read_mem(anim_wtm + breech_idx * 64, 64)
                     m_bytes = scanner.read_mem(anim_wtm + muzzle_idx * 64, 64)
                     if b_bytes and m_bytes and len(b_bytes) == 64 and len(m_bytes) == 64:
@@ -1424,9 +1446,8 @@ def get_weapon_barrel(scanner, u_ptr, unit_pos, unit_rot_matrix, should_log=Fals
                                     bx, by, bz = mx - fx * 2.5, my - fy * 2.5, mz - fz * 2.5
                             return to_world(bx, by, bz), to_world(mx, my, mz)
 
-        # 3. Geometric Scan บน Dagor GeomNodeTree (Bind Pose 0x208 vs Animated Pose 0x250)
-        t208 = _read_ptr(scanner, u_ptr + 0x208)
-        t250 = _read_ptr(scanner, u_ptr + 0x250)
+        # 3. Geometric Scan บน Dagor GeomNodeTree (Bind Pose vs Animated Pose)
+        t208, t250 = get_unit_bone_trees(scanner, u_ptr)
         if is_valid_ptr(t208) and is_valid_ptr(t250):
             cnt_raw = scanner.read_mem(t208 + 0x10, 2)
             cnt208 = struct.unpack("<H", cnt_raw)[0] if cnt_raw and len(cnt_raw) == 2 else 0
@@ -1445,13 +1466,19 @@ def get_weapon_barrel(scanner, u_ptr, unit_pos, unit_rot_matrix, should_log=Fals
 
                     bmin_data = scanner.read_mem(u_ptr + OFF_UNIT_BBMIN, 12) if OFF_UNIT_BBMIN else None
                     bmax_data = scanner.read_mem(u_ptr + OFF_UNIT_BBMAX, 12) if OFF_UNIT_BBMAX else None
+                    bmin_valid = False
                     if bmin_data and bmax_data and len(bmin_data) == 12 and len(bmax_data) == 12:
-                        bmin = struct.unpack("<fff", bmin_data)
-                        bmax = struct.unpack("<fff", bmax_data)
-                        y_turret_min = bmin[1] + (bmax[1] - bmin[1]) * 0.40
-                        y_max = bmax[1] + 0.6
-                        z_max = max(1.2, abs(bmax[2]) * 0.85)
-                    else:
+                        bmin_cand = struct.unpack("<fff", bmin_data)
+                        bmax_cand = struct.unpack("<fff", bmax_data)
+                        dx, dy, dz = bmax_cand[0] - bmin_cand[0], bmax_cand[1] - bmin_cand[1], bmax_cand[2] - bmin_cand[2]
+                        if 0.5 < dx < 50.0 and 0.2 < dy < 20.0 and 0.5 < dz < 50.0:
+                            bmin, bmax = bmin_cand, bmax_cand
+                            bmin_valid = True
+                            y_turret_min = bmin[1] + (bmax[1] - bmin[1]) * 0.40
+                            y_max = bmax[1] + 0.6
+                            z_max = max(1.2, abs(bmax[2]) * 0.85)
+
+                    if not bmin_valid:
                         bmin = (-2.0, 0.0, -1.5)
                         bmax = (3.0, 2.5, 1.5)
                         y_turret_min, y_max, z_max = 0.8, 4.0, 1.4

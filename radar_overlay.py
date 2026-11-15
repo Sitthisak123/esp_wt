@@ -5790,7 +5790,7 @@ class ESPOverlay(QOpenGLWidget):
                     # 💥 เพิ่มตัวแปรสำหรับวาดเส้นปืน (Barrel) และแจ้งเตือนภัยคุกคาม
                     barrel_base_2d = None
                     barrel_data = None
-                    if t_snap:
+                    if t_snap and t_snap.barrel_data:
                         barrel_data = t_snap.barrel_data
                     elif target_rot and (not is_air_target):
                         barrel_data = get_weapon_barrel(self.scanner, u_ptr, pos, target_rot, should_log=False)

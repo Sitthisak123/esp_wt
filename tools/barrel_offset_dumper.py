@@ -80,11 +80,8 @@ def dump_barrel_offset(write_persistence=True):
     best_score = -1
     best_info = None
 
-    # 1. 🎯 แม่นยำสูงสุด: Geometric Bind Pose (0x208) vs Animated Pose (0x250)
-    raw_t208 = scanner.read_mem(my_unit + 0x208, 8)
-    raw_t250 = scanner.read_mem(my_unit + 0x250, 8)
-    t208 = struct.unpack("<Q", raw_t208)[0] if raw_t208 else 0
-    t250 = struct.unpack("<Q", raw_t250)[0] if raw_t250 else 0
+    # 1. 🎯 แม่นยำสูงสุด: Geometric Bind Pose vs Animated Pose
+    t208, t250 = mul.get_unit_bone_trees(scanner, my_unit)
     if mul.is_valid_ptr(t208) and mul.is_valid_ptr(t250):
         cnt_raw = scanner.read_mem(t208 + 0x10, 2)
         cnt208 = struct.unpack("<H", cnt_raw)[0] if cnt_raw and len(cnt_raw) == 2 else 0
