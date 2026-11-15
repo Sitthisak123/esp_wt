@@ -46,6 +46,7 @@ from src.utils.ammo_family import (
 from src.utils.missile import MissileScanner, get_all_missiles
 from src.utils.missile_telemetry import MissileTelemetryBridge
 from src.worker.data_pump import DataPumpWorker, FrameSnapshot, TargetSnapshot
+from src.utils.silhouette import build_target_silhouette_path
 
 
 def _console_supports_sticky_dashboard():
@@ -574,8 +575,15 @@ AIR_USE_SIMPLE_SCREEN_BOX = False       # เปลี่ยนเป็น Fals
 # "2D"   : วาด 2D Bounding Box (กรอบสี่เหลี่ยมระนาบหน้าจอ 2D Box)
 # "3D"   : วาด 3D Bounding Box (กล่องทรงลูกบาศก์ 3 มิติหมุนตามตัวรถ) [ค่าเริ่มต้น]
 # "XRAY" : วาดเฉพาะโมดูลภายใน X-Ray (Ammo, Crew, Engine, Breech)
+# "SILHOUETTE": วาดเส้นโครงร่าง Silhouette Outline รอบคันรถถังเป้าหมาย
 # "ALL"  : แสดงผลทั้ง 3D Box และโมดูล X-Ray ควบคู่กัน
-ESP_BOX_MODE = "3D"  # ตัวเลือก: "2D", "3D", "XRAY", "ALL"
+ESP_BOX_MODE = "3D"  # ตัวเลือก: "2D", "3D", "XRAY", "SILHOUETTE", "ALL"
+
+# 🎯 Close-Aim Target Silhouette Outline Settings (วาดเส้นโครงร่างรถถังเป้าหมายระยะใกล้)
+SHOW_TARGET_SILHOUETTE          = True     # สวิตช์หลักเปิด/ปิด Silhouette Outline รอบคันรถถังเป้าหมาย
+TARGET_SILHOUETTE_MAX_DIST      = 350.0    # ระยะสูงสุดสำหรับแสดง Silhouette Outline (เมตร)
+COLOR_TARGET_SILHOUETTE         = (255, 55, 55, 235) # สีเส้นโครงร่าง (แดงนีออน / Neon Red Outline)
+TARGET_SILHOUETTE_THICKNESS     = 2.0      # ความหนาของเส้นขอบ (px)
 
 # ตัวเลือกปรับแต่ง X-Ray ESP เพิ่มเติม
 SHOW_XRAY_ESP               = False    # สวิตช์หลักเปิด/ปิด X-Ray (Disabled: ปิดใช้งานเพื่อไม่ให้กระทบ main flow)
@@ -4807,6 +4815,13 @@ class ESPOverlay(QOpenGLWidget):
             print(f"[*] Debug RAW Vel Leadmark toggled: {'ON' if self.show_debug_raw_leadmark else 'OFF'}")
         self.f9_pressed_last = f9_now
 
+        # 🎯 Toggle Close-Aim Silhouette Outline with F7
+        f7_now = self._keyboard_down("f7")
+        if f7_now and not getattr(self, 'f7_pressed_last', False):
+            self.show_target_silhouette = not getattr(self, 'show_target_silhouette', SHOW_TARGET_SILHOUETTE)
+            print(f"[*] Close-Aim Silhouette Outline toggled: {'ON' if self.show_target_silhouette else 'OFF'}")
+        self.f7_pressed_last = f7_now
+
         self._update_screen_metrics()
         if self.width() != self.screen_width or self.height() != self.screen_height:
             self.setGeometry(0, 0, self.screen_width, self.screen_height)
@@ -5946,11 +5961,11 @@ class ESPOverlay(QOpenGLWidget):
                                                 if line_pts:
                                                     painter.drawLine(*line_pts)
                                         has_valid_box = True
-                                    elif ESP_BOX_MODE == "XRAY":
-                                        # 🩺 โหมด X-Ray อย่างเดียว: ไม่วาดเส้นกล่อง แต่เก็บพิกัด has_valid_box ไว้คำนวณตำแหน่งป้าย
+                                    elif ESP_BOX_MODE in ("XRAY", "SILHOUETTE"):
+                                        # 🩺 โหมด X-Ray / Silhouette: ไม่วาดเส้นกล่อง 3D แต่เก็บพิกัด has_valid_box ไว้คำนวณตำแหน่งป้าย
                                         has_valid_box = True
 
-                    if (not ESP_POINT_ONLY_MODE) and ESP_BOX_MODE != "XRAY" and not has_valid_box:
+                    if (not ESP_POINT_ONLY_MODE) and (ESP_BOX_MODE not in ("XRAY", "SILHOUETTE")) and not has_valid_box:
                         if center_screen and center_screen[2] > 0:
                             box_w = max(20, int(3000 / (dist + 1))) if is_air_target else max(30, int(4000 / (dist + 1)))
                             box_h = box_w * 0.8 if is_air_target else box_w * 0.6
@@ -5975,6 +5990,36 @@ class ESPOverlay(QOpenGLWidget):
                                         cy + half_h,
                                     )
                                     has_valid_box = True
+
+                    # ========================================================
+                    # 🎯 CLOSE-AIM TARGET SILHOUETTE OUTLINE (เส้นโครงร่างรอบนอกรถถังเป้าหมาย)
+                    # ========================================================
+                    if (
+                        getattr(self, "show_target_silhouette", SHOW_TARGET_SILHOUETTE)
+                        and (u_ptr == active_target_ptr)
+                        and (not is_air_target)
+                        and dist <= TARGET_SILHOUETTE_MAX_DIST
+                    ):
+                        sil_path = build_target_silhouette_path(
+                            self.scanner,
+                            u_ptr,
+                            pos,
+                            rot or target_rot,
+                            view_matrix,
+                            self.screen_width,
+                            self.screen_height,
+                            barrel_data=barrel_data,
+                            bmin=bmin,
+                            bmax=bmax,
+                        )
+                        if sil_path and not sil_path.isEmpty():
+                            painter.save()
+                            sil_pen = QPen(QColor(*COLOR_TARGET_SILHOUETTE), TARGET_SILHOUETTE_THICKNESS)
+                            sil_pen.setJoinStyle(Qt.RoundJoin)
+                            painter.setPen(sil_pen)
+                            painter.setBrush(Qt.NoBrush)
+                            painter.drawPath(sil_path)
+                            painter.restore()
 
                     # ========================================================
                     # 🩺 X-RAY INTERNAL COMPONENT ESP (Crew, Ammo, Engine, Breech)
