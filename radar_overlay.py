@@ -627,14 +627,14 @@ VERTICAL_BASELINE_LAST_MATCH = {
 DYNAMIC_PARALLAX_SCALE = 1
 DYNAMIC_WORLDSPACE_ENABLE = True
 
-BALLISTIC_STRUCT_BASE_OFF = 0x2140
-BALLISTIC_SPEED_OFF = 0x2140
-BALLISTIC_MASS_OFF = 0x214C
-BALLISTIC_CALIBER_OFF = 0x2150
-BALLISTIC_CX_OFF = 0x2160
-BALLISTIC_MAX_DISTANCE_OFF = 0x2158
-BALLISTIC_VEL_RANGE_X_OFF = 0x216C
-BALLISTIC_VEL_RANGE_Y_OFF = 0x2170
+BALLISTIC_STRUCT_BASE_OFF = 0x2150
+BALLISTIC_SPEED_OFF = 0x2150
+BALLISTIC_MASS_OFF = 0x215C
+BALLISTIC_CALIBER_OFF = 0x2160
+BALLISTIC_CX_OFF = 0x2164
+BALLISTIC_MAX_DISTANCE_OFF = 0x2168
+BALLISTIC_VEL_RANGE_X_OFF = 0x217C
+BALLISTIC_VEL_RANGE_Y_OFF = 0x2180
 
 BALLISTIC_PERSISTENCE_PATH = os.path.join("config", "ballistic_layout_persistence.json")
 BBOX_PERSISTENCE_PATH = os.path.join("config", "unit_bbox_persistence.json")
@@ -898,6 +898,11 @@ def _load_ballistic_layout_persistence():
         if not _fingerprint_matches(doc):
             print("[!] Persistence warning: ballistic ignored due to build fingerprint mismatch")
             return False
+        source = str(doc.get("source", ""))
+        conf = float(doc.get("confidence", 0.0) or 0.0)
+        if source == "radar_overlay_auto_fallback" or conf < 0.80:
+            print("[!] Persistence warning: ignoring low-confidence ballistic fallback; waiting for scanner DNA")
+            return False
         layout = doc.get("layout") or {}
         required_keys = (
             "base_off",
@@ -922,7 +927,7 @@ def _load_ballistic_layout_persistence():
         BALLISTIC_VEL_RANGE_X_OFF = int(layout["vel_range_x_off"])
         BALLISTIC_VEL_RANGE_Y_OFF = int(layout["vel_range_y_off"])
 
-        if "singleton_offset" in doc:
+        if "singleton_offset" in doc and int(doc["singleton_offset"] or 0) > 0:
             mul.BALLISTIC_OFFSET = int(doc["singleton_offset"])
             base_addr = getattr(mul, "GHIDRA_BASE", 0x400000)
             mul.DAT_BALLISTIC = base_addr + mul.BALLISTIC_OFFSET
@@ -932,6 +937,17 @@ def _load_ballistic_layout_persistence():
         mul.OFF_BULLET_MASS = BALLISTIC_MASS_OFF
         mul.OFF_BULLET_CALIBER = BALLISTIC_CALIBER_OFF
         mul.OFF_BULLET_CD = BALLISTIC_CX_OFF
+        mul.OFF_BULLET_LENGTH = BALLISTIC_CX_OFF
+        mul.OFF_BULLET_MAX_DIST = BALLISTIC_MAX_DISTANCE_OFF
+        mul.OFF_BULLET_VEL_RANGE_X = BALLISTIC_VEL_RANGE_X_OFF
+        mul.OFF_BULLET_VEL_RANGE_Y = BALLISTIC_VEL_RANGE_Y_OFF
+        if "ccip_bomb_off" in layout:
+            ccip_off = int(layout["ccip_bomb_off"])
+            mul.OFF_NATIVE_BOMB_IMPACT_SELECTED = ccip_off
+            mul.OFF_CCIP_IMPACT = ccip_off
+            mul.OFF_CCIP_ROCKET_IMPACT = ccip_off - 0x04
+        if "ccip_normal_off" in layout:
+            mul.OFF_CCIP_NORMAL = int(layout["ccip_normal_off"])
 
 
         print("[*] 📦 Loaded Ballistic Persistence")
@@ -957,6 +973,27 @@ def _load_ballistic_layout_persistence():
         return False
 
 
+def sync_ballistic_globals_from_mul():
+    """Re-sync overlay global offsets after init_dynamic_offsets runs .text DNA / w_ptr discovery."""
+    global BALLISTIC_STRUCT_BASE_OFF
+    global BALLISTIC_SPEED_OFF
+    global BALLISTIC_MASS_OFF
+    global BALLISTIC_CALIBER_OFF
+    global BALLISTIC_CX_OFF
+    global BALLISTIC_MAX_DISTANCE_OFF
+    global BALLISTIC_VEL_RANGE_X_OFF
+    global BALLISTIC_VEL_RANGE_Y_OFF
+
+    BALLISTIC_SPEED_OFF = int(getattr(mul, "OFF_BULLET_SPEED", BALLISTIC_SPEED_OFF))
+    BALLISTIC_STRUCT_BASE_OFF = BALLISTIC_SPEED_OFF
+    BALLISTIC_MASS_OFF = int(getattr(mul, "OFF_BULLET_MASS", BALLISTIC_MASS_OFF))
+    BALLISTIC_CALIBER_OFF = int(getattr(mul, "OFF_BULLET_CALIBER", BALLISTIC_CALIBER_OFF))
+    BALLISTIC_CX_OFF = int(getattr(mul, "OFF_BULLET_CD", BALLISTIC_CX_OFF))
+    BALLISTIC_MAX_DISTANCE_OFF = int(getattr(mul, "OFF_BULLET_MAX_DIST", BALLISTIC_MAX_DISTANCE_OFF))
+    BALLISTIC_VEL_RANGE_X_OFF = int(getattr(mul, "OFF_BULLET_VEL_RANGE_X", BALLISTIC_VEL_RANGE_X_OFF))
+    BALLISTIC_VEL_RANGE_Y_OFF = int(getattr(mul, "OFF_BULLET_VEL_RANGE_Y", BALLISTIC_VEL_RANGE_Y_OFF))
+
+
 def _infer_ballistic_layout_name():
     speed_rel = BALLISTIC_SPEED_OFF - BALLISTIC_STRUCT_BASE_OFF
     mass_rel = BALLISTIC_MASS_OFF - BALLISTIC_STRUCT_BASE_OFF
@@ -965,6 +1002,16 @@ def _infer_ballistic_layout_name():
     max_dist_rel = BALLISTIC_MAX_DISTANCE_OFF - BALLISTIC_STRUCT_BASE_OFF
     vel_x_rel = BALLISTIC_VEL_RANGE_X_OFF - BALLISTIC_STRUCT_BASE_OFF
     vel_y_rel = BALLISTIC_VEL_RANGE_Y_OFF - BALLISTIC_STRUCT_BASE_OFF
+    if (
+        speed_rel == 0x00
+        and mass_rel == 0x0C
+        and caliber_rel == 0x10
+        and cx_rel == 0x14
+        and max_dist_rel == 0x18
+        and vel_x_rel == 0x2C
+        and vel_y_rel == 0x30
+    ):
+        return "layout_verified_2026_11"
     if (
         speed_rel == 0x00
         and mass_rel == 0x0C
@@ -1022,6 +1069,8 @@ def _write_ballistic_layout_persistence(source="radar_overlay_auto_ballistic"):
                 "max_distance_off": int(BALLISTIC_MAX_DISTANCE_OFF),
                 "vel_range_x_off": int(BALLISTIC_VEL_RANGE_X_OFF),
                 "vel_range_y_off": int(BALLISTIC_VEL_RANGE_Y_OFF),
+                "ccip_bomb_off": int(getattr(mul, "OFF_CCIP_IMPACT", 0x1CDC)),
+                "ccip_normal_off": int(getattr(mul, "OFF_CCIP_NORMAL", 0x1CE8)),
             },
         }
         with open(BALLISTIC_PERSISTENCE_PATH, "w", encoding="utf-8") as f:
@@ -1049,8 +1098,7 @@ def _write_ballistic_layout_persistence(source="radar_overlay_auto_ballistic"):
 
 _ballistic_persistence_loaded = _load_ballistic_layout_persistence()
 if not _ballistic_persistence_loaded:
-    print("[*] 📦 Ballistic Layout Persistence missing or invalid; falling back to default and auto-syncing...")
-    _write_ballistic_layout_persistence("radar_overlay_auto_fallback")
+    print("[*] 📦 Ballistic persistence pending dynamic scanner DNA verification at startup...")
 
 
 
@@ -2594,7 +2642,7 @@ def _plausible_ballistic_struct(scanner, base_addr, ref_cx=0.0):
 def _scan_ballistic_profile(scanner, weapon_ptr, fallback_cx=0.0):
     speed = 0.0
     best_speed_delta = None
-    for off in range(0x2030, 0x2180, 4):
+    for off in range(0x2030, 0x2240, 4):
         value = _read_f32_fast(scanner, weapon_ptr + off, 0.0)
         if not (50.0 <= value <= 3000.0):
             continue
@@ -2605,7 +2653,7 @@ def _scan_ballistic_profile(scanner, weapon_ptr, fallback_cx=0.0):
 
     best_score = -1
     best_candidate = None
-    for off in range(0x2040, 0x2180, 4):
+    for off in range(0x2040, 0x2240, 4):
         score, candidate = _plausible_ballistic_struct(scanner, weapon_ptr + off, fallback_cx)
         if score > best_score:
             best_score = score
@@ -2703,8 +2751,11 @@ _BALLISTIC_SIM_CACHE = {}
 _BALLISTIC_DEBOUNCE_STATE = {
     "active_profile": None,
     "candidate_speed": 0.0,
+    "candidate_caliber": 0.0,
     "candidate_frames": 0,
+    "candidate_start_time": 0.0,
     "last_switch_time": 0.0,
+    "last_valid_time": 0.0,
 }
 
 
@@ -2714,8 +2765,11 @@ def reset_ballistic_cache():
     _BALLISTIC_DEBOUNCE_STATE = {
         "active_profile": None,
         "candidate_speed": 0.0,
+        "candidate_caliber": 0.0,
         "candidate_frames": 0,
+        "candidate_start_time": 0.0,
         "last_switch_time": 0.0,
+        "last_valid_time": 0.0,
     }
     if "_BALLISTIC_SIM_CACHE" in globals() and isinstance(_BALLISTIC_SIM_CACHE, dict):
         _BALLISTIC_SIM_CACHE.clear()
@@ -2804,95 +2858,140 @@ def _read_ballistic_from_singleton(scanner):
     }
 
 
+def _parse_weapon_ballistic_candidate(
+    w_ptr,
+    speed,
+    mass,
+    cal,
+    cx,
+    max_dist,
+    vr_x=500.0,
+    vr_y=700.0,
+    max_caliber=BALLISTIC_MAX_CALIBER,
+    default_max_dist=5000.0,
+):
+    if not (
+        math.isfinite(speed) and BALLISTIC_MIN_SPEED <= speed <= BALLISTIC_MAX_SPEED and
+        math.isfinite(cal) and BALLISTIC_MIN_CALIBER <= cal <= max_caliber
+    ):
+        return None
+    if not (math.isfinite(mass) and BALLISTIC_MIN_MASS <= mass <= BALLISTIC_MAX_MASS):
+        mass = (cal ** 3) * 10000.0
+    if not (math.isfinite(cx) and BALLISTIC_MIN_CX <= cx <= BALLISTIC_MAX_CX_FOR_DRAG):
+        cx = BALLISTIC_FAST_ROUND_CX_FALLBACK if speed >= BALLISTIC_SUBCALIBER_SPEED_MIN else 0.30
+    if not (math.isfinite(max_dist) and BALLISTIC_MIN_DISTANCE <= max_dist <= BALLISTIC_MAX_DISTANCE):
+        max_dist = default_max_dist
+    if not (math.isfinite(vr_x) and math.isfinite(vr_y) and BALLISTIC_MIN_VEL_RANGE <= vr_x < vr_y <= BALLISTIC_MAX_VEL_RANGE):
+        vr_x, vr_y = 500.0, 700.0
+    return {
+        "weapon_ptr": w_ptr,
+        "bullet_type_idx": 0,
+        "model_enum": 0,
+        "speed": float(speed),
+        "mass": float(mass),
+        "caliber": float(cal),
+        "cx": float(cx),
+        "max_distance": float(max_dist),
+        "vel_range": (float(vr_x), float(vr_y)),
+        "vel_range_addr": 0,
+        "drag_valid": True,
+        "is_valid": True,
+    }
+
+
+def _read_ballistic_from_weapon_container(
+    scanner,
+    cgame_base,
+    max_caliber=BALLISTIC_MAX_CALIBER,
+    default_max_dist=5000.0,
+):
+    """
+    อ่าน Ballistic Profile แบบ Pure Dynamic 100% จาก CGame Weapon Container (w_ptr = cgame + OFF_WEAPON_PTR)
+    ใช้ร่วมกันทั้งฝั่ง Air และ Ground โดยตรง ไม่พึ่งพา Static DB หรือ DAT_BALLISTIC Singleton
+    """
+    if not scanner or not cgame_base:
+        return None
+
+    w_ptr = mul._read_ptr(scanner, cgame_base + mul.OFF_WEAPON_PTR)
+    if not mul.is_valid_ptr(w_ptr):
+        return None
+
+    # 1. Primary Direct Read via Synced/Discovered Offsets (เช่น 0x2150..0x2180)
+    min_off = min(
+        BALLISTIC_SPEED_OFF, BALLISTIC_MASS_OFF, BALLISTIC_CALIBER_OFF,
+        BALLISTIC_CX_OFF, BALLISTIC_MAX_DISTANCE_OFF,
+    )
+    max_off = max(
+        BALLISTIC_SPEED_OFF, BALLISTIC_MASS_OFF, BALLISTIC_CALIBER_OFF,
+        BALLISTIC_CX_OFF, BALLISTIC_MAX_DISTANCE_OFF,
+        BALLISTIC_VEL_RANGE_Y_OFF,
+    )
+    span = (max_off - min_off) + 4
+    if 0 < span <= 0x200:
+        raw_fast = scanner.read_mem(w_ptr + min_off, span)
+        if raw_fast and len(raw_fast) >= span:
+            prof = _parse_weapon_ballistic_candidate(
+                w_ptr,
+                speed=struct.unpack_from("<f", raw_fast, BALLISTIC_SPEED_OFF - min_off)[0],
+                mass=struct.unpack_from("<f", raw_fast, BALLISTIC_MASS_OFF - min_off)[0],
+                cal=struct.unpack_from("<f", raw_fast, BALLISTIC_CALIBER_OFF - min_off)[0],
+                cx=struct.unpack_from("<f", raw_fast, BALLISTIC_CX_OFF - min_off)[0],
+                max_dist=struct.unpack_from("<f", raw_fast, BALLISTIC_MAX_DISTANCE_OFF - min_off)[0],
+                vr_x=struct.unpack_from("<f", raw_fast, BALLISTIC_VEL_RANGE_X_OFF - min_off)[0],
+                vr_y=struct.unpack_from("<f", raw_fast, BALLISTIC_VEL_RANGE_Y_OFF - min_off)[0],
+                max_caliber=max_caliber,
+                default_max_dist=default_max_dist,
+            )
+            if prof:
+                return prof
+
+    # 2. Runtime Dynamic Struct Sweep inside w_ptr (+0x2080..+0x2280) หาก Offset เลื่อนระหว่างรัน
+    base_scan = 0x2080
+    raw = scanner.read_mem(w_ptr + base_scan, 0x200)
+    if not raw or len(raw) < 0x100:
+        return None
+
+    best_score = -1
+    best_prof = None
+    for rel in range(0x10, len(raw) - 0x24, 4):
+        cal = struct.unpack_from("<f", raw, rel)[0]
+        if not (math.isfinite(cal) and BALLISTIC_MIN_CALIBER <= cal <= max_caliber):
+            continue
+        spd = struct.unpack_from("<f", raw, rel - 0x10)[0]
+        if not (math.isfinite(spd) and BALLISTIC_MIN_SPEED <= spd <= BALLISTIC_MAX_SPEED):
+            continue
+        mass = struct.unpack_from("<f", raw, rel - 0x04)[0]
+        cx = struct.unpack_from("<f", raw, rel + 0x04)[0]
+        max_dist = struct.unpack_from("<f", raw, rel + 0x08)[0]
+        vr_x = struct.unpack_from("<f", raw, rel + 0x1C)[0]
+        vr_y = struct.unpack_from("<f", raw, rel + 0x20)[0]
+
+        score = 6  # valid speed + caliber pair
+        if math.isfinite(mass) and BALLISTIC_MIN_MASS <= mass <= BALLISTIC_MAX_MASS:
+            score += 3
+        if math.isfinite(cx) and BALLISTIC_MIN_CX <= cx <= BALLISTIC_MAX_CX_FOR_DRAG:
+            score += 3
+        if math.isfinite(max_dist) and BALLISTIC_MIN_DISTANCE <= max_dist <= BALLISTIC_MAX_DISTANCE:
+            score += 3
+        if math.isfinite(vr_x) and math.isfinite(vr_y) and BALLISTIC_MIN_VEL_RANGE <= vr_x < vr_y <= BALLISTIC_MAX_VEL_RANGE:
+            score += 2
+
+        if score > best_score:
+            cand = _parse_weapon_ballistic_candidate(
+                w_ptr, spd, mass, cal, cx, max_dist, vr_x, vr_y,
+                max_caliber=max_caliber, default_max_dist=default_max_dist,
+            )
+            if cand:
+                best_score = score
+                best_prof = cand
+
+    return best_prof if best_score >= 9 else None
+
+
 def _read_ballistic_from_air_unit(scanner, my_unit, cgame_base=0):
-    """
-    อ่าน Ballistic Profile ของเครื่องบิน (Air Unit) แบบ Dynamic 100% สดจาก Memory
-    (cgame + OFF_WEAPON_PTR) โดยตรงจาก Dagor Engine ไม่ต้องพึ่งพา Static Database
-    """
-    if not scanner:
-        return None
-
-    # 1. 🎯 Dynamic Memory Read: อ่านข้อมูลขีปนาวุธสดจาก cgame + OFF_WEAPON_PTR (0x400)
-    if cgame_base:
-        w_ptr = mul._read_ptr(scanner, cgame_base + mul.OFF_WEAPON_PTR)
-        if mul.is_valid_ptr(w_ptr):
-            raw = scanner.read_mem(w_ptr + 0x2100, 0x100)
-            if raw and len(raw) >= 0x100:
-                best_cal = None
-                cal_off = None
-                # ตรวจสอบ Caliber ที่ Offset มาตรฐาน 0x50 (0x2150 ตาม ref5.txt) ก่อนเสมอ
-                cand_cal = struct.unpack_from("<f", raw, 0x50)[0]
-                if 0.005 <= cand_cal <= 0.150:
-                    best_cal = cand_cal
-                    cal_off = 0x50
-                else:
-                    for off in (0x50, 0x48, 0x54, 0x44):
-                        val = struct.unpack_from("<f", raw, off)[0]
-                        if 0.005 <= val <= 0.150:
-                            best_cal = val
-                            cal_off = off
-                            break
-
-                if best_cal is not None:
-                    # Muzzle Velocity (Speed) - อยู่ที่ cal_off - 0x10 (0x2140)
-                    speed = struct.unpack_from("<f", raw, cal_off - 0x10)[0]
-                    if not (BALLISTIC_MIN_SPEED <= speed <= BALLISTIC_MAX_SPEED):
-                        for off in range(cal_off - 0x20, cal_off, 4):
-                            s_cand = struct.unpack_from("<f", raw, off)[0]
-                            if BALLISTIC_MIN_SPEED <= s_cand <= BALLISTIC_MAX_SPEED:
-                                speed = s_cand
-                                break
-
-                    # Aerodynamic Drag (Cx) - อยู่ที่ cal_off + 0x10 (0x2160)
-                    cx = 0.30
-                    for off in (cal_off + 0x10, cal_off + 0x08, cal_off + 0x04):
-                        c_cand = struct.unpack_from("<f", raw, off)[0]
-                        if BALLISTIC_MIN_CX <= c_cand <= BALLISTIC_MAX_CX_FOR_DRAG:
-                            cx = c_cand
-                            break
-
-                    # Projectile Mass (kg) - อยู่ที่ cal_off - 0x04 (0x214C)
-                    mass_cand = struct.unpack_from("<f", raw, cal_off - 0x04)[0]
-                    mass = mass_cand if (BALLISTIC_MIN_MASS <= mass_cand <= BALLISTIC_MAX_MASS) else (best_cal ** 3 * 10000.0)
-
-                    # Max Distance (m) - อยู่ที่ cal_off + 0x08 (0x2158)
-                    dist_cand = struct.unpack_from("<f", raw, cal_off + 0x08)[0]
-                    max_dist = dist_cand if (BALLISTIC_MIN_DISTANCE <= dist_cand <= BALLISTIC_MAX_DISTANCE) else 4000.0
-
-                    if BALLISTIC_MIN_SPEED <= speed <= BALLISTIC_MAX_SPEED:
-                        return {
-                            "weapon_ptr": w_ptr,
-                            "bullet_type_idx": 0,
-                            "model_enum": 0,
-                            "speed": float(speed),
-                            "mass": float(mass),
-                            "caliber": float(best_cal),
-                            "cx": float(cx),
-                            "max_distance": float(max_dist),
-                            "vel_range": (500.0, 700.0),
-                            "vel_range_addr": 0,
-                            "drag_valid": True,
-                            "is_valid": True,
-                        }
-
-    # 2. 🛡️ Fallback: หาก Memory Container ยังไม่พร้อม ให้ใช้ Unit Identity Profile
-    try:
-        filter_prof = mul.get_unit_filter_profile(scanner, my_unit)
-        unit_key = filter_prof.get("unit_key", "")
-        path = filter_prof.get("path", "")
-        display_name = filter_prof.get("display_name", "")
-    except Exception:
-        return None
-
-    raw_info = scanner.read_mem(my_unit + mul.OFF_UNIT_INFO, 8) if my_unit else None
-    info_ptr = struct.unpack_from("<Q", raw_info, 0)[0] if raw_info and len(raw_info) >= 8 else 0
-
-    return get_aircraft_ballistic_profile(
-        unit_key=unit_key,
-        path=path,
-        display_name=display_name,
-        dynamic_cal=None,
-        info_ptr=info_ptr,
+    """Wrapper สำหรับ Air Unit ที่เรียกใช้ _read_ballistic_from_weapon_container โดยตรง"""
+    return _read_ballistic_from_weapon_container(
+        scanner, cgame_base, max_caliber=0.150, default_max_dist=4000.0
     )
 
 
@@ -2912,15 +3011,20 @@ def _read_ballistic_profile(scanner, cgame_base, my_unit=None):
         except Exception:
             pass
 
-    # 🎯 ลำดับที่ 1 (Air Unit): ตรวจสอบจาก Air Unit Armament System ก่อน
+    # 🎯 1. Air Unit: Pure Dynamic จาก w_ptr พร้อม Debounce 0.25s และ Holdover 1.0s
     if is_air:
-        air_prof = _read_ballistic_from_air_unit(scanner, my_unit, cgame_base=cgame_base)
+        now_t = time.time()
+        air_prof = _read_ballistic_from_weapon_container(
+            scanner, cgame_base, max_caliber=0.150, default_max_dist=4000.0
+        )
+        active_prof = _BALLISTIC_DEBOUNCE_STATE.get("active_profile")
+
         if air_prof and air_prof.get("is_valid", False):
-            now_t = time.time()
-            active_prof = _BALLISTIC_DEBOUNCE_STATE.get("active_profile")
+            _BALLISTIC_DEBOUNCE_STATE["last_valid_time"] = now_t
             if active_prof is None or not active_prof.get("is_valid", False):
                 _BALLISTIC_DEBOUNCE_STATE["active_profile"] = air_prof
                 _BALLISTIC_DEBOUNCE_STATE["last_switch_time"] = now_t
+                _BALLISTIC_DEBOUNCE_STATE["candidate_frames"] = 0
                 return air_prof
 
             curr_spd = air_prof.get("speed", 0.0)
@@ -2928,192 +3032,44 @@ def _read_ballistic_profile(scanner, cgame_base, my_unit=None):
             curr_cal = air_prof.get("caliber", 0.0)
             active_cal = active_prof.get("caliber", 0.0)
             if abs(curr_spd - active_spd) > 5.0 or abs(curr_cal - active_cal) > 0.001:
-                if (now_t - _BALLISTIC_DEBOUNCE_STATE["last_switch_time"]) >= 0.3:
-                    _BALLISTIC_DEBOUNCE_STATE["active_profile"] = air_prof
-                    _BALLISTIC_DEBOUNCE_STATE["last_switch_time"] = now_t
-                    return air_prof
+                cand_spd = _BALLISTIC_DEBOUNCE_STATE.get("candidate_speed", 0.0)
+                cand_cal = _BALLISTIC_DEBOUNCE_STATE.get("candidate_caliber", 0.0)
+                if abs(curr_spd - cand_spd) <= 5.0 and abs(curr_cal - cand_cal) <= 0.001:
+                    if (now_t - _BALLISTIC_DEBOUNCE_STATE.get("candidate_start_time", now_t)) >= 0.25:
+                        _BALLISTIC_DEBOUNCE_STATE["active_profile"] = air_prof
+                        _BALLISTIC_DEBOUNCE_STATE["last_switch_time"] = now_t
+                        _BALLISTIC_DEBOUNCE_STATE["candidate_frames"] = 0
+                        return air_prof
                 else:
-                    return active_prof
-            else:
-                _BALLISTIC_DEBOUNCE_STATE["active_profile"] = air_prof
-                return air_prof
-        else:
-            return get_unarmed_ballistic_profile()
-
-    # 🎯 ลำดับที่ 2: ตรวจสอบจาก Ballistic Singleton (Dagor Forestall System) ก่อนเสมอ
-    singleton_prof = _read_ballistic_from_singleton(scanner)
-    if singleton_prof and singleton_prof.get("is_valid", False):
-        now_t = time.time()
-        active_prof = _BALLISTIC_DEBOUNCE_STATE.get("active_profile")
-        if active_prof is None or not active_prof.get("is_valid", False):
-            _BALLISTIC_DEBOUNCE_STATE["active_profile"] = singleton_prof
-            _BALLISTIC_DEBOUNCE_STATE["last_switch_time"] = now_t
-            return singleton_prof
-
-        curr_spd = singleton_prof.get("speed", 0.0)
-        active_spd = active_prof.get("speed", 0.0)
-        if abs(curr_spd - active_spd) > 5.0:
-            if (now_t - _BALLISTIC_DEBOUNCE_STATE["last_switch_time"]) >= 0.5:
-                _BALLISTIC_DEBOUNCE_STATE["active_profile"] = singleton_prof
-                _BALLISTIC_DEBOUNCE_STATE["last_switch_time"] = now_t
-                return singleton_prof
-            else:
+                    _BALLISTIC_DEBOUNCE_STATE["candidate_speed"] = curr_spd
+                    _BALLISTIC_DEBOUNCE_STATE["candidate_caliber"] = curr_cal
+                    _BALLISTIC_DEBOUNCE_STATE["candidate_start_time"] = now_t
+                    _BALLISTIC_DEBOUNCE_STATE["candidate_frames"] = 1
                 return active_prof
-        else:
-            _BALLISTIC_DEBOUNCE_STATE["active_profile"] = singleton_prof
-            return singleton_prof
 
-    # 🎯 ลำดับที่ 2: Fallback ดั้งเดิมผ่าน cgame_base + OFF_WEAPON_PTR
-    profile = get_unarmed_ballistic_profile()
-    weapon_ptr = _read_ptr_fast(scanner, cgame_base + OFF_WEAPON_PTR)
-    if not is_valid_ptr(weapon_ptr):
-        return profile
+            _BALLISTIC_DEBOUNCE_STATE["candidate_frames"] = 0
+            _BALLISTIC_DEBOUNCE_STATE["active_profile"] = air_prof
+            return air_prof
 
-    props_base = weapon_ptr + BALLISTIC_STRUCT_BASE_OFF
-    model_enum = _read_u32_fast(scanner, props_base + 0x00, 0)
-    speed = _read_f32_fast(scanner, weapon_ptr + BALLISTIC_SPEED_OFF, 0.0)
-    mass = _read_f32_fast(scanner, weapon_ptr + BALLISTIC_MASS_OFF, 0.0)
-    caliber = _read_f32_fast(scanner, weapon_ptr + BALLISTIC_CALIBER_OFF, 0.0)
-    cx = _read_f32_fast(scanner, weapon_ptr + BALLISTIC_CX_OFF, 0.0)
-    max_distance = _read_f32_fast(scanner, weapon_ptr + BALLISTIC_MAX_DISTANCE_OFF, 0.0)
-    vel_min = _read_f32_fast(scanner, weapon_ptr + BALLISTIC_VEL_RANGE_X_OFF, 0.0)
-    vel_max = _read_f32_fast(scanner, weapon_ptr + BALLISTIC_VEL_RANGE_Y_OFF, 0.0)
-    props_mass = _read_f32_fast(scanner, props_base + 0x04, 0.0)
-    props_caliber = _read_f32_fast(scanner, props_base + 0x08, 0.0)
-    props_cx = _read_f32_fast(scanner, props_base + 0x0C, 0.0)
-    props_max_distance = _read_f32_fast(scanner, props_base + 0x10, 0.0)
-    bullet_type_idx = _read_current_bullet_type_index(scanner, weapon_ptr)
-    if 0.005 <= props_mass <= 200.0 and (not (0.005 <= mass <= 200.0) or mass == 0.0):
-        mass = props_mass
-    if 0.001 <= props_caliber <= 0.5 and (not (0.001 <= caliber <= 0.5) or caliber == 0.0):
-        caliber = props_caliber
-    if 0.01 <= props_cx <= 3.0 and (not (0.01 <= cx <= 3.0) or cx == 0.0):
-        cx = props_cx
-    if 100.0 <= props_max_distance <= 50000.0 and (not (100.0 <= max_distance <= 50000.0) or max_distance == 0.0):
-        max_distance = props_max_distance
+        # Holdover ~1.0s during brief weapon transition before falling back to UNARMED
+        last_valid_t = float(_BALLISTIC_DEBOUNCE_STATE.get("last_valid_time", 0.0) or 0.0)
+        if active_prof and active_prof.get("is_valid", False) and (now_t - last_valid_t) < 1.0:
+            return active_prof
 
-
-    slot_vel_min, slot_vel_max, slot_vel_addr = _read_slot_vel_range(scanner, weapon_ptr, bullet_type_idx, speed)
-    generic_mem_vel = (
-        abs(vel_min - 500.0) <= 0.5 and
-        abs(vel_max - 700.0) <= 0.5
-    )
-    slot_vel_valid = (
-        BALLISTIC_MIN_VEL_RANGE <= slot_vel_min <= BALLISTIC_MAX_VEL_RANGE and
-        slot_vel_min <= slot_vel_max <= BALLISTIC_MAX_VEL_RANGE and
-        slot_vel_max > slot_vel_min
-    )
-    if slot_vel_valid and (generic_mem_vel or vel_max <= vel_min):
-        vel_min, vel_max = slot_vel_min, slot_vel_max
-
-    needs_scan = (
-        not (BALLISTIC_MIN_SPEED <= speed <= BALLISTIC_MAX_SPEED) or
-        not (BALLISTIC_MIN_MASS <= mass <= BALLISTIC_MAX_MASS) or
-        not (BALLISTIC_MIN_CALIBER <= caliber <= BALLISTIC_MAX_CALIBER) or
-        not (BALLISTIC_MIN_DISTANCE <= max_distance <= BALLISTIC_MAX_DISTANCE)
-    )
-    if needs_scan:
-        scanned = _scan_ballistic_profile(scanner, weapon_ptr, cx)
-        if not (BALLISTIC_MIN_SPEED <= speed <= BALLISTIC_MAX_SPEED) and BALLISTIC_MIN_SPEED <= scanned["speed"] <= BALLISTIC_MAX_SPEED:
-            speed = scanned["speed"]
-        if not (BALLISTIC_MIN_MASS <= mass <= BALLISTIC_MAX_MASS) and BALLISTIC_MIN_MASS <= scanned["mass"] <= BALLISTIC_MAX_MASS:
-            mass = scanned["mass"]
-        if not (BALLISTIC_MIN_CALIBER <= caliber <= BALLISTIC_MAX_CALIBER) and BALLISTIC_MIN_CALIBER <= scanned["caliber"] <= BALLISTIC_MAX_CALIBER:
-            caliber = scanned["caliber"]
-        if not (BALLISTIC_MIN_CX <= cx <= BALLISTIC_MAX_CX) and BALLISTIC_MIN_CX <= scanned["cx"] <= BALLISTIC_MAX_CX:
-            cx = scanned["cx"]
-        if not (BALLISTIC_MIN_DISTANCE <= max_distance <= BALLISTIC_MAX_DISTANCE) and BALLISTIC_MIN_DISTANCE <= scanned["max_distance"] <= BALLISTIC_MAX_DISTANCE:
-            max_distance = scanned["max_distance"]
-        scan_vel_min, scan_vel_max = scanned["vel_range"]
-        if not (BALLISTIC_MIN_VEL_RANGE <= vel_min <= BALLISTIC_MAX_VEL_RANGE) and BALLISTIC_MIN_VEL_RANGE <= scan_vel_min <= BALLISTIC_MAX_VEL_RANGE:
-            vel_min = scan_vel_min
-        if not (vel_min <= vel_max <= BALLISTIC_MAX_VEL_RANGE) and BALLISTIC_MIN_VEL_RANGE <= scan_vel_max <= BALLISTIC_MAX_VEL_RANGE:
-            vel_max = scan_vel_max
-
-    is_valid = bool(BALLISTIC_MIN_SPEED <= speed <= BALLISTIC_MAX_SPEED)
-    if not is_valid:
-        speed = 0.0
-        mass = 0.0
-        caliber = 0.0
-        cx = 0.0
-        max_distance = 0.0
-        vel_min = 0.0
-        vel_max = 0.0
-    else:
-        if not (BALLISTIC_MIN_MASS <= mass <= BALLISTIC_MAX_MASS):
-            mass = 0.0
-        if not (BALLISTIC_MIN_CALIBER <= caliber <= BALLISTIC_MAX_CALIBER):
-            caliber = 0.0
-        if not (BALLISTIC_MIN_CX <= cx <= BALLISTIC_MAX_CX):
-            cx = 0.0
-        if vel_min < BALLISTIC_MIN_VEL_RANGE or vel_min > BALLISTIC_MAX_VEL_RANGE:
-            vel_min = 0.0
-        if vel_max < vel_min or vel_max > BALLISTIC_MAX_VEL_RANGE:
-            vel_max = max(vel_min, 0.0)
-        if vel_max <= vel_min:
-            vel_min = 0.0
-            vel_max = 0.0
-
-    profile.update({
-        "weapon_ptr": weapon_ptr,
-        "bullet_type_idx": bullet_type_idx,
-        "model_enum": model_enum,
-        "speed": speed,
-        "mass": mass,
-        "caliber": caliber,
-        "cx": cx,
-        "max_distance": max_distance,
-        "vel_range": (vel_min, vel_max),
-        "vel_range_addr": slot_vel_addr,
-        "drag_valid": (
-            is_valid and
-            BALLISTIC_MIN_CX <= cx <= BALLISTIC_MAX_CX_FOR_DRAG and
-            BALLISTIC_MIN_MASS <= mass <= BALLISTIC_MAX_MASS and
-            BALLISTIC_MIN_CALIBER <= caliber <= BALLISTIC_MAX_CALIBER
-        ),
-        "is_valid": is_valid,
-    })
-
-    # 🛡️ BALLISTIC PROFILE DEBOUNCE & HYSTERESIS:
-    # ป้องกันการสลับค่าความเร็วลูกปืนไปมา (Flip-Flop เช่น 730 <-> 750 m/s ในเครื่องบินที่มีปืนหลายขนาด)
-    # ซึ่งเป็นสาเหตุอันดับ 1 ที่ทำให้ TOF กระโดด 200-500ms และ Leadmark กระตุก 40-50 พิกเซล
-    now_t = time.time()
-    if not is_valid:
-        if _BALLISTIC_DEBOUNCE_STATE["active_profile"] and (now_t - _BALLISTIC_DEBOUNCE_STATE["last_switch_time"]) < 2.0:
-            return _BALLISTIC_DEBOUNCE_STATE["active_profile"]
+        _BALLISTIC_DEBOUNCE_STATE["active_profile"] = None
         return get_unarmed_ballistic_profile()
 
-    active_prof = _BALLISTIC_DEBOUNCE_STATE["active_profile"]
-    if active_prof is None or not active_prof.get("is_valid", False):
-        _BALLISTIC_DEBOUNCE_STATE["active_profile"] = profile
-        _BALLISTIC_DEBOUNCE_STATE["last_switch_time"] = now_t
-        return profile
+    # 🎯 2. Ground Unit: Pure Dynamic จาก w_ptr 100% — อัปเดตทันที 0ms ไม่มี Debounce/Holdover และไม่ใช้ DAT_BALLISTIC Singleton
+    ground_prof = _read_ballistic_from_weapon_container(
+        scanner, cgame_base, max_caliber=BALLISTIC_MAX_CALIBER, default_max_dist=5000.0
+    )
+    if ground_prof and ground_prof.get("is_valid", False):
+        _BALLISTIC_DEBOUNCE_STATE["active_profile"] = ground_prof
+        _BALLISTIC_DEBOUNCE_STATE["last_valid_time"] = time.time()
+        return ground_prof
 
-    curr_spd = profile.get("speed", 0.0)
-    active_spd = active_prof.get("speed", 0.0)
-
-    if abs(curr_spd - active_spd) < 1.0:
-        # ความเร็วเดิม: รีเซ็ต candidate และอัปเดตค่าโปรไฟล์ล่าสุด
-        _BALLISTIC_DEBOUNCE_STATE["candidate_frames"] = 0
-        _BALLISTIC_DEBOUNCE_STATE["candidate_speed"] = 0.0
-        _BALLISTIC_DEBOUNCE_STATE["active_profile"] = profile
-        return profile
-    else:
-        # ตรวจพบการสลับสเปกกระสุน: ต้องคงค่าใหม่ต่อเนื่องอย่างน้อย 30 เฟรม (~0.5s) จึงจะยอมเปลี่ยน
-        cand_spd = _BALLISTIC_DEBOUNCE_STATE["candidate_speed"]
-        if abs(curr_spd - cand_spd) < 1.0:
-            _BALLISTIC_DEBOUNCE_STATE["candidate_frames"] += 1
-            if _BALLISTIC_DEBOUNCE_STATE["candidate_frames"] >= 30 and (now_t - _BALLISTIC_DEBOUNCE_STATE["last_switch_time"]) >= 0.8:
-                _BALLISTIC_DEBOUNCE_STATE["active_profile"] = profile
-                _BALLISTIC_DEBOUNCE_STATE["candidate_frames"] = 0
-                _BALLISTIC_DEBOUNCE_STATE["last_switch_time"] = now_t
-                return profile
-        else:
-            _BALLISTIC_DEBOUNCE_STATE["candidate_speed"] = curr_spd
-            _BALLISTIC_DEBOUNCE_STATE["candidate_frames"] = 1
-
-        # รักษาโปรไฟล์เดิมที่เสถียรไว้ ไม่ให้ flip-flop frame-by-frame
-        return _BALLISTIC_DEBOUNCE_STATE["active_profile"]
+    _BALLISTIC_DEBOUNCE_STATE["active_profile"] = None
+    return get_unarmed_ballistic_profile()
 
 
 def _make_ballistic_model(profile, altitude):
@@ -9216,6 +9172,7 @@ if __name__ == '__main__':
         
         # 🚀 THE MAGIC: สแกนหา Manager Offset อัตโนมัติก่อนเปิดเรดาร์!
         init_dynamic_offsets(scanner, base_addr)
+        sync_ballistic_globals_from_mul()
         
         app = QApplication(sys.argv)
         overlay = ESPOverlay(scanner, base_addr)

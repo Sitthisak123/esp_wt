@@ -306,7 +306,9 @@ def classify_weapon_caliber(speed, caliber, mass=0.0, cx=0.0, vehicle_name="", i
         ammo_flag = AMMO_FLAG_UNKNOWN
 
     # 📐 Effective Bore & Caliber Class
-    effective_bore = known_bore if known_bore > 0.0 else (raw_cal_mm if not is_subcaliber else 0.0)
+    # Guard against applying main tank known_bore to coaxial/roof small-caliber MGs (< 15mm)
+    use_known_bore = (known_bore > 0.0) and (is_subcaliber or raw_cal_mm >= 15.0)
+    effective_bore = known_bore if use_known_bore else (raw_cal_mm if not is_subcaliber else 0.0)
 
     if effective_bore >= 130.0:
         cal_class = "HOWITZER"
@@ -320,12 +322,20 @@ def classify_weapon_caliber(speed, caliber, mass=0.0, cx=0.0, vehicle_name="", i
     elif effective_bore >= 18.0 or (is_subcaliber and mass < 3.0):
         cal_class = "AUTOCANNON"
         cal_flag = CAL_FLAG_AUTOCANNON
+    elif 0.0 < effective_bore < 15.0 and not is_subcaliber:
+        cal_class = "MG"
+        cal_flag = CAL_FLAG_UNKNOWN
     else:
         cal_class = "CANNON"
         cal_flag = CAL_FLAG_UNKNOWN
 
-    # 🎨 Build Clean HUD String
-    bore_prefix = f"{int(effective_bore)}mm " if effective_bore > 0.0 else ""
+    # 🎨 Build Clean HUD String (use round() to prevent IEEE-754 float32 truncation e.g. 29.9999 -> 29mm)
+    if effective_bore <= 0.0:
+        bore_prefix = ""
+    elif effective_bore < 18.0:
+        bore_prefix = f"{effective_bore:.1f}mm "
+    else:
+        bore_prefix = f"{int(round(effective_bore))}mm "
     if is_subcaliber:
         hud_str = f"🔫 Gun : {bore_prefix}{ammo_type} (Dart: {raw_cal_mm:.0f}mm | {speed:.0f} m/s) [{cal_class}]"
     else:

@@ -1,24 +1,27 @@
 {
-  "updated_at": "2026-11-14T16:50:00",
+  "updated_at": "2026-11-30T15:48:49.713179",
   "build_fingerprint": {
     "path": "/home/xda-7/MyGames/WarThunder/linux64/aces",
-    "size": 182187792,
-    "mtime_ns": 1794536232000000000
+    "size": 182274384,
+    "mtime_ns": 1795645430000000000
   },
-  "weapon_source": "cgame+OFF_WEAPON_PTR",
+  "weapon_source": "text_dna_and_wptr_verified",
   "best_layout_score": 100,
-  "source": "verified_linux_sdk_ref5",
-  "updated_by_tool": "manual_sync_ref5",
+  "source": "scanner_dna_discovery",
+  "updated_by_tool": "scanner",
   "confidence": 0.98,
+  "singleton_offset": 182976576,
   "layout": {
-    "layout_name": "layout_verified_ref5",
-    "base_off": 8512,
-    "speed_off": 8512,
-    "mass_off": 8524,
-    "caliber_off": 8528,
-    "cx_off": 8544,
-    "max_distance_off": 8536,
-    "vel_range_x_off": 8556,
-    "vel_range_y_off": 8560
+    "layout_name": "layout_verified_2026_11",
+    "base_off": 8528,
+    "speed_off": 8528,
+    "mass_off": 8540,
+    "caliber_off": 8544,
+    "cx_off": 8548,
+    "max_distance_off": 8552,
+    "vel_range_x_off": 8572,
+    "vel_range_y_off": 8576,
+    "ccip_bomb_off": 7388,
+    "ccip_normal_off": 7400
   }
 }

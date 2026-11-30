@@ -49,6 +49,7 @@ VIEW_MATRIX_PERSISTENCE_PATH = os.path.join(PROJECT_ROOT, "config", "view_matrix
 BARREL_PERSISTENCE_PATH = os.path.join(PROJECT_ROOT, "config", "barrel_offset_persistence.json")
 UNIT_STATUS_PERSISTENCE_PATH = os.path.join(PROJECT_ROOT, "config", "unit_status_persistence.json")
 ECS_PERSISTENCE_PATH = os.path.join(PROJECT_ROOT, "config", "ecs_persistence.json")
+BALLISTIC_PERSISTENCE_PATH = os.path.join(PROJECT_ROOT, "config", "ballistic_layout_persistence.json")
 DEFAULT_GAME_BINARY_PATH = "/home/xda-7/MyGames/WarThunder/linux64/aces"
 
 
@@ -750,6 +751,214 @@ def _handle_fallback(name, current_val):
     print(f"  [!] ⚠️ หา {name} ไม่เจอ ใช้ค่า Persistence: {hex(current_val)}")
     return current_val
 
+
+def _load_ballistic_persistence_verified():
+    if not os.path.exists(BALLISTIC_PERSISTENCE_PATH):
+        return None
+    try:
+        with open(BALLISTIC_PERSISTENCE_PATH, "r", encoding="utf-8") as f:
+            doc = json.load(f)
+        if not _fingerprint_matches(doc):
+            return None
+        source = str(doc.get("source", ""))
+        conf = float(doc.get("confidence", 0.0) or 0.0)
+        # Do not trust low-confidence import-time fallback docs without CCIP verification
+        if source == "radar_overlay_auto_fallback" or conf < 0.80:
+            return None
+        layout = doc.get("layout") or {}
+        req = ("speed_off", "mass_off", "caliber_off", "cx_off", "max_distance_off", "ccip_bomb_off")
+        if not all(k in layout for k in req):
+            return None
+        return doc
+    except Exception:
+        return None
+
+
+def _write_ballistic_persistence_verified(offsets, source="scanner_dna_discovery", confidence=0.98):
+    try:
+        os.makedirs(os.path.dirname(BALLISTIC_PERSISTENCE_PATH), exist_ok=True)
+        doc = {
+            "updated_at": __import__("datetime").datetime.now().isoformat(),
+            "build_fingerprint": _get_binary_fingerprint(),
+            "weapon_source": "text_dna_and_wptr_verified",
+            "best_layout_score": 100,
+            "source": source,
+            "updated_by_tool": "scanner",
+            "confidence": float(confidence),
+            "singleton_offset": int(getattr(mul, "BALLISTIC_OFFSET", 0)),
+            "layout": {
+                "layout_name": "layout_verified_2026_11",
+                "base_off": int(offsets["speed_off"]),
+                "speed_off": int(offsets["speed_off"]),
+                "mass_off": int(offsets["mass_off"]),
+                "caliber_off": int(offsets["caliber_off"]),
+                "cx_off": int(offsets["cx_off"]),
+                "max_distance_off": int(offsets["max_distance_off"]),
+                "vel_range_x_off": int(offsets["vel_range_x_off"]),
+                "vel_range_y_off": int(offsets["vel_range_y_off"]),
+                "ccip_bomb_off": int(offsets["ccip_bomb_off"]),
+                "ccip_normal_off": int(offsets["ccip_normal_off"]),
+            },
+        }
+        with open(BALLISTIC_PERSISTENCE_PATH, "w", encoding="utf-8") as f:
+            json.dump(doc, f, indent=2, ensure_ascii=False)
+        return BALLISTIC_PERSISTENCE_PATH
+    except Exception:
+        return None
+
+
+def _scan_live_wptr_ballistics(scanner, cgame_ptr, cal_hint=0):
+    """Verify Ballistic struct offsets in live memory w_ptr = [cgame + OFF_WEAPON_PTR]."""
+    if not mul.is_valid_ptr(cgame_ptr):
+        return None
+    try:
+        w_ptr = mul._read_ptr(scanner, cgame_ptr + mul.OFF_WEAPON_PTR)
+        if not mul.is_valid_ptr(w_ptr):
+            return None
+        base_scan = 0x2080
+        buf = scanner.read_mem(w_ptr + base_scan, 0x200)
+        if not buf or len(buf) < 0x100:
+            return None
+
+        best = None
+        for rel in range(0x10, len(buf) - 0x24, 4):
+            abs_cal = base_scan + rel
+            cal = struct.unpack_from("<f", buf, rel)[0]
+            if not (math.isfinite(cal) and 0.005 <= cal <= 0.300):
+                continue
+            mass = struct.unpack_from("<f", buf, rel - 4)[0]
+            cx = struct.unpack_from("<f", buf, rel + 4)[0]
+            max_d = struct.unpack_from("<f", buf, rel + 8)[0]
+            spd = struct.unpack_from("<f", buf, rel - 0x10)[0]
+            vr_x = struct.unpack_from("<f", buf, rel + 0x1C)[0]
+            vr_y = struct.unpack_from("<f", buf, rel + 0x20)[0]
+
+            score = 0
+            if math.isfinite(spd) and 50.0 <= spd <= 3000.0:
+                score += 4
+            if math.isfinite(mass) and 0.005 <= mass <= 200.0:
+                score += 3
+            if math.isfinite(cx) and 0.01 <= cx <= 1.5:
+                score += 3
+            if math.isfinite(max_d) and 200.0 <= max_d <= 50000.0:
+                score += 3
+            if math.isfinite(vr_x) and math.isfinite(vr_y) and 10.0 <= vr_x < vr_y <= 4000.0:
+                score += 2
+            if cal_hint and abs_cal == cal_hint:
+                score += 3
+
+            if score >= 10 and (best is None or score > best["score"]):
+                best = {
+                    "score": score,
+                    "speed_off": abs_cal - 0x10,
+                    "mass_off": abs_cal - 0x04,
+                    "caliber_off": abs_cal,
+                    "cx_off": abs_cal + 0x04,
+                    "max_distance_off": abs_cal + 0x08,
+                    "vel_range_x_off": abs_cal + 0x1C,
+                    "vel_range_y_off": abs_cal + 0x20,
+                }
+        return best
+    except Exception:
+        return None
+
+
+def _discover_ballistic_and_ccip_offsets(scanner, code, cgame_ptr=0):
+    """
+    Scan aces .text DNA and live w_ptr for:
+      - Bomb CCIP Impact & Normal offsets (e.g. 0x1CDC, 0x1CE8)
+      - Bullet Ballistic offsets (Velocity, Mass, Caliber, Cx, MaxDist, VelRange)
+    """
+    res = {
+        "ccip_bomb_off": getattr(mul, "OFF_NATIVE_BOMB_IMPACT_SELECTED", 0x1CDC),
+        "ccip_normal_off": getattr(mul, "OFF_CCIP_NORMAL", 0x1CE8),
+        "speed_off": getattr(mul, "OFF_BULLET_SPEED", 0x2150),
+        "mass_off": getattr(mul, "OFF_BULLET_MASS", 0x215C),
+        "caliber_off": getattr(mul, "OFF_BULLET_CALIBER", 0x2160),
+        "cx_off": getattr(mul, "OFF_BULLET_CD", 0x2164),
+        "max_distance_off": getattr(mul, "OFF_BULLET_MAX_DIST", 0x2168),
+        "vel_range_x_off": getattr(mul, "OFF_BULLET_VEL_RANGE_X", 0x217C),
+        "vel_range_y_off": getattr(mul, "OFF_BULLET_VEL_RANGE_Y", 0x2180),
+        "discovered": False,
+    }
+    if not code:
+        live = _scan_live_wptr_ballistics(scanner, cgame_ptr)
+        if live:
+            for k in ("speed_off", "mass_off", "caliber_off", "cx_off", "max_distance_off", "vel_range_x_off", "vel_range_y_off"):
+                res[k] = live[k]
+            res["discovered"] = True
+        return res
+
+    # 1. Direct Bomb CCIP Getter Cluster DNA
+    try:
+        ccip_re = re.compile(
+            rb"\x48\x8d\x87(..\x00\x00)\xc3.{4,16}\x48\x8d\x87(..\x00\x00)\xc3.{4,16}\x0f\xb6\x87(..\x00\x00)\xc3",
+            re.DOTALL,
+        )
+        best_ccip = None
+        for m in ccip_re.finditer(code):
+            d1 = struct.unpack("<I", m.group(1))[0]
+            d2 = struct.unpack("<I", m.group(2))[0]
+            d3 = struct.unpack("<I", m.group(3))[0]
+            if d3 == d2 + 0x0C and 0x1B00 <= d1 <= 0x1F50:
+                norm_sig = b"\x48\x8d\x87" + struct.pack("<I", d1 + 0x0C) + b"\xc3"
+                has_norm = norm_sig in code[m.start() : m.start() + 0x200]
+                score = 2 if has_norm else 1
+                if best_ccip is None or score > best_ccip[0]:
+                    best_ccip = (score, d1)
+        if best_ccip:
+            res["ccip_bomb_off"] = best_ccip[1]
+            res["ccip_normal_off"] = best_ccip[1] + 0x0C
+            res["discovered"] = True
+    except Exception:
+        pass
+
+    # 2. Ballistics Struct (Mass / Caliber / Cx) DNA
+    dna_cal_off = 0
+    try:
+        p1 = re.compile(
+            rb"\xf3\x0f\x10\x87(..\x00\x00)\x48\x89\xf1\xf3\x0f\x10\xaf(..\x00\x00)\xf3\x0f\x10\xb7(..\x00\x00)"
+        )
+        for m in p1.finditer(code):
+            m_off = struct.unpack("<I", m.group(1))[0]
+            c_off = struct.unpack("<I", m.group(2))[0]
+            x_off = struct.unpack("<I", m.group(3))[0]
+            if c_off == m_off + 4 and x_off == c_off + 4 and 0x2000 <= c_off <= 0x2400:
+                dna_cal_off = c_off
+                break
+
+        if not dna_cal_off:
+            p2 = re.compile(
+                rb"\xf3(?:\x41)?\x0f\x10[\x80-\xbf](..\x00\x00).{0,20}\xf3(?:\x41)?\x0f\x10[\x80-\xbf](..\x00\x00).{0,20}\xf3(?:\x41)?\x0f\x10[\x80-\xbf](..\x00\x00)",
+                re.DOTALL,
+            )
+            votes = Counter()
+            for m in p2.finditer(code):
+                a, b, c = [struct.unpack("<I", m.group(k))[0] for k in (1, 2, 3)]
+                if {b - a, c - a} == {-4, 4} and 0x2000 <= a <= 0x2400:
+                    votes[a] += 1
+            if votes:
+                dna_cal_off = votes.most_common(1)[0][0]
+    except Exception:
+        pass
+
+    live = _scan_live_wptr_ballistics(scanner, cgame_ptr, cal_hint=dna_cal_off)
+    if live:
+        for k in ("speed_off", "mass_off", "caliber_off", "cx_off", "max_distance_off", "vel_range_x_off", "vel_range_y_off"):
+            res[k] = live[k]
+        res["discovered"] = True
+    elif dna_cal_off:
+        res["speed_off"] = dna_cal_off - 0x10
+        res["mass_off"] = dna_cal_off - 0x04
+        res["caliber_off"] = dna_cal_off
+        res["cx_off"] = dna_cal_off + 0x04
+        res["max_distance_off"] = dna_cal_off + 0x08
+        res["vel_range_x_off"] = dna_cal_off + 0x1C
+        res["vel_range_y_off"] = dna_cal_off + 0x20
+        res["discovered"] = True
+
+    return res
+
 # ==========================================
 # 🚀 ระบบตั้งค่า Offset อัตโนมัติ (Master Auto-Updater)
 # ==========================================
@@ -1301,8 +1510,9 @@ def init_dynamic_offsets(scanner, base_address):
     # ---------------------------------------------------------
     # 🎯 Phase 6: ตรวจสอบและค้นหา Ballistic Singleton (DAT_BALLISTIC)
     # ---------------------------------------------------------
-    print("[*] 🔍 6/6 ค้นหา Ballistic System (Forestall Singleton)...")
+    print("[*] 🔍 6/7 ค้นหา Ballistic System (Forestall Singleton)...")
     ballistic_target = None
+    code = None
     try:
         with open(f"/proc/{scanner.pid}/maps", "r") as f:
             for line in f:
@@ -1329,6 +1539,62 @@ def init_dynamic_offsets(scanner, base_address):
     else:
         mul.DAT_BALLISTIC = base_address + mul.BALLISTIC_OFFSET
         print(f"  [!] ⚠️ ใช้ค่า Default สำหรับ Ballistic Singleton: {hex(mul.DAT_BALLISTIC)}")
+
+    # ---------------------------------------------------------
+    # 🎯 Phase 7: Auto-Discovery & Persistence สำหรับ Direct CCIP & Weapon Ballistics (w_ptr)
+    # ---------------------------------------------------------
+    print("[*] 🔍 7/7 ตรวจสอบ Direct CCIP & Ballistic Struct Layout...")
+    bp_doc = _load_ballistic_persistence_verified()
+    if bp_doc:
+        bl = bp_doc["layout"]
+        mul.OFF_BULLET_SPEED = int(bl["speed_off"])
+        mul.OFF_BULLET_MASS = int(bl["mass_off"])
+        mul.OFF_BULLET_CALIBER = int(bl["caliber_off"])
+        mul.OFF_BULLET_CD = int(bl["cx_off"])
+        mul.OFF_BULLET_LENGTH = int(bl["cx_off"])
+        mul.OFF_BULLET_MAX_DIST = int(bl["max_distance_off"])
+        mul.OFF_BULLET_VEL_RANGE_X = int(bl.get("vel_range_x_off", mul.OFF_BULLET_CALIBER + 0x1C))
+        mul.OFF_BULLET_VEL_RANGE_Y = int(bl.get("vel_range_y_off", mul.OFF_BULLET_CALIBER + 0x20))
+        mul.OFF_NATIVE_BOMB_IMPACT_SELECTED = int(bl["ccip_bomb_off"])
+        mul.OFF_CCIP_IMPACT = int(bl["ccip_bomb_off"])
+        mul.OFF_CCIP_NORMAL = int(bl.get("ccip_normal_off", mul.OFF_CCIP_IMPACT + 0x0C))
+        print(
+            f"  [+] ✅ OVERRIDE! Ballistics/CCIP from persistence: "
+            f"CCIP={hex(mul.OFF_CCIP_IMPACT)} Speed={hex(mul.OFF_BULLET_SPEED)} "
+            f"Cal={hex(mul.OFF_BULLET_CALIBER)} Cx={hex(mul.OFF_BULLET_CD)} "
+            f"[tool:{bp_doc.get('updated_by_tool', 'scanner')} conf:{bp_doc.get('confidence', 0.98):.2f}]"
+        )
+    else:
+        cgame_live = mul.get_cgame_base(scanner, base_address)
+        disc = _discover_ballistic_and_ccip_offsets(scanner, code, cgame_ptr=cgame_live)
+        mul.OFF_BULLET_SPEED = int(disc["speed_off"])
+        mul.OFF_BULLET_MASS = int(disc["mass_off"])
+        mul.OFF_BULLET_CALIBER = int(disc["caliber_off"])
+        mul.OFF_BULLET_CD = int(disc["cx_off"])
+        mul.OFF_BULLET_LENGTH = int(disc["cx_off"])
+        mul.OFF_BULLET_MAX_DIST = int(disc["max_distance_off"])
+        mul.OFF_BULLET_VEL_RANGE_X = int(disc["vel_range_x_off"])
+        mul.OFF_BULLET_VEL_RANGE_Y = int(disc["vel_range_y_off"])
+        mul.OFF_NATIVE_BOMB_IMPACT_SELECTED = int(disc["ccip_bomb_off"])
+        mul.OFF_CCIP_IMPACT = int(disc["ccip_bomb_off"])
+        mul.OFF_CCIP_NORMAL = int(disc["ccip_normal_off"])
+        mul.OFF_CCIP_ROCKET_IMPACT = int(disc["ccip_bomb_off"]) - 0x04
+
+        if disc.get("discovered"):
+            saved_bp = _write_ballistic_persistence_verified(disc, source="scanner_dna_discovery", confidence=0.98)
+            print(
+                f"  [+] 🎉 DNA BINGO! CCIP={hex(mul.OFF_CCIP_IMPACT)} (Norm={hex(mul.OFF_CCIP_NORMAL)}) | "
+                f"Speed={hex(mul.OFF_BULLET_SPEED)} Mass={hex(mul.OFF_BULLET_MASS)} "
+                f"Cal={hex(mul.OFF_BULLET_CALIBER)} Cx={hex(mul.OFF_BULLET_CD)} "
+                f"MaxDist={hex(mul.OFF_BULLET_MAX_DIST)}"
+            )
+            if saved_bp:
+                print(f"  [+] 💾 AUTO-SAVED! Ballistic & CCIP persistence -> {saved_bp}")
+        else:
+            print(
+                f"  [!] ⚠️ ใช้ค่า Default สำหรับ CCIP={hex(mul.OFF_CCIP_IMPACT)} | "
+                f"Speed={hex(mul.OFF_BULLET_SPEED)} Cal={hex(mul.OFF_BULLET_CALIBER)} Cx={hex(mul.OFF_BULLET_CD)}"
+            )
 
     # Offsets were refreshed; flush per-unit caches to avoid stale class/filter state.
     mul.reset_runtime_caches(clear_view=True)

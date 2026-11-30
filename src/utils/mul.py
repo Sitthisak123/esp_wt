@@ -104,21 +104,23 @@ OFF_GROUND_MOVEMENT = 0x0D30
 OFF_GROUND_VEL      = 0x0068
 OFF_GROUND_OMEGA    = 0
 FILTER_ZERO_POS_UNITS = True
-# 🔫 ระบบขีปนาวุธ (BALLISTICS - อัปเดตโครงสร้างจาก ref5.txt & Linux Verified: CGame.Ballistics = 0x400)
-OFF_WEAPON_PTR      = 0x400        # 🎯 CGame.Ballistics Pointer (Linux verified: ref5.txt 0x400)
+# 🔫 ระบบขีปนาวุธ (BALLISTICS - อัปเดตโครงสร้าง +0x10 จากแพตช์ล่าสุด & Auto-Discovery Sync)
+OFF_WEAPON_PTR      = 0x400        # 🎯 CGame.Ballistics Pointer (Linux verified: 0x400)
 
-# 🎯 CCIP Bomb & Rocket Impact Offsets (relative to cgame + OFF_WEAPON_PTR or unit + OFF_WEAPON_PTR)
-OFF_NATIVE_BOMB_IMPACT_SELECTED  = 0x1CCC   # 💣 Direct bomb impact point (vec3_t x, y, z) [ref5.txt: Ballistic.BombImpactX = 0x1CCC]
-OFF_CCIP_ROCKET_IMPACT           = 0x1CC8   # 🚀 Rocket CCIP impact point
-OFF_CCIP_IMPACT                  = 0x1CCC   # 🎯 Direct CCIP Impact Point (BombImpactX = 0x1CCC)
-OFF_CCIP_NORMAL                  = 0x1CD8   # 🧭 Ground surface normal vector at impact point (0, 1, 0)
-OFF_BULLET_SPEED    = 0x2140       # 🎯 ความเร็วต้น (Muzzle Velocity - ref5.txt: Velocity = 0x2140)
-OFF_BULLET_MASS     = 0x214C       # ⚖️ มวลกระสุน (ref5.txt: Mass = 0x214C)
-OFF_BULLET_CALIBER  = 0x2150       # 📏 Caliber เมตร (ref5.txt: Caliber = 0x2150)
-OFF_BULLET_CD       = 0x2160       # 💨 Drag Coeff (ref5.txt: Cx = 0x2160)
-OFF_BULLET_LENGTH   = 0x2154       # 📐 ความยาวกระสุน (ref5.txt: Length = 0x2154)
-OFF_BULLET_SHAPE_CX = 0x2134       # 🌪️ Shape Drag (ref5.txt: ShapeCx = 0x2134)
-OFF_BULLET_MAX_DIST = 0x2158       # 📏 ระยะหวังผลสูงสุด (ref5.txt: MaxDist = 0x2158)
+# 🎯 CCIP Bomb & Rocket Impact Offsets (relative to cgame + OFF_WEAPON_PTR)
+OFF_NATIVE_BOMB_IMPACT_SELECTED  = 0x1CDC   # 💣 Direct bomb impact point (vec3_t x, y, z) [Linux verified: 0x1CCC + 0x10]
+OFF_CCIP_ROCKET_IMPACT           = 0x1CD8   # 🚀 Rocket CCIP impact / sentinel offset
+OFF_CCIP_IMPACT                  = 0x1CDC   # 🎯 Direct CCIP Impact Point (BombImpactX = 0x1CDC)
+OFF_CCIP_NORMAL                  = 0x1CE8   # 🧭 Ground surface normal vector at impact point (0, 1, 0)
+OFF_BULLET_SPEED    = 0x2150       # 🎯 ความเร็วต้น (Muzzle Velocity - 0x2140 + 0x10)
+OFF_BULLET_MASS     = 0x215C       # ⚖️ มวลกระสุน (0x214C + 0x10)
+OFF_BULLET_CALIBER  = 0x2160       # 📏 Caliber เมตร (0x2150 + 0x10)
+OFF_BULLET_CD       = 0x2164       # 💨 Drag Coeff (Cx verified live @ 0x2164)
+OFF_BULLET_LENGTH   = 0x2164       # 📐 ความยาว/พารามิเตอร์ต่อเนื่อง
+OFF_BULLET_SHAPE_CX = 0x2144       # 🌪️ Shape Drag (0x2134 + 0x10)
+OFF_BULLET_MAX_DIST = 0x2168       # 📏 ระยะหวังผลสูงสุด (0x2158 + 0x10)
+OFF_BULLET_VEL_RANGE_X = 0x217C    # 📉 Velocity Range Min
+OFF_BULLET_VEL_RANGE_Y = 0x2180    # 📈 Velocity Range Max
 
 # 🎯 Ballistic Singleton Relative Offsets (from DAT_BALLISTIC / 0xB0A2100)
 OFF_BS_VTABLE       = 0x00
@@ -281,9 +283,13 @@ def register_cache_reset_hook(hook):
 
 def reset_runtime_caches(clear_view=False, scanner=None):
     global LAST_CGAME_PTR, LAST_VIEW_MATRIX, LAST_VIEW_PROJECTION_MODE
+    global _LAST_IMPACT_RAW, _LAST_IMPACT_CHANGE_TIME, _LAST_MY_POS_FOR_CCIP
     UNIT_KIND_CACHE.clear()
     UNIT_FILTER_CACHE.clear()
     _BBOX_FALLBACK_LOGGED.clear()
+    _LAST_IMPACT_RAW = None
+    _LAST_IMPACT_CHANGE_TIME = 0.0
+    _LAST_MY_POS_FOR_CCIP = None
     if scanner:
         with _BARREL_CACHE_LOCK:
             if hasattr(scanner, "bone_cache"):
@@ -2491,13 +2497,14 @@ def get_direct_bomb_impact(scanner, cgame_base, unit_ptr=0, my_pos=None):
         if not is_valid_ptr(weapon_ptr):
             return None
 
-        # 1. ตรวจสอบ Linux Verified CCIP Impact Offsets (0x1CCC primary / 0x1CBC secondary)
-        offsets_to_try = [
-            0x1CCC,                            # 0x1CCC (Linux verified primary direct CCIP BombImpactX / m_BombPredPos)
-            OFF_NATIVE_BOMB_IMPACT_SELECTED,   # 0x1CCC
-            OFF_CCIP_IMPACT,                   # 0x1CCC
-            0x1CBC,                            # 0x1CBC (Linux secondary CCIP)
-        ]
+        # 1. ตรวจสอบ CCIP Impact Offsets (Auto-Discovery Synced -> 0x1CDC primary / fallback 0x1CCC, 0x1CBC)
+        offsets_to_try = list(dict.fromkeys([
+            OFF_NATIVE_BOMB_IMPACT_SELECTED,   # Dynamic synced primary (e.g. 0x1CDC)
+            OFF_CCIP_IMPACT,                   # Dynamic synced primary
+            0x1CDC,                            # Linux 2026-11 verified Direct CCIP BombImpactX
+            0x1CCC,                            # Legacy primary Direct CCIP
+            0x1CBC,                            # Legacy secondary CCIP
+        ]))
 
         impact_cand = None
         for off in offsets_to_try:
@@ -2626,13 +2633,18 @@ def get_dynamic_weapon_info(scanner, cgame_base) -> Tuple[float, float, float, f
         w_ptr = struct.unpack("<Q", raw_w)[0]
         if not is_valid_ptr(w_ptr):
             return 0.0, 0.0, 0.0, 0.0
-        raw_b = scanner.read_mem(w_ptr + OFF_BULLET_SPEED, 0x30)
-        if not raw_b:
+        min_off = min(OFF_BULLET_SPEED, OFF_BULLET_MASS, OFF_BULLET_CALIBER, OFF_BULLET_CD)
+        max_off = max(OFF_BULLET_SPEED, OFF_BULLET_MASS, OFF_BULLET_CALIBER, OFF_BULLET_CD)
+        span = (max_off - min_off) + 4
+        if span <= 0 or span > 0x200:
             return 0.0, 0.0, 0.0, 0.0
-        speed = struct.unpack_from("<f", raw_b, 0)[0]
-        mass = struct.unpack_from("<f", raw_b, OFF_BULLET_MASS - OFF_BULLET_SPEED)[0]
-        caliber_m = struct.unpack_from("<f", raw_b, OFF_BULLET_CALIBER - OFF_BULLET_SPEED)[0]
-        cd = struct.unpack_from("<f", raw_b, OFF_BULLET_CD - OFF_BULLET_SPEED)[0]
+        raw_b = scanner.read_mem(w_ptr + min_off, span)
+        if not raw_b or len(raw_b) < span:
+            return 0.0, 0.0, 0.0, 0.0
+        speed = struct.unpack_from("<f", raw_b, OFF_BULLET_SPEED - min_off)[0]
+        mass = struct.unpack_from("<f", raw_b, OFF_BULLET_MASS - min_off)[0]
+        caliber_m = struct.unpack_from("<f", raw_b, OFF_BULLET_CALIBER - min_off)[0]
+        cd = struct.unpack_from("<f", raw_b, OFF_BULLET_CD - min_off)[0]
         return float(speed), float(mass), float(caliber_m * 1000.0), float(cd)
     except Exception:
         return 0.0, 0.0, 0.0, 0.0
