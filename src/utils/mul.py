@@ -97,7 +97,7 @@ OFF_RKT_VEL         = 0x258       # rocket + this → Vec3 velocity
 OFF_RKT_DETONATED   = 0x420       # rocket + this → detonation/impact flag (0 = flying, non-zero = detonated)
 OFF_RKT_PHASE       = 0x4c0       # rocket + this → projectile phase (3 = in-flight, 6 = terminated/impacted)
 OFF_RKT_PHASE_ALT   = 0x44        # rocket + this → alt projectile phase (3 = in-flight, 6 = terminated/impacted)
-OFF_RKT_GUIDANCE    = 0x680       # rocket + this → guidance struct ptr (updated from 0x670)
+OFF_RKT_GUIDANCE    = 0x688       # rocket + this → guidance struct ptr (+8 shift from 0x680 alongside 0x718)
 OFF_RKT_ALIVE       = 0x6d0       # rocket + this → is_alive (updated from 0x6c0)
 OFF_RKT_PROPS       = 0x718       # rocket + this → props ptr (name at +0x10 / +0x28, updated Nov 2026)
 OFF_GUID_LOCKED     = 0x4C        # guidance + this → isLocked byte (updated from 0x50)

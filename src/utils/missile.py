@@ -36,7 +36,7 @@ OFF_RKT_VEL        = getattr(mul, 'OFF_RKT_VEL', 0x258)
 OFF_RKT_DETONATED  = getattr(mul, 'OFF_RKT_DETONATED', 0x420)   # Detonation/impact effect flag
 OFF_RKT_PHASE      = getattr(mul, 'OFF_RKT_PHASE', 0x4c0)       # Projectile phase (3 = in-flight, 6 = terminated)
 OFF_RKT_PHASE_ALT  = getattr(mul, 'OFF_RKT_PHASE_ALT', 0x44)        # Alt projectile phase (3 = in-flight, 6 = terminated)
-OFF_RKT_GUIDANCE   = getattr(mul, 'OFF_RKT_GUIDANCE', 0x680)
+OFF_RKT_GUIDANCE   = getattr(mul, 'OFF_RKT_GUIDANCE', 0x688)
 OFF_RKT_ALIVE      = getattr(mul, 'OFF_RKT_ALIVE', 0x6d0)       # Entity active/alive flag
 OFF_RKT_PROPS      = getattr(mul, 'OFF_RKT_PROPS', 0x718)
 
@@ -152,7 +152,7 @@ def classify_seeker_type(wep_name: str) -> str:
         return "ARH"
     if any(k in w for k in ("aim_9", "aim9", "r_60", "r60", "r_73", "r73", "magic", "pl_5", "pl5", "pl_7", "pl7", "pl_8", "pl8", "pl_9", "pl9", "pl_10", "pl10", "sraam", "strela", "mistral", "ty_90", "stinger", "igla", "9m39", "9m38")):
         return "IR"
-    if any(k in w for k in ("roland", "adats", "9m311", "vt_1", "vt1", "starstreak", "hellfire", "vikhr", "mim146", "mim-146", "pantsir", "tor", "9m331")):
+    if any(k in w for k in ("roland", "adats", "9m311", "vt_1", "vt1", "starstreak", "hellfire", "vikhr", "mim146", "mim-146", "pantsir", "tor", "9m331", "tunguska")):
         return "SACLOS"
     if any(k in w for k in ("gbu", "kab", "walleye", "jdam", "ls_6", "ls6")):
         return "GUIDED BOMB"
@@ -555,9 +555,9 @@ class MissileScanner:
         elif ptr in self._entity_id_cache:
             eid = self._entity_id_cache[ptr]
 
-        # Check guidance pointer candidates (0x680, 0x670, 0x638, 0x648, 0x6c8, 0x698)
+        # Check guidance pointer candidates (0x688 confirmed Nov/Dec 2026 patch +8 shift, then legacy offsets)
         guid = 0
-        for goff in (OFF_RKT_GUIDANCE, 0x680, 0x670, 0x638, 0x648, 0x6c8, 0x698):
+        for goff in (OFF_RKT_GUIDANCE, 0x688, 0x680, 0x670, 0x638, 0x648, 0x6c8, 0x698):
             if len(header) >= goff + 8:
                 g_cand = struct.unpack_from("<Q", header, goff)[0]
                 if _is_valid_ptr(g_cand) and (g_cand & 7 == 0):
@@ -735,18 +735,23 @@ class MissileScanner:
             raw_tracking = t1 if t1 != 0 else t2
             is_locked = (l1 == 1) or (l2 == 1)
             is_tracking = (raw_tracking == 1)
-            tgt_raw = scanner.read_mem(guid + OFF_GUID_TARGET_ID, 2)
-            tgt = struct.unpack("<H", tgt_raw)[0] if tgt_raw and len(tgt_raw) == 2 else 0
-            if tgt == 0xFFFF:
+            if m.profile == "SACLOS":
+                # SACLOS / beam-riding SAMs (e.g. MIM-146 ADATS) do not lock a target unit_id;
+                # guid + 0x84 holds bitmask flags (e.g. 0x70 = 112) rather than a unit ID.
                 tgt = 0
-            elif tgt not in (65280,):
-                if tgt <= 0 or tgt >= 20000:
-                    fb_raw = scanner.read_mem(guid + 0x8C, 2)
-                    fb = struct.unpack("<H", fb_raw)[0] if fb_raw and len(fb_raw) == 2 else 0
-                    if 0 < fb < 20000 and fb != 65280:
-                        tgt = fb
-                    else:
-                        tgt = 0
+            else:
+                tgt_raw = scanner.read_mem(guid + OFF_GUID_TARGET_ID, 2)
+                tgt = struct.unpack("<H", tgt_raw)[0] if tgt_raw and len(tgt_raw) == 2 else 0
+                if tgt == 0xFFFF:
+                    tgt = 0
+                elif tgt not in (65280,):
+                    if tgt <= 0 or tgt >= 20000:
+                        fb_raw = scanner.read_mem(guid + 0x8C, 2)
+                        fb = struct.unpack("<H", fb_raw)[0] if fb_raw and len(fb_raw) == 2 else 0
+                        if 0 < fb < 20000 and fb != 65280:
+                            tgt = fb
+                        else:
+                            tgt = 0
 
         # 🚫 FILTER: Ignore invalid entities / ghost dummies (Owner in (0, 1, None) AND tracking == 255)
         if (owner in (0, 1) or owner is None) and raw_tracking == 255:

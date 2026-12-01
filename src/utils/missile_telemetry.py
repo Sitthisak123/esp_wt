@@ -88,7 +88,7 @@ def classify_seeker_type(wep_name: str) -> str:
         return "ARH (Active Radar)"
     if any(k in w for k in ("aim_9", "r_60", "r_73", "magic", "pl_5", "pl_7", "sraam", "strela", "mistral", "ty_90", "stinger", "igla", "9m39", "9m38")):
         return "IR (Heat-Seeking)"
-    if any(k in w for k in ("roland", "adats", "9m311", "vt_1", "vt1", "starstreak", "hellfire", "vikhr", "mim146", "mim-146", "pantsir", "tor", "9m331")):
+    if any(k in w for k in ("roland", "adats", "9m311", "vt_1", "vt1", "starstreak", "hellfire", "vikhr", "mim146", "mim-146", "pantsir", "tor", "9m331", "tunguska")):
         return "SACLOS / Beam-Rider"
     if any(k in w for k in ("agm_65", "kh_29", "pars", "spike", "q-5")):
         return "Optical / TV / IIR"
@@ -215,7 +215,7 @@ class RawECSScanner:
 
         # 3. Raw Guidance pointer & Seeker internals
         guid = 0
-        for goff in (getattr(mul, 'OFF_RKT_GUIDANCE', 0x680), 0x680, 0x670, 0x638, 0x648, 0x6C8, 0x698):
+        for goff in (getattr(mul, 'OFF_RKT_GUIDANCE', 0x688), 0x688, 0x680, 0x670, 0x638, 0x648, 0x6C8, 0x698):
             if len(header) >= goff + 8:
                 g_cand = struct.unpack_from("<Q", header, goff)[0]
                 if mul.is_valid_ptr(g_cand) and (g_cand & 7 == 0):
@@ -239,7 +239,7 @@ class RawECSScanner:
         # 4. Raw Weapon Name String extraction
         found_wep = ""
         props_ptr = 0
-        for off in (getattr(mul, 'OFF_RKT_PROPS', 0x710), 0x710, 0x700, 0x6c8, 0x690, 0x6a0):
+        for off in (getattr(mul, 'OFF_RKT_PROPS', 0x718), 0x718, 0x710, 0x700, 0x6c8, 0x690, 0x6a0):
             if len(header) >= off + 8:
                 prp = struct.unpack_from("<Q", header, off)[0]
                 if mul.is_valid_ptr(prp):
@@ -271,6 +271,9 @@ class RawECSScanner:
                                 break
 
         is_cm = any(ign in (found_wep or "").lower() for ign in COUNTERMEASURE_KEYWORDS)
+        seeker_type = classify_seeker_type(found_wep)
+        if seeker_type.startswith("SACLOS"):
+            g_target_id = 0
 
         # 5. Hex snippet of header (first 64 bytes)
         hex_preview = header[:64].hex()

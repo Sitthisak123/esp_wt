@@ -438,14 +438,26 @@ def resolve_cm_scancode(key):
         return int(s)
     return LINUX_KEY_SCANCODES.get(s, key)
 
+
+SAM_WEAPON_KEYWORDS = (
+    "sam", "mim146", "mim-146", "roland", "vt1", "vt-1",
+    "pantsir", "9m311", "9m331", "tor", "strela", "tunguska", "adats",
+)
+
+
+def _is_sam_weapon_name(weapon_name: str) -> bool:
+    """Return True if weapon name corresponds to a surface-to-air / beam-riding SAM."""
+    w = (weapon_name or "").lower()
+    return any(k in w for k in SAM_WEAPON_KEYWORDS)
+
 # 🟡 STAGE 1: ระยะไกล / เตือนภัยล่วงหน้า (Early Warning - Long Range)
-AUTO_CM_STAGE1_MAX_RANGE        = 0.0           # ระยะทางไกลสุดที่เริ่มทำงาน (เมตร)
-AUTO_CM_STAGE1_TIME_LEFT        = 0.0           # เวลาบินถึงตัวเครื่อง (วินาที, Time of Flight / TTG)
+AUTO_CM_STAGE1_MAX_RANGE        = 3500.0        # ระยะทางไกลสุดที่เริ่มทำงาน (เมตร)
+AUTO_CM_STAGE1_TIME_LEFT        = 5.5           # เวลาบินถึงตัวเครื่อง (วินาที, Time of Flight / TTG)
 AUTO_CM_STAGE1_COUNTDOWN        = 0.80          # ระยะห่างการกดปล่อยซ้ำ (วินาที)
 
 # 🔴 STAGE 2: ระยะประชิด / ภาวะวิกฤต (Panic / Close Range)
-AUTO_CM_STAGE2_MAX_RANGE        = 1500.0        # ระยะทางประชิด (เมตร)
-AUTO_CM_STAGE2_TIME_LEFT        = 2.5           # เวลาบินถึงตัวระยะวิกฤต (วินาที)
+AUTO_CM_STAGE2_MAX_RANGE        = 1700.0        # ระยะทางประชิด (เมตร)
+AUTO_CM_STAGE2_TIME_LEFT        = 3.5           # เวลาบินถึงตัวระยะวิกฤต (วินาที)
 AUTO_CM_STAGE2_COUNTDOWN        = 0.25          # ระยะห่างการกดปล่อยซ้ำแบบเร่งด่วน (วินาที)
 
 BULLET_GRAVITY       = 9.80665   
@@ -3944,6 +3956,11 @@ class ESPOverlay(QOpenGLWidget):
         if hasattr(self, 'missile_tracks'):
             self.missile_tracks.clear()
         self.missile_warning_active = False
+        self.auto_cm_active_stage = 0
+        self.auto_cm_last_trigger_t = 0.0
+        self.auto_cm_next_trigger_t = 0.0
+        self.auto_cm_trigger_count = 0
+        self.auto_cm_is_pressing = False
         if hasattr(self, 'unit_id_to_name'):
             self.unit_id_to_name.clear()
         if hasattr(self, 'unit_id_to_ptr'):
@@ -8464,7 +8481,7 @@ class ESPOverlay(QOpenGLWidget):
                                     dot = m.vel[0]*dx + m.vel[1]*dy + m.vel[2]*dz
                                     closing_speed = dot / cur_dist
 
-                            is_sam_name = any(k in (m.name or "").lower() for k in ("sam", "mim146", "mim-146", "roland", "vt1", "vt-1", "pantsir", "9m311", "9m331", "tor", "strela", "tunguska", "adats"))
+                            is_sam_name = _is_sam_weapon_name(m.name)
 
                             # 🎯 DIRECT TAGGED UNIT POINTER CHECK & RESOLUTION (m.owner & ~1 == unit_ptr)
                             # ใน Dagor Engine ฟิลด์ Owner ของขีปนาวุธคือ Unit Pointer ที่ถูก Tag บิต 0 (u_ptr | 1)
@@ -8718,7 +8735,7 @@ class ESPOverlay(QOpenGLWidget):
                                 has_guid = bool(
                                     (m_trk != 0 and m_trk != 255 and (m.is_tracking or m.is_locked or m_trk == 1)) or
                                     (m.target_id > 0 and m.target_id != 65280 and m_trk != 0 and m_trk != 255) or
-                                    (is_sam_name and m_trk != 0 and m_trk != 255)
+                                    (_is_sam_weapon_name(m.name) and m_trk != 0 and m_trk != 255)
                                 )
                                 if not has_guid:
                                     continue
@@ -8735,6 +8752,23 @@ class ESPOverlay(QOpenGLWidget):
                     if active_missile_entries:
                         # Check if any missile is tracking ME
                         incoming = []
+                        known_unit_ids = (
+                            snapshot.unit_ptr_by_id
+                            if (snapshot and getattr(snapshot, 'is_valid', False) and getattr(snapshot, 'unit_ptr_by_id', None))
+                            else self.unit_id_to_ptr
+                        )
+
+                        def _is_valid_target_id(missile_obj, m_track_dict):
+                            m_prof = getattr(missile_obj, 'profile', '') or m_track_dict.get('weapon_profile', '')
+                            if m_prof == "SACLOS":
+                                return False
+                            tid = getattr(missile_obj, 'target_id', 0)
+                            if not (0 < tid < 20000 and tid != 65280):
+                                return False
+                            if not known_unit_ids:
+                                return True
+                            return (tid in known_unit_ids) or (self.resolve_unit_by_id(tid)[0] is not None)
+
                         for m, smooth_pos, vel, speed, dist, tr in active_missile_entries:
                             # Check if missile is heading toward me
                             is_heading_to_me = False
@@ -8775,9 +8809,9 @@ class ESPOverlay(QOpenGLWidget):
                                 (m.is_tracking or m.is_locked or m_trk == 1)
                             )
 
-                            # 2) ขีปนาวุธล็อกเครื่องอื่น: ต้องเป็น Target ID ของผู้เล่นอื่นที่มีตัวตนจริง (0 < id < 20000 และไม่ใช่ Sentinel 65280/0xFF00)
+                            # 2) ขีปนาวุธล็อกเครื่องอื่น: ต้องเป็น Target ID ของผู้เล่นอื่นที่มีตัวตนจริง (ไม่ใช่ SACLOS flags เช่น 0x70=112 หรือ Sentinel 65280)
                             has_real_other_target = bool(
-                                0 < m.target_id < 20000 and m.target_id != 65280 and
+                                _is_valid_target_id(m, tr) and
                                 my_unit_id > 0 and m.target_id != my_unit_id and
                                 m_trk != 0 and m_trk != 255 and
                                 (m.is_tracking or m.is_locked or m_trk == 1)
@@ -8789,7 +8823,7 @@ class ESPOverlay(QOpenGLWidget):
                             # หาก tracking=0 หรือ 255 หมายถึงไม่มีการนำวิถี (no guided / lost tracking / unguided / ballistic) -> DontPanic
                             has_guidance = bool(
                                 m_trk != 0 and m_trk != 255 and
-                                (m.is_tracking or m.is_locked or m_trk == 1 or (is_sam_name and m.guidance_ptr and is_valid_ptr(m.guidance_ptr)))
+                                (m.is_tracking or m.is_locked or m_trk == 1 or (_is_sam_weapon_name(m.name) and m.guidance_ptr and is_valid_ptr(m.guidance_ptr)))
                             )
                             is_sam_guided_me = bool(
                                 has_guidance and
@@ -8895,7 +8929,7 @@ class ESPOverlay(QOpenGLWidget):
                             is_guided_me = False if (is_my or is_friendly) else (
                                 is_exact_locked_me or (m.ptr in incoming_guided_ptrs)
                             )
-                            has_real_other_tgt = bool(0 < m.target_id < 20000 and m.target_id != 65280)
+                            has_real_other_tgt = _is_valid_target_id(m, tr)
                             is_guided_other = False if (is_my or is_friendly) else bool(
                                 has_real_other_tgt and my_unit_id > 0 and m.target_id != my_unit_id and
                                 m_trk != 0 and m_trk != 255 and
@@ -8974,7 +9008,7 @@ class ESPOverlay(QOpenGLWidget):
                                 label = f"🚨 [100% LOCKED ON YOU!] {short_name}{by_str} ({dist_label} {speed_label})"
                                 t_str = f"🚨 [100% LOCKED YOU] {dist_label}"
                             elif is_guided_me:
-                                if m.target_id in (0, 65280) or is_sam_name or not has_real_other_tgt:
+                                if m.target_id in (0, 65280) or _is_sam_weapon_name(m.name) or not has_real_other_tgt:
                                     label = f"🚨 [SAM / BEAM-RIDER AT YOU!] {short_name}{by_str} ({dist_label} {speed_label})"
                                     t_str = f"🚨 [SAM AT YOU] {dist_label}"
                                 else:
@@ -9207,7 +9241,7 @@ class ESPOverlay(QOpenGLWidget):
                             # Sub-text for Auto Countermeasure status
                             if ENABLE_AUTO_COUNTERMEASURE and my_can_auto_cm and auto_cm_highest_stage > 0:
                                 cd_left = max(0.0, self.auto_cm_next_trigger_t - curr_t)
-                                cm_sub = f"[AUTO CM: R.ALT | STAGE {auto_cm_highest_stage} | NEXT: {cd_left:.2f}s | FIRED: {self.auto_cm_trigger_count}]"
+                                cm_sub = f"[AUTO CM: {str(AUTO_CM_KEY).upper()} | STAGE {auto_cm_highest_stage} | NEXT: {cd_left:.2f}s | FIRED: {self.auto_cm_trigger_count}]"
                                 painter.setFont(QFont("Arial", 12, QFont.Bold))
                                 fm_sub = painter.fontMetrics()
                                 tw_sub = fm_sub.boundingRect(cm_sub).width()
@@ -9308,7 +9342,7 @@ class ESPOverlay(QOpenGLWidget):
                                     "is_my": is_m,
                                     "is_friendly": is_fr,
                                     "is_guided_me": is_guid_me,
-                                    "is_sam": any(k in (m.name or "").lower() for k in ("sam", "mim146", "mim-146", "roland", "vt1", "vt-1", "pantsir", "9m311", "9m331", "tor", "strela", "tunguska", "adats")),
+                                    "is_sam": _is_sam_weapon_name(m.name),
                                     "is_incoming": is_inc,
                                     "w2s": [round(w2s[0], 1), round(w2s[1], 1)] if on_scr else None,
                                     "on_screen": on_scr,
