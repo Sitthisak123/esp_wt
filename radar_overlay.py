@@ -10,7 +10,7 @@ import traceback
 import mss
 from collections import deque
 from PyQt5.QtGui import QImage, QPixmap, QPolygon, QPolygonF
-from PyQt5.QtCore import QRect, QPoint, QPointF
+from PyQt5.QtCore import QRect, QPoint, QPointF, QLine
 
 try:
     import keyboard
@@ -35,6 +35,7 @@ except Exception:
 from src.utils.scanner import *
 from src.utils.mul import *
 _is_valid_ptr = is_valid_ptr
+import src.utils.debug as _debug_mod
 from src.utils.debug import *
 from src.utils.kalman import KinematicKalmanFilter, OneEuroFilter2D
 from src.utils.ammo_family import (
@@ -1964,6 +1965,50 @@ def _resolve_is_air_now(default_is_air, family_name, profile_tag, profile_path):
     return default_is_air
 
 
+_QT_COLOR_CACHE = {}
+_QT_PEN_CACHE = {}
+_QT_BRUSH_CACHE = {}
+
+
+def _get_cached_color(rgba):
+    if isinstance(rgba, QColor):
+        return rgba
+    c = _QT_COLOR_CACHE.get(rgba)
+    if c is None:
+        if len(_QT_COLOR_CACHE) > 256:
+            _QT_COLOR_CACHE.clear()
+        c = QColor(*rgba)
+        _QT_COLOR_CACHE[rgba] = c
+    return c
+
+
+def _get_cached_pen(rgba, width=1.5, style=Qt.SolidLine, cap=Qt.SquareCap, join=Qt.BevelJoin):
+    key = (rgba, width, style, cap, join) if not isinstance(rgba, QColor) else None
+    if key is not None:
+        p = _QT_PEN_CACHE.get(key)
+        if p is not None:
+            return p
+    c = rgba if isinstance(rgba, QColor) else _get_cached_color(rgba)
+    p = QPen(c, width, style, cap, join)
+    if key is not None:
+        if len(_QT_PEN_CACHE) > 512:
+            _QT_PEN_CACHE.clear()
+        _QT_PEN_CACHE[key] = p
+    return p
+
+
+def _get_cached_brush(rgba):
+    if isinstance(rgba, QBrush):
+        return rgba
+    b = _QT_BRUSH_CACHE.get(rgba)
+    if b is None:
+        if len(_QT_BRUSH_CACHE) > 256:
+            _QT_BRUSH_CACHE.clear()
+        b = QBrush(_get_cached_color(rgba))
+        _QT_BRUSH_CACHE[rgba] = b
+    return b
+
+
 def _draw_unit_class_icon(painter, center_x, center_y, unit_family, size, is_recon_drone=False, override_color=None):
     is_air = unit_family in (
         UNIT_FAMILY_AIR_FIGHTER,
@@ -1972,9 +2017,13 @@ def _draw_unit_class_icon(painter, center_x, center_y, unit_family, size, is_rec
         UNIT_FAMILY_AIR_HELICOPTER,
     )
 
-    color = QColor(*(COLOR_CLASS_ICON_AIR if is_air else COLOR_CLASS_ICON_GROUND))
+    color_rgba = COLOR_CLASS_ICON_AIR if is_air else COLOR_CLASS_ICON_GROUND
     if override_color is not None:
-        color = QColor(override_color)
+        color = override_color if isinstance(override_color, QColor) else QColor(*override_color)
+        pen_color_key = (color.red(), color.green(), color.blue(), color.alpha())
+    else:
+        color = _get_cached_color(color_rgba)
+        pen_color_key = color_rgba
     painter.setPen(Qt.NoPen)
     painter.setBrush(color)
 
@@ -2103,7 +2152,7 @@ def _draw_unit_class_icon(painter, center_x, center_y, unit_family, size, is_rec
     
     # ✈️ All line-based icons (Air, Ship, and Unknown fallback)
     pen_width = max(2, int(size * 0.13))
-    painter.setPen(QPen(color, pen_width, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    painter.setPen(_get_cached_pen(pen_color_key, pen_width, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
     painter.setBrush(Qt.NoBrush)
 
     if unit_family == UNIT_FAMILY_SHIP_BOAT:
@@ -2262,45 +2311,131 @@ def _blend_ground_lead_x(center_x, solver_x, target_vel_mag, distance_to_target,
         return solver_x
 
 
-def _project_target_box_rect(view_matrix, box_data, screen_width, screen_height, is_air=False):
+def _project_box_geometry(view_matrix, box_data, screen_width, screen_height, is_air=False):
+    """Project 8 corners of a 3D box in one pass via clip-space linearity.
+    Returns (pts_int8, valid_pts, box_rect_int, box_rect_all8, avg_x, avg_y, min_y) or None.
+    """
     if not box_data or not view_matrix:
         return None
     pos, bmin, bmax, rot = box_data
     if not pos or not bmin or not bmax or not rot:
         return None
 
-    w = abs(bmax[0] - bmin[0])
-    h = abs(bmax[1] - bmin[1])
-    l = abs(bmax[2] - bmin[2])
-    
-    # Center the bounding box around (0,0,0) local for X and Z, but keep Y as is!
-    c_bmin = [-w/2.0, bmin[1], -l/2.0]
-    c_bmax = [ w/2.0, bmax[1],  l/2.0]
+    m0, m1, _m2, m3, m4, m5, _m6, m7, m8, m9, _m10, m11, m12, m13, _m14, m15 = view_matrix
+    half_sw = screen_width * 0.5
+    half_sh = screen_height * 0.5
 
-    corners = [
-        (c_bmin[0], c_bmin[1], c_bmin[2]), (c_bmin[0], c_bmin[1], c_bmax[2]),
-        (c_bmin[0], c_bmax[1], c_bmin[2]), (c_bmin[0], c_bmax[1], c_bmax[2]),
-        (c_bmax[0], c_bmin[1], c_bmin[2]), (c_bmax[0], c_bmin[1], c_bmax[2]),
-        (c_bmax[0], c_bmax[1], c_bmin[2]), (c_bmax[0], c_bmax[1], c_bmax[2]),
-    ]
-    pts = []
+    hx = abs(bmax[0] - bmin[0]) * 0.5
+    hz = abs(bmax[2] - bmin[2]) * 0.5
+    y0 = bmin[1]
+    y1 = bmax[1]
     ax, ay, az = get_local_axes_from_rotation(rot, is_air)
-    
-    for c in corners:
-        world_x = pos[0] + (c[0] * ax[0] + c[1] * ay[0] + c[2] * az[0])
-        world_y = pos[1] + (c[0] * ax[1] + c[1] * ay[1] + c[2] * az[1])
-        world_z = pos[2] + (c[0] * ax[2] + c[1] * ay[2] + c[2] * az[2])
-        scr = world_to_screen(view_matrix, world_x, world_y, world_z, screen_width, screen_height)
-        if not scr or scr[2] <= 0:
-            return None
-        pts.append((scr[0], scr[1]))
 
-    return (
-        min(p[0] for p in pts),
-        min(p[1] for p in pts),
-        max(p[0] for p in pts),
-        max(p[1] for p in pts),
-    )
+    px, py, pz = pos
+    cx0 = px * m0 + py * m4 + pz * m8 + m12
+    cy0 = px * m1 + py * m5 + pz * m9 + m13
+    cw0 = px * m3 + py * m7 + pz * m11 + m15
+
+    vx_x, vx_y, vx_z = ax[0] * hx, ax[1] * hx, ax[2] * hx
+    vz_x, vz_y, vz_z = az[0] * hz, az[1] * hz, az[2] * hz
+    dxx = vx_x * m0 + vx_y * m4 + vx_z * m8
+    dyx = vx_x * m1 + vx_y * m5 + vx_z * m9
+    dwx = vx_x * m3 + vx_y * m7 + vx_z * m11
+
+    dxz = vz_x * m0 + vz_y * m4 + vz_z * m8
+    dyz = vz_x * m1 + vz_y * m5 + vz_z * m9
+    dwz = vz_x * m3 + vz_y * m7 + vz_z * m11
+
+    ay0, ay1, ay2 = ay
+    xy0, xy1, xy2 = ay0 * y0, ay1 * y0, ay2 * y0
+    dxy0 = xy0 * m0 + xy1 * m4 + xy2 * m8
+    dyy0 = xy0 * m1 + xy1 * m5 + xy2 * m9
+    dwy0 = xy0 * m3 + xy1 * m7 + xy2 * m11
+
+    xy0, xy1, xy2 = ay0 * y1, ay1 * y1, ay2 * y1
+    dxy1 = xy0 * m0 + xy1 * m4 + xy2 * m8
+    dyy1 = xy0 * m1 + xy1 * m5 + xy2 * m9
+    dwy1 = xy0 * m3 + xy1 * m7 + xy2 * m11
+
+    pts_int = []
+    valid_pts = []
+    min_fx = 1e18
+    min_fy = 1e18
+    max_fx = -1e18
+    max_fy = -1e18
+    all8_valid = True
+
+    min_ix = 1000000
+    min_iy = 1000000
+    max_ix = -1000000
+    max_iy = -1000000
+    sum_ix = 0
+    sum_iy = 0
+
+    for sx in (-1.0, 1.0):
+        bx_cx = cx0 + (sx * dxx)
+        bx_cy = cy0 + (sx * dyx)
+        bx_cw = cw0 + (sx * dwx)
+        for y_idx in (0, 1):
+            if y_idx == 0:
+                by_cx = bx_cx + dxy0
+                by_cy = bx_cy + dyy0
+                by_cw = bx_cw + dwy0
+            else:
+                by_cx = bx_cx + dxy1
+                by_cy = bx_cy + dyy1
+                by_cw = bx_cw + dwy1
+            for sz in (-1.0, 1.0):
+                w = by_cw + (sz * dwz)
+                if w < 0.10 or not math.isfinite(w):
+                    all8_valid = False
+                    pts_int.append(None)
+                    continue
+                inv_w = 1.0 / w
+                cx = by_cx + (sz * dxz)
+                cy = by_cy + (sz * dyz)
+                fx = half_sw * (1.0 + (cx * inv_w))
+                fy = half_sh * (1.0 - (cy * inv_w))
+                if not (math.isfinite(fx) and math.isfinite(fy)):
+                    all8_valid = False
+                    pts_int.append(None)
+                    continue
+                if fx < min_fx: min_fx = fx
+                if fy < min_fy: min_fy = fy
+                if fx > max_fx: max_fx = fx
+                if fy > max_fy: max_fy = fy
+                if -16000.0 <= fx <= 16000.0 and -16000.0 <= fy <= 16000.0:
+                    ix = int(fx)
+                    iy = int(fy)
+                    pt = (ix, iy)
+                    pts_int.append(pt)
+                    valid_pts.append(pt)
+                    if ix < min_ix: min_ix = ix
+                    if iy < min_iy: min_iy = iy
+                    if ix > max_ix: max_ix = ix
+                    if iy > max_iy: max_iy = iy
+                    sum_ix += ix
+                    sum_iy += iy
+                else:
+                    pts_int.append(None)
+
+    box_rect_all8 = (min_fx, min_fy, max_fx, max_fy) if all8_valid else None
+    n_valid = len(valid_pts)
+    if n_valid > 0:
+        box_rect_int = (min_ix, min_iy, max_ix, max_iy)
+        avg_x = sum_ix / n_valid
+        avg_y = sum_iy / n_valid
+    else:
+        box_rect_int = None
+        avg_x = 0.0
+        avg_y = 0.0
+        min_iy = 0
+    return (pts_int, valid_pts, box_rect_int, box_rect_all8, avg_x, avg_y, min_iy)
+
+
+def _project_target_box_rect(view_matrix, box_data, screen_width, screen_height, is_air=False):
+    proj = _project_box_geometry(view_matrix, box_data, screen_width, screen_height, is_air=is_air)
+    return proj[3] if proj else None
 
 
 def _unit_family_debug_label(unit_family):
@@ -2346,9 +2481,8 @@ def _screen_int_tuple(*values):
 def _draw_outlined_text(painter, x, y, text, color, outline_color=None, outline_px=1):
     if not text:
         return
-    outline_color = outline_color or QColor(*OUTLINE_OVERLAY_TEXT_COLOR)
     if OUTLINE_OVERLAY_TEXT and outline_px > 0:
-        painter.setPen(outline_color)
+        painter.setPen(outline_color or _get_cached_color(OUTLINE_OVERLAY_TEXT_COLOR))
         ix, iy = int(x), int(y)
         if outline_px == 1:
             # 🚀 4-way cross: ลดภาระ drawText ลง 50% (4 calls แทนที่จะเป็น 8 calls) คมชัดและเร็วกว่าเดิมมาก
@@ -2362,7 +2496,7 @@ def _draw_outlined_text(painter, x, y, text, color, outline_color=None, outline_
                     if ox == 0 and oy == 0:
                         continue
                     painter.drawText(ix + ox, iy + oy, text)
-    painter.setPen(color)
+    painter.setPen(color if isinstance(color, QColor) else _get_cached_color(color))
     painter.drawText(int(x), int(y), text)
 
 
@@ -3288,7 +3422,8 @@ def _simulate_projectile_range(horizontal_range, model, zero_pitch=0.0):
 
     res = (t, y_down, speed_mag)
     if len(_BALLISTIC_SIM_CACHE) > 512:
-        _BALLISTIC_SIM_CACHE.clear()
+        for _ in range(128):
+            _BALLISTIC_SIM_CACHE.pop(next(iter(_BALLISTIC_SIM_CACHE)))
     _BALLISTIC_SIM_CACHE[cache_key] = res
     return res
 
@@ -3629,6 +3764,10 @@ class ESPOverlay(QOpenGLWidget):
         self.scanner = scanner
         self.base_address = base_address
         self.profiler = FrameProfiler()
+        self._font_hud_12 = QFont("Arial", 12, QFont.Bold)
+        self._font_hud_11 = QFont("Arial", 11, QFont.Bold)
+        self._font_hud_10 = QFont("Arial", 10, QFont.Bold)
+        self._font_osd_10 = QFont("Consolas", 10, QFont.Bold)
         self.f10_pressed_last = False
         self.max_reload_cache = {}
         self.profile_cache = {} # 🛡️ New Profile Cache
@@ -4345,14 +4484,14 @@ class ESPOverlay(QOpenGLWidget):
             box_y = 30
 
             # Background Box with subtle modern blue border
-            painter.setPen(QPen(QColor(60, 130, 240, 210), 1.5))
-            painter.setBrush(QBrush(QColor(12, 16, 24, 220)))
+            painter.setPen(_get_cached_pen((60, 130, 240, 210), 1.5))
+            painter.setBrush(_get_cached_brush((12, 16, 24, 220)))
             painter.drawRoundedRect(box_x, box_y, box_w, box_h, 6, 6)
 
-            painter.setFont(QFont("Consolas", 10, QFont.Bold))
+            painter.setFont(self._font_osd_10)
 
             # Header
-            painter.setPen(QColor(100, 200, 255))
+            painter.setPen(_get_cached_color((100, 200, 255)))
             painter.drawText(box_x + 12, box_y + 22, "⚡ ESP DEBUGGER / PROFILER [F10]")
 
             # FPS Summary
@@ -4360,8 +4499,8 @@ class ESPOverlay(QOpenGLWidget):
             gui_fps = int(self.current_fps)
             total_ms = self.profiler.avg_timings.get("total", 0.0)
 
-            fps_col = QColor(100, 255, 100) if gui_fps >= 50 else (QColor(255, 200, 50) if gui_fps >= 30 else QColor(255, 70, 70))
-            painter.setPen(fps_col)
+            fps_rgba = (100, 255, 100) if gui_fps >= 50 else ((255, 200, 50) if gui_fps >= 30 else (255, 70, 70))
+            painter.setPen(_get_cached_color(fps_rgba))
             pump_txt = f"Pump: {pump_fps} FPS" if pump_fps > 0 else "Pump: Off"
             painter.drawText(box_x + 12, box_y + 44, f"ESP: {gui_fps} FPS ({total_ms:.1f}ms) | {pump_txt}")
 
@@ -4378,13 +4517,13 @@ class ESPOverlay(QOpenGLWidget):
             for label, dt_ms, extra in stages:
                 # Color code: Green < 3.0ms, Yellow 3.0-8.0ms, Red > 8.0ms
                 if dt_ms < 3.0:
-                    c = QColor(180, 235, 180)
+                    c_rgba = (180, 235, 180)
                 elif dt_ms < 8.0:
-                    c = QColor(255, 210, 80)
+                    c_rgba = (255, 210, 80)
                 else:
-                    c = QColor(255, 75, 75)
+                    c_rgba = (255, 75, 75)
 
-                painter.setPen(c)
+                painter.setPen(_get_cached_color(c_rgba))
                 extra_str = f" {extra}" if extra else ""
                 painter.drawText(box_x + 16, curr_y, f"• {label:<9}: {dt_ms:5.2f} ms{extra_str}")
                 curr_y += 19
@@ -4721,7 +4860,7 @@ class ESPOverlay(QOpenGLWidget):
             'air_vel_info': air_vel_info,
         }
 
-        if source not in ("raw", "ground_idle") and u_ptr != 0:
+        if _debug_mod.DEBUG_MODE and source not in ("raw", "ground_idle") and u_ptr != 0:
             msg = (
                 "VEL STABILIZED"
                 f" | unit={hex(u_ptr)}"
@@ -4801,6 +4940,11 @@ class ESPOverlay(QOpenGLWidget):
         
         active_flight_data = None 
         active_target_ptr = 0
+        snapshot = None
+        valid_targets = []
+        active_missile_entries = []
+        incoming_ptrs = set()
+        incoming_guided_ptrs = set()
         
         try:
             if not self.scanner.is_alive():
@@ -4810,8 +4954,10 @@ class ESPOverlay(QOpenGLWidget):
                 )
                 return
 
-            painter.setFont(QFont("Arial", 12, QFont.Bold))
-            cgame_base = get_cgame_base(self.scanner, self.base_address)
+            painter.setFont(self._font_hud_12)
+            snapshot = self._data_pump.get_latest_snapshot() if hasattr(self, '_data_pump') and self._data_pump else self._latest_snapshot
+            snap_cgame = snapshot.cgame_base if (snapshot and snapshot.is_valid and snapshot.cgame_base) else self.last_cgame_base
+            cgame_base = get_cgame_base_fast(self.scanner, self.base_address, hint_cgame=snap_cgame)
             self.cgame_base = cgame_base
             
             # 🔄 ตรวจสอบการเปลี่ยนแมตช์ (CGame Base กลายเป็น 0 หรือเปลี่ยน Address)
@@ -4821,8 +4967,8 @@ class ESPOverlay(QOpenGLWidget):
                     dprint(f"🔄 แมตช์สิ้นสุด / รอเข้าห้องใหม่ (CGame กลายเป็น 0x0 จาก {hex(self.last_cgame_base)})", force=True)
                     self._clear_match_state()
                     self.last_cgame_base = 0
-                painter.setPen(QColor(255, 200, 50, 220))
-                painter.setFont(QFont("Arial", 11, QFont.Bold))
+                painter.setPen(_get_cached_color((255, 200, 50, 220)))
+                painter.setFont(self._font_hud_11)
                 painter.drawText(20, 50, "⏳ [STANDBY: WAITING FOR MATCH / CGAME=0]")
                 return
 
@@ -4837,14 +4983,12 @@ class ESPOverlay(QOpenGLWidget):
             if not view_matrix: 
                 self.ecs_work_start_time = None
                 dprint("อ่าน View Matrix ไม่ได้! กำลังโหลดฉาก/กล้องยังไม่พร้อม", force=False)
-                painter.setPen(QColor(255, 200, 50, 220))
-                painter.setFont(QFont("Arial", 11, QFont.Bold))
+                painter.setPen(_get_cached_color((255, 200, 50, 220)))
+                painter.setFont(self._font_hud_11)
                 painter.drawText(20, 50, "⏳ [LOADING BATTLE: WAITING FOR VIEW MATRIX...]")
                 return
 
             self.invalid_runtime_frames = 0
-
-            snapshot = self._data_pump.get_latest_snapshot() if hasattr(self, '_data_pump') and self._data_pump else self._latest_snapshot
 
             if snapshot and snapshot.is_valid:
                 all_units_data = []
@@ -4975,7 +5119,10 @@ class ESPOverlay(QOpenGLWidget):
 
             leadmark_range_limit = _get_leadmark_range_limit(ballistic_profile)
             current_bullet_speed = ballistic_profile.get("speed", 0.0)
-            current_zeroing = (getattr(snapshot, 'current_zeroing', 0.0) if snapshot and snapshot.is_valid else None) or get_sight_compensation_factor(self.scanner, self.base_address)
+            if snapshot and snapshot.is_valid and getattr(snapshot, 'current_zeroing', None) is not None:
+                current_zeroing = snapshot.current_zeroing
+            else:
+                current_zeroing = get_sight_compensation_factor(self.scanner, self.base_address)
             current_bullet_mass = ballistic_profile.get("mass", 0.0)
             current_bullet_cd = ballistic_profile.get("cx", 0.0)
             current_bullet_caliber = ballistic_profile.get("caliber", 0.0)
@@ -4997,20 +5144,20 @@ class ESPOverlay(QOpenGLWidget):
 
             # 1. System Ready Banner (Always visible)
             hud_y = 65
-            painter.setPen(QColor(100, 255, 100))
-            painter.setFont(QFont("Arial", 11, QFont.Bold))
+            painter.setPen(_get_cached_color((100, 255, 100)))
+            painter.setFont(self._font_hud_11)
             painter.drawText(20, hud_y, "✅ [ESP ACTIVE / READY]")
 
             # 2. FPS
             hud_y += 25
-            painter.setFont(QFont("Arial", 10, QFont.Bold))
-            fps_color = QColor(*COLOR_FPS_GOOD) if self.current_fps > 45 else QColor(255, 50, 50)
-            painter.setPen(fps_color)
+            painter.setFont(self._font_hud_10)
+            fps_rgba = COLOR_FPS_GOOD if self.current_fps > 45 else (255, 50, 50)
+            painter.setPen(_get_cached_color(fps_rgba))
             painter.drawText(20, hud_y, f"📈 FPS : {int(self.current_fps)}{worker_fps_str}")
 
             # 3. Weapon Caliber Info
             hud_y += 25
-            painter.setPen(QColor(100, 220, 255))
+            painter.setPen(_get_cached_color((100, 220, 255)))
             painter.drawText(20, hud_y, gun_info["hud_str"])
 
             # 4. ⚡ ECS Select State HUD (Auto-hide in 3s after it works)
@@ -5042,20 +5189,20 @@ class ESPOverlay(QOpenGLWidget):
 
             if show_ecs_hud and ecs_state:
                 hud_y += 25
-                painter.setFont(QFont("Arial", 10, QFont.Bold))
+                painter.setFont(self._font_hud_10)
                 if ecs_working:
-                    painter.setPen(QColor(80, 240, 180, ecs_alpha))
+                    painter.setPen(_get_cached_color((80, 240, 180, ecs_alpha)))
                     painter.drawText(20, hud_y, f"⚡ ECS: {ecs_state}")
                 else:
-                    painter.setPen(QColor(255, 180, 50, ecs_alpha))
+                    painter.setPen(_get_cached_color((255, 180, 50, ecs_alpha)))
                     painter.drawText(20, hud_y, f"🔄 ECS: {ecs_state}")
 
             # 5. Active Missiles (Only live, active missile tracks)
             active_m_count = len(self.missile_tracks) if hasattr(self, 'missile_tracks') and self.missile_tracks else 0
             if active_m_count > 0:
                 hud_y += 25
-                painter.setFont(QFont("Arial", 11, QFont.Bold))
-                painter.setPen(QColor(255, 140, 40))
+                painter.setFont(self._font_hud_11)
+                painter.setPen(_get_cached_color((255, 140, 40)))
                 painter.drawText(20, hud_y, f"🚀 Active Missiles : {active_m_count}")
             
             my_spawn_in_grace = curr_t < self.my_unit_spawn_grace_until
@@ -5445,24 +5592,6 @@ class ESPOverlay(QOpenGLWidget):
                 if ptr not in current_seen_ptrs:
                     del self.offscreen_indicator_state[ptr]
 
-            # ✈️ Filter Air spawn watch units (ghosts)
-            if valid_targets:
-                cleaned_valid_targets = []
-                for tgt in valid_targets:
-                    u_id = tgt[0] if isinstance(tgt, (tuple, list)) else getattr(tgt, 'u_ptr', None)
-                    is_air_tgt = tgt[3] if isinstance(tgt, (tuple, list)) else getattr(tgt, 'is_air', False)
-                    if is_air_tgt and u_id:
-                        t_snap = target_snapshot_map.get(u_id) if 'target_snapshot_map' in locals() else None
-                        inv_t = getattr(t_snap, 'invul_timer', 0.0) if t_snap else 0.0
-                        t_pos = tgt[4] if isinstance(tgt, (tuple, list)) else getattr(tgt, 'pos', None)
-                        t_vel = tgt[12] if isinstance(tgt, (tuple, list)) and len(tgt) > 12 else getattr(tgt, 'vel', None)
-                        if t_vel is None:
-                            t_vel = get_air_velocity(self.scanner, u_id)
-                        if self._is_air_unit_in_watch(u_id, is_air_tgt, t_pos, t_vel, inv_t, curr_t):
-                            continue
-                    cleaned_valid_targets.append(tgt)
-                valid_targets = cleaned_valid_targets
-            
             dprint_frame_stats(
                 self.current_fps, 
                 cgame_base, 
@@ -5472,10 +5601,37 @@ class ESPOverlay(QOpenGLWidget):
                 my_unit != 0
             )
 
+            # Unpack view_matrix once per frame for fast local projections & frustum culling
+            m0, m1, _m2, m3, m4, m5, _m6, m7, m8, m9, _m10, m11, m12, m13, _m14, m15 = view_matrix
+            scr_w = self.screen_width
+            scr_h = self.screen_height
+            half_sw = scr_w * 0.5
+            half_sh = scr_h * 0.5
+            vm_px_scale_x = half_sw * math.sqrt(m0*m0 + m4*m4 + m8*m8)
+            vm_px_scale_y = half_sh * math.sqrt(m1*m1 + m5*m5 + m9*m9)
+
+            def _w2s_fast(px, py, pz):
+                w = px * m3 + py * m7 + pz * m11 + m15
+                if w < 0.10 or not math.isfinite(w):
+                    return None
+                inv_w = 1.0 / w
+                sx = half_sw * (1.0 + (px * m0 + py * m4 + pz * m8 + m12) * inv_w)
+                sy = half_sh * (1.0 - (px * m1 + py * m5 + pz * m9 + m13) * inv_w)
+                if math.isfinite(sx) and math.isfinite(sy):
+                    return (sx, sy, w)
+                return None
+
             # 🎯 เลือกเป้าหมายจากลิสต์ที่มองเห็น โดยล็อกตัวที่ใกล้ crosshair ที่สุดเสมอ
             visible_targets = []
             live_pos_map = {}
             pre_vel_map = {}
+            center_screen_map = {}
+            projected_box_map = {}
+            offscreen_ground_skip_ptrs = set()
+            select_fire_origin = my_ground_shot_origin if my_ground_shot_origin else my_pos
+            ground_vel_range_cap = (leadmark_range_limit + 250.0) if leadmark_range_limit > 0.0 else 0.0
+            sight_drop_select = (0.5 * BULLET_GRAVITY * ((current_zeroing / current_bullet_speed) ** 2)) if current_bullet_speed > 0.0 else 0.0
+
             for (
                 u_ptr,
                 raw_name,
@@ -5504,41 +5660,79 @@ class ESPOverlay(QOpenGLWidget):
                     dz = pos[2] - my_pos[2]
                     dist_to_me = math.sqrt(dx * dx + dy * dy + dz * dz)
 
-                pre_vel = self._stabilize_velocity(u_ptr, is_air_target, pos, curr_t)
-                pre_vel_map[u_ptr] = pre_vel
+                t_snap = target_snapshot_map.get(u_ptr)
+                cw = pos[0] * m3 + pos[1] * m7 + pos[2] * m11 + m15
+                if cw >= 0.10 and math.isfinite(cw):
+                    inv_cw = 1.0 / cw
+                    cx_c = half_sw * (1.0 + (pos[0] * m0 + pos[1] * m4 + pos[2] * m8 + m12) * inv_cw)
+                    cy_c = half_sh * (1.0 - (pos[0] * m1 + pos[1] * m5 + pos[2] * m9 + m13) * inv_cw)
+                    c_scr = (cx_c, cy_c, cw) if (math.isfinite(cx_c) and math.isfinite(cy_c)) else None
+                else:
+                    c_scr = None
+                center_screen_map[u_ptr] = c_scr
+
+                if not is_air_target:
+                    # Off-screen frustum cull before ground velocity read & 8-corner box transform
+                    r_bound = 12.0
+                    if t_snap and t_snap.bmin and t_snap.bmax:
+                        bmn, bmx = t_snap.bmin, t_snap.bmax
+                        r_bound = max(abs(bmx[0] - bmn[0]), abs(bmx[1] - bmn[1]), abs(bmx[2] - bmn[2])) * 0.9 + 2.0
+                    if not math.isfinite(cw) or cw < -(r_bound * 1.5 + 2.0):
+                        offscreen_ground_skip_ptrs.add(u_ptr)
+                        continue
+                    if c_scr is not None:
+                        inv_cw = 1.0 / cw
+                        box_pad_px = min(2400.0, (vm_px_scale_x * r_bound) * inv_cw) + 140.0
+                        drop_pad_px = 0.0
+                        if current_bullet_speed > 0.0 and (ground_vel_range_cap <= 0.0 or dist_to_me <= ground_vel_range_cap):
+                            t_est = dist_to_me / current_bullet_speed
+                            max_drop_m = 0.5 * BULLET_GRAVITY * t_est * t_est
+                            drop_pad_px = min(2400.0, (vm_px_scale_y * max_drop_m) * inv_cw)
+                        cx_c, cy_c, _ = c_scr
+                        if (cx_c + box_pad_px < -80.0 or cx_c - box_pad_px > scr_w + 80.0 or
+                                cy_c + box_pad_px < -80.0 or cy_c - box_pad_px - drop_pad_px > scr_h + 80.0):
+                            offscreen_ground_skip_ptrs.add(u_ptr)
+                            continue
+
+                if is_air_target:
+                    pre_vel = self._stabilize_velocity(u_ptr, True, pos, curr_t)
+                    pre_vel_map[u_ptr] = pre_vel
+                elif (current_bullet_speed > 0.0 and (ground_vel_range_cap <= 0.0 or dist_to_me <= ground_vel_range_cap)) or (u_ptr == self.target_locked_ptr):
+                    pre_vel = self._stabilize_velocity(u_ptr, False, pos, curr_t)
+                    pre_vel_map[u_ptr] = pre_vel
+                else:
+                    pre_vel = None
 
                 select_screen = None
                 select_box_rect = None
-                select_fire_origin = my_ground_shot_origin if my_ground_shot_origin else my_pos
                 select_vx, select_vy, select_vz = pre_vel if pre_vel else (0.0, 0.0, 0.0)
                 select_tx, select_ty, select_tz = pos[0], pos[1], pos[2]
 
-                if (not is_air_target) and current_bullet_speed > 0.0 and my_pos:
-                    # Ground selection: compare by leadmark-like point, not raw unit center.
+                if not is_air_target:
+                    select_box_data = None
                     try:
-                        t_snap = target_snapshot_map.get(u_ptr)
                         if t_snap and t_snap.box_data:
                             _, bmin, bmax, rot = t_snap.box_data
                             select_box_data = (pos, bmin, bmax, rot)
-                            _select_box_source = t_snap.dynamic_box_source or "unit_bbox"
-                        elif t_snap:
-                            select_box_data = None
-                            _select_box_source = ""
-                        else:
-                            select_box_data, _select_box_source = _get_dynamic_target_box_data(self.scanner, u_ptr, False)
-                        select_box_rect = _project_target_box_rect(
-                            view_matrix,
-                            select_box_data,
-                            self.screen_width,
-                            self.screen_height,
-                            is_air=is_air_target
-                        )
-                        ground_aim_point = _get_ground_target_aim_point(select_box_data, pos, dist_to_me)
-                        if ground_aim_point:
-                            select_tx, select_ty, select_tz = ground_aim_point
+                        elif t_snap and t_snap.bmin and t_snap.bmax and t_snap.rot:
+                            select_box_data = (pos, t_snap.bmin, t_snap.bmax, t_snap.rot)
+                        elif not t_snap:
+                            select_box_data, _ = _get_dynamic_target_box_data(self.scanner, u_ptr, False)
+
+                        if select_box_data and (not ESP_POINT_ONLY_MODE) and (not GROUND_USE_SIMPLE_SCREEN_BOX):
+                            proj = _project_box_geometry(view_matrix, select_box_data, scr_w, scr_h, is_air=False)
+                            if proj:
+                                projected_box_map[u_ptr] = (select_box_data, proj)
+                                select_box_rect = proj[3]
+
+                        if current_bullet_speed > 0.0 and my_pos:
+                            ground_aim_point = _get_ground_target_aim_point(select_box_data, pos, dist_to_me)
+                            if ground_aim_point:
+                                select_tx, select_ty, select_tz = ground_aim_point
                     except Exception:
                         select_box_rect = None
 
+                if (not is_air_target) and current_bullet_speed > 0.0 and my_pos:
                     select_t = max(dist_to_me / current_bullet_speed, 0.01)
                     pred_x = select_tx + (select_vx * select_t)
                     pred_y = select_ty + (select_vy * select_t)
@@ -5548,31 +5742,26 @@ class ESPOverlay(QOpenGLWidget):
                     dz_imp = pred_z - (select_fire_origin[2] + my_vz * select_t)
                     d_imp = math.hypot(dx_imp, dz_imp)
 
-                    if current_bullet_speed > 0.0:
-                        select_t = d_imp / current_bullet_speed
-                        bullet_drop = 0.5 * BULLET_GRAVITY * (select_t ** 2)
-                        t_sight = current_zeroing / current_bullet_speed
-                        bullet_drop -= (0.5 * BULLET_GRAVITY * (t_sight ** 2))
-                    else:
-                        bullet_drop = 0.0
+                    select_t = d_imp / current_bullet_speed
+                    bullet_drop = (0.5 * BULLET_GRAVITY * (select_t ** 2)) - sight_drop_select
 
                     select_x = pred_x - (my_vx * select_t)
                     select_y = pred_y + bullet_drop - (my_vy * select_t)
                     select_z = pred_z - (my_vz * select_t)
-                    select_screen = world_to_screen(view_matrix, select_x, select_y, select_z, self.screen_width, self.screen_height)
+                    select_screen = _w2s_fast(select_x, select_y, select_z)
                 else:
                     # Air selection: check both unit center AND estimated leadmark position
-                    select_screen = world_to_screen(view_matrix, select_tx, select_ty, select_tz, self.screen_width, self.screen_height)
+                    select_screen = c_scr if (select_tx == pos[0] and select_ty == pos[1] and select_tz == pos[2]) else _w2s_fast(select_tx, select_ty, select_tz)
                     if current_bullet_speed > 0.0 and my_pos:
                         air_vel = pre_vel if pre_vel else (0.0, 0.0, 0.0)
                         air_t = dist_to_me / current_bullet_speed
                         air_lx = select_tx + (air_vel[0] - my_vx) * air_t
                         air_ly = select_ty + (air_vel[1] - my_vy) * air_t + (0.5 * BULLET_GRAVITY * (air_t ** 2))
                         air_lz = select_tz + (air_vel[2] - my_vz) * air_t
-                        air_lead_scr = world_to_screen(view_matrix, air_lx, air_ly, air_lz, self.screen_width, self.screen_height)
+                        air_lead_scr = _w2s_fast(air_lx, air_ly, air_lz)
                         if air_lead_scr and air_lead_scr[2] > 0.10:
-                            lead_in_view = (-80 <= air_lead_scr[0] <= self.screen_width + 80 and -80 <= air_lead_scr[1] <= self.screen_height + 80)
-                            unit_in_view = (select_screen and select_screen[2] > 0.10 and -80 <= select_screen[0] <= self.screen_width + 80 and -80 <= select_screen[1] <= self.screen_height + 80)
+                            lead_in_view = (-80 <= air_lead_scr[0] <= scr_w + 80 and -80 <= air_lead_scr[1] <= scr_h + 80)
+                            unit_in_view = (select_screen and select_screen[2] > 0.10 and -80 <= select_screen[0] <= scr_w + 80 and -80 <= select_screen[1] <= scr_h + 80)
                             if lead_in_view and (not unit_in_view or math.hypot(air_lead_scr[0] - self.center_x, air_lead_scr[1] - self.center_y) < math.hypot(select_screen[0] - self.center_x, select_screen[1] - self.center_y)):
                                 select_screen = air_lead_scr
 
@@ -5583,7 +5772,7 @@ class ESPOverlay(QOpenGLWidget):
                     if select_box_rect and not is_air_target:
                         select_sx = (select_box_rect[0] + select_box_rect[2]) * 0.5
                     # Target must be within screen viewport to be selected as visible target
-                    if -80 <= select_sx <= self.screen_width + 80 and -80 <= select_sy <= self.screen_height + 80:
+                    if -80 <= select_sx <= scr_w + 80 and -80 <= select_sy <= scr_h + 80:
                         dist_crosshair = math.hypot(select_sx - self.center_x, select_sy - self.center_y)
                         visible_targets.append((dist_crosshair, u_ptr, is_air_target))
 
@@ -5664,6 +5853,27 @@ class ESPOverlay(QOpenGLWidget):
             self.target_leadmark_is_valid = False
 
             locked_ground_target_y = None
+            fm_targets = painter.fontMetrics()
+            targets_label_font = painter.font()
+            edges_3d = (
+                (0, 1), (0, 2), (1, 3), (2, 3),  # ฐานล่าง
+                (4, 5), (4, 6), (5, 7), (6, 7),  # ฐานบน
+                (0, 4), (1, 5), (2, 6), (3, 7),  # เสาแนวตั้ง
+            )
+            batch_box_rects = {}
+            batch_box_lines = {}
+            batch_point_targets = []
+            batch_barrel_lines = []
+            batch_threat_warn_5 = []
+            batch_threat_warn_2 = []
+            batch_threat_alert_5 = []
+            batch_threat_alert_2 = []
+            batch_reload_bg = []
+            batch_reload_ready = []
+            batch_reload_loading = []
+            batch_icons = []
+            batch_texts = []
+
             for (
                 u_ptr,
                 raw_name,
@@ -5681,10 +5891,13 @@ class ESPOverlay(QOpenGLWidget):
                 is_recon_drone,
             ) in valid_targets:
                 seen_targets_this_frame.add(u_ptr)
+                if u_ptr in offscreen_ground_skip_ptrs:
+                    continue
                 try:
                     # 🎯 Hybrid Lockstep: ใช้ Live Position และ Pre-calculated Velocity ที่คำนวณสดในเฟรมนี้
                     pos = live_pos_map.get(u_ptr, pos)
-                    pre_vel = pre_vel_map.get(u_ptr, pre_vel)
+                    has_pre_vel = u_ptr in pre_vel_map
+                    pre_vel = pre_vel_map[u_ptr] if has_pre_vel else pre_vel
                     if my_pos and pos:
                         dx, dy, dz = pos[0] - my_pos[0], pos[1] - my_pos[1], pos[2] - my_pos[2]
                         dist_to_me = math.sqrt(dx * dx + dy * dy + dz * dz)
@@ -5706,48 +5919,56 @@ class ESPOverlay(QOpenGLWidget):
 
                     is_invul_active = is_invul or (invul_timer > 0.05)
 
+                    cached_proj_entry = projected_box_map.get(u_ptr)
                     target_rot = None
-                    if t_snap and t_snap.box_data:
-                        _, bmin, bmax, target_rot = t_snap.box_data
-                        box_data = (pos, bmin, bmax, target_rot)
-                        dynamic_box_source = t_snap.dynamic_box_source or "unit_bbox"
-                    elif t_snap and t_snap.rot:
-                        target_rot = t_snap.rot
-                        bmin = t_snap.bmin
-                        bmax = t_snap.bmax
-                        box_data = (pos, bmin, bmax, target_rot) if (bmin and bmax) else None
-                        dynamic_box_source = t_snap.dynamic_box_source or ""
-                    elif t_snap:
-                        box_data = None
-                        dynamic_box_source = ""
-                        target_rot = t_snap.rot
+                    if cached_proj_entry is not None:
+                        box_data, pre_proj = cached_proj_entry
+                        target_rot = box_data[3]
+                        dynamic_box_source = (t_snap.dynamic_box_source or "unit_bbox") if t_snap else "unit_bbox"
                     else:
-                        box_data, dynamic_box_source = _get_dynamic_target_box_data(self.scanner, u_ptr, is_air_target)
-                        if box_data and len(box_data) > 3:
-                            target_rot = box_data[3]
+                        pre_proj = None
+                        if t_snap and t_snap.box_data:
+                            _, bmin, bmax, target_rot = t_snap.box_data
+                            box_data = (pos, bmin, bmax, target_rot)
+                            dynamic_box_source = t_snap.dynamic_box_source or "unit_bbox"
+                        elif t_snap and t_snap.rot:
+                            target_rot = t_snap.rot
+                            bmin = t_snap.bmin
+                            bmax = t_snap.bmax
+                            box_data = (pos, bmin, bmax, target_rot) if (bmin and bmax) else None
+                            dynamic_box_source = t_snap.dynamic_box_source or ""
+                        elif t_snap:
+                            box_data = None
+                            dynamic_box_source = ""
+                            target_rot = t_snap.rot
                         else:
-                            target_rot = get_unit_rotation(self.scanner, u_ptr)
+                            box_data, dynamic_box_source = _get_dynamic_target_box_data(self.scanner, u_ptr, is_air_target)
+                            if box_data and len(box_data) > 3:
+                                target_rot = box_data[3]
+                            else:
+                                target_rot = get_unit_rotation(self.scanner, u_ptr)
                     rot = target_rot
                     pos = box_data[0] if box_data else pos
                     if not pos: continue
                     
                     dist = dist_to_me if my_pos else 0
 
-                    # 🎯 Early Center Screen Projection (Computed ONCE per target for boxes, indicator & selection)
-                    center_screen = world_to_screen(
-                        view_matrix,
-                        pos[0],
-                        pos[1],
-                        pos[2],
-                        self.screen_width,
-                        self.screen_height,
-                    )
+                    # 🎯 Early Center Screen Projection (Reused from selection pass)
+                    center_screen = center_screen_map[u_ptr] if u_ptr in center_screen_map else _w2s_fast(pos[0], pos[1], pos[2])
                     
                     # 💥 เพิ่มตัวแปรสำหรับวาดเส้นปืน (Barrel) และแจ้งเตือนภัยคุกคาม
                     barrel_base_2d = None
                     barrel_data = None
-                    if t_snap and t_snap.barrel_data:
+                    if t_snap:
                         barrel_data = t_snap.barrel_data
+                        if barrel_data and pos and t_snap.pos and pos != t_snap.pos:
+                            dx_b = pos[0] - t_snap.pos[0]
+                            dy_b = pos[1] - t_snap.pos[1]
+                            dz_b = pos[2] - t_snap.pos[2]
+                            barrel_data = (
+                                (barrel_data[0][0] + dx_b, barrel_data[0][1] + dy_b, barrel_data[0][2] + dz_b),
+                                (barrel_data[1][0] + dx_b, barrel_data[1][1] + dy_b, barrel_data[1][2] + dz_b),
+                            )
                     elif target_rot and (not is_air_target):
                         barrel_data = get_weapon_barrel(self.scanner, u_ptr, pos, target_rot, should_log=False)
                         
@@ -5758,11 +5979,7 @@ class ESPOverlay(QOpenGLWidget):
                     if ESP_POINT_ONLY_MODE:
                         res_pts = _screen_int_tuple(center_screen[0], center_screen[1]) if center_screen and center_screen[2] > 0 else None
                         if res_pts and (0 <= res_pts[0] <= self.screen_width and 0 <= res_pts[1] <= self.screen_height):
-                            point_color = QColor(*COLOR_BOX_SELECT_TARGET) if u_ptr == active_target_ptr else QColor(*COLOR_BOX_TARGET)
-                            painter.setPen(QPen(point_color, 2))
-                            painter.drawEllipse(res_pts[0] - 4, res_pts[1] - 4, 8, 8)
-                            painter.drawLine(res_pts[0] - 8, res_pts[1], res_pts[0] + 8, res_pts[1])
-                            painter.drawLine(res_pts[0], res_pts[1] - 8, res_pts[0], res_pts[1] + 8)
+                            batch_point_targets.append((res_pts[0], res_pts[1], u_ptr == active_target_ptr))
                             avg_x, avg_y, min_y = res_pts[0], res_pts[1], res_pts[1] - 8
                             target_box_rect = (
                                 res_pts[0] - 8.0,
@@ -5787,9 +6004,10 @@ class ESPOverlay(QOpenGLWidget):
                                 cy + half_h >= 0 and cy - half_h <= self.screen_height):
                                 res_pts = _screen_int_tuple(cx, cy)
                                 if res_pts:
-                                    box_color = QColor(*COLOR_BOX_SELECT_TARGET) if u_ptr == active_target_ptr else QColor(*COLOR_BOX_TARGET)
-                                    painter.setPen(QPen(box_color, 2))
-                                    painter.drawRect(int(res_pts[0] - half_w), int(res_pts[1] - half_h), int(box_w), int(box_h))
+                                    box_rgba = COLOR_BOX_SELECT_TARGET if u_ptr == active_target_ptr else COLOR_BOX_TARGET
+                                    batch_box_rects.setdefault((box_rgba, 2), []).append(
+                                        QRect(int(res_pts[0] - half_w), int(res_pts[1] - half_h), int(box_w), int(box_h))
+                                    )
                                     avg_x, avg_y, min_y = res_pts[0], res_pts[1], res_pts[1] - half_h
                                     target_box_rect = (
                                         cx - half_w,
@@ -5819,49 +6037,20 @@ class ESPOverlay(QOpenGLWidget):
                             bmin, bmax, rot = None, None, None
                         
                         if center_screen and center_screen[2] > 0 and bmin and bmax and rot:
-                            
-                            # 1. สร้างมุมกล่องทั้ง 8 มุมแบบ Local (Centered for X/Z, Original Y!)
-                            w_box = abs(bmax[0] - bmin[0])
-                            h_box = abs(bmax[1] - bmin[1])
-                            l_box = abs(bmax[2] - bmin[2])
-                            c_bmin = [-w_box/2.0, bmin[1], -l_box/2.0]
-                            c_bmax = [ w_box/2.0, bmax[1],  l_box/2.0]
-
-                            corners = [
-                                (c_bmin[0], c_bmin[1], c_bmin[2]), (c_bmin[0], c_bmin[1], c_bmax[2]),
-                                (c_bmin[0], c_bmax[1], c_bmin[2]), (c_bmin[0], c_bmax[1], c_bmax[2]),
-                                (c_bmax[0], c_bmin[1], c_bmin[2]), (c_bmax[0], c_bmin[1], c_bmax[2]),
-                                (c_bmax[0], c_bmax[1], c_bmin[2]), (c_bmax[0], c_bmax[1], c_bmax[2])
-                            ]
-                            
-                            pts = []
-                            ax, ay, az = get_local_axes_from_rotation(rot, is_air_target)
-                            # 2. หมุนกล่องตามองศารถถัง (Rotation) + ย้ายไปตำแหน่งจริง (Translation)
-                            for c in corners:
-                                world_x = pos[0] + (c[0]*ax[0] + c[1]*ay[0] + c[2]*az[0])
-                                world_y = pos[1] + (c[0]*ax[1] + c[1]*ay[1] + c[2]*az[1])
-                                world_z = pos[2] + (c[0]*ax[2] + c[1]*ay[2] + c[2]*az[2])
-                                
-                                # 3. แปลงลงหน้าจอ
-                                scr = world_to_screen(view_matrix, world_x, world_y, world_z, self.screen_width, self.screen_height)
-                                scr_pts = _screen_int_tuple(scr[0], scr[1]) if scr and scr[2] > 0 else None
-                                if scr_pts:
-                                    pts.append(scr_pts)
-                                else:
-                                    pts.append(None)
-                                    
-                            # 4. ลากเส้นเชื่อมมุม (วาดได้เมื่อมีมุมอย่างน้อย 4 มุมอยู่บนหน้าจอ)
-                            valid_pts = [p for p in pts if p]
-                            if len(valid_pts) >= 4:
-                                min_y = min(p[1] for p in valid_pts)
-                                avg_x = sum(p[0] for p in valid_pts) / len(valid_pts)
-                                avg_y = sum(p[1] for p in valid_pts) / len(valid_pts)
-                                target_box_rect = (
-                                    min(p[0] for p in valid_pts),
-                                    min(p[1] for p in valid_pts),
-                                    max(p[0] for p in valid_pts),
-                                    max(p[1] for p in valid_pts),
+                            if pre_proj is not None:
+                                pts, valid_pts, proj_rect_int, _proj_all8, avg_x, avg_y, min_y = pre_proj
+                            else:
+                                cur_proj = _project_box_geometry(
+                                    view_matrix, (pos, bmin, bmax, rot), scr_w, scr_h, is_air=is_air_target
                                 )
+                                if cur_proj:
+                                    pts, valid_pts, proj_rect_int, _proj_all8, avg_x, avg_y, min_y = cur_proj
+                                else:
+                                    pts, valid_pts, proj_rect_int = [], [], None
+
+                            # 4. ลากเส้นเชื่อมมุม (วาดได้เมื่อมีมุมอย่างน้อย 4 มุมอยู่บนหน้าจอ)
+                            if len(valid_pts) >= 4 and proj_rect_int is not None:
+                                target_box_rect = proj_rect_int
                                 b_w = target_box_rect[2] - target_box_rect[0]
                                 b_h = target_box_rect[3] - target_box_rect[1]
 
@@ -5875,32 +6064,28 @@ class ESPOverlay(QOpenGLWidget):
                                     and not (target_box_rect[2] < 0 or target_box_rect[0] > self.screen_width or
                                              target_box_rect[3] < 0 or target_box_rect[1] > self.screen_height)
                                 ):
-                                    edges = [
-                                        (0,1), (0,2), (1,3), (2,3), # ฐานล่าง
-                                        (4,5), (4,6), (5,7), (6,7), # ฐานบน
-                                        (0,4), (1,5), (2,6), (3,7)  # เสาแนวตั้ง
-                                    ]
                                     if is_invul_active:
-                                        box_color = QColor(*COLOR_BOX_INVULNERABLE)
+                                        box_rgba = COLOR_BOX_INVULNERABLE
                                     elif u_ptr == active_target_ptr:
-                                        box_color = QColor(*COLOR_BOX_SELECT_TARGET)
+                                        box_rgba = COLOR_BOX_SELECT_TARGET
                                     else:
-                                        box_color = QColor(*COLOR_BOX_TARGET)
-                                        
-                                    painter.setPen(QPen(box_color, 2.0 if is_invul_active else 1.5))
+                                        box_rgba = COLOR_BOX_TARGET
+                                    pen_w = 2.0 if is_invul_active else 1.5
+
                                     if ESP_BOX_MODE == "2D":
                                         # 📦 วาดกล่อง 2D Bounding Box (กรอบระนาบหน้าจอ 2 มิติ)
-                                        b_w = target_box_rect[2] - target_box_rect[0]
-                                        b_h = target_box_rect[3] - target_box_rect[1]
-                                        painter.drawRect(int(target_box_rect[0]), int(target_box_rect[1]), int(b_w), int(b_h))
+                                        batch_box_rects.setdefault((box_rgba, pen_w), []).append(
+                                            QRect(int(target_box_rect[0]), int(target_box_rect[1]), int(b_w), int(b_h))
+                                        )
                                         has_valid_box = True
                                     elif ESP_BOX_MODE in ("3D", "ALL"):
-                                        # 📦 วาดกล่อง 3D Wireframe Box (กล่องทรงลูกบาศก์หมุนตามทิศทางรถถัง)
-                                        for p1, p2 in edges:
-                                            if pts[p1] and pts[p2]:
-                                                line_pts = _screen_int_tuple(pts[p1][0], pts[p1][1], pts[p2][0], pts[p2][1])
-                                                if line_pts:
-                                                    painter.drawLine(*line_pts)
+                                        # 📦 วาดกล่อง 3D Wireframe Box (Batched QLines)
+                                        line_bucket = batch_box_lines.setdefault((box_rgba, pen_w), [])
+                                        for p1, p2 in edges_3d:
+                                            pt1 = pts[p1]
+                                            pt2 = pts[p2]
+                                            if pt1 is not None and pt2 is not None:
+                                                line_bucket.append(QLine(pt1[0], pt1[1], pt2[0], pt2[1]))
                                         has_valid_box = True
                                     elif ESP_BOX_MODE == "XRAY":
                                         # 🩺 โหมด X-Ray อย่างเดียว: ไม่วาดเส้นกล่อง แต่เก็บพิกัด has_valid_box ไว้คำนวณตำแหน่งป้าย
@@ -5920,9 +6105,10 @@ class ESPOverlay(QOpenGLWidget):
                                 if res_pts:
                                     # 🛡️ ป้องกัน 2D box โผล่แวบขึ้นมาบนพื้นเมื่อใช้โหมด 3D หรือเมื่อกล้อง/วิวเมทริกซ์เพิ่งเปลี่ยน
                                     if (ESP_BOX_MODE in ("2D", "ALL")) or is_air_target:
-                                        box_2d_color = QColor(*COLOR_BOX_INVULNERABLE) if is_invul_active else QColor(*COLOR_BOX_TARGET)
-                                        painter.setPen(QPen(box_2d_color, 2))
-                                        painter.drawRect(int(res_pts[0] - half_w), int(res_pts[1] - half_h), int(box_w), int(box_h))
+                                        box_2d_rgba = COLOR_BOX_INVULNERABLE if is_invul_active else COLOR_BOX_TARGET
+                                        batch_box_rects.setdefault((box_2d_rgba, 2), []).append(
+                                            QRect(int(res_pts[0] - half_w), int(res_pts[1] - half_h), int(box_w), int(box_h))
+                                        )
                                     avg_x, avg_y, min_y = res_pts[0], res_pts[1], res_pts[1] - half_h
                                     target_box_rect = (
                                         cx - half_w,
@@ -6212,15 +6398,20 @@ class ESPOverlay(QOpenGLWidget):
                                         axis_labels.get(axis_name, axis_name),
                                     )
 
+                    process_ground_leadmark = (
+                        physics_is_air or
+                        ground_leadmark_allow_ptrs is None or
+                        u_ptr in ground_leadmark_allow_ptrs
+                    )
+
                     if not skip_onscreen_unit_render:
-                        # 🔫 วาดเส้นเล็งของปืนศัตรู
+                        # 🔫 วาดเส้นเล็งของปืนศัตรู (Batched)
                         if barrel_data:
-                            res_p1 = world_to_screen(view_matrix, barrel_data[0][0], barrel_data[0][1], barrel_data[0][2], self.screen_width, self.screen_height)
-                            res_p2 = world_to_screen(view_matrix, barrel_data[1][0], barrel_data[1][1], barrel_data[1][2], self.screen_width, self.screen_height)
-                            barrel_pts = _screen_int_tuple(res_p1[0], res_p1[1], res_p2[0], res_p2[1]) if res_p1 and res_p2 and res_p1[2] > 0 and res_p2[2] > 0 else None
+                            res_p1 = _w2s_fast(barrel_data[0][0], barrel_data[0][1], barrel_data[0][2])
+                            res_p2 = _w2s_fast(barrel_data[1][0], barrel_data[1][1], barrel_data[1][2])
+                            barrel_pts = _screen_int_tuple(res_p1[0], res_p1[1], res_p2[0], res_p2[1]) if res_p1 and res_p2 else None
                             if barrel_pts:
-                                painter.setPen(QPen(QColor(*COLOR_BARREL_LINE), 2)) 
-                                painter.drawLine(*barrel_pts)
+                                batch_barrel_lines.append(QLine(*barrel_pts))
                                 barrel_base_2d = (barrel_pts[0], barrel_pts[1])
 
                         has_reload_bar = (not overlay_is_air and (0 <= reload_val < 500))
@@ -6233,14 +6424,12 @@ class ESPOverlay(QOpenGLWidget):
                         else:
                             display_text = f"-{int(dist)}m-" if hide_name else f"{clean_name.upper()} [{int(dist)}m]"
                             
-                        fm = painter.fontMetrics()
-                        text_w = fm.boundingRect(display_text).width()
+                        text_w = fm_targets.horizontalAdvance(display_text)
                         text_y = int(min_y - 14) if has_reload_bar else int(min_y - 8)
                         icon_y = text_y - CLASS_ICON_LINE_GAP
                         debug_label_y = icon_y - CLASS_ICON_DEBUG_TEXT_GAP
                         overlay_debug_y = debug_label_y - UNIT_FAMILY_OVERLAY_DEBUG_GAP
-
-                        # 🔊 (ย้ายขึ้นไปก่อน has_valid_box continue แล้ว)
+                        text_color_rgba = COLOR_TEXT_AIR if overlay_is_air else COLOR_TEXT_GROUND
 
                         # ========================================================
                         # 🚨 THREAT WARNING SYSTEM (แจ้งเตือนภัยคุกคาม)
@@ -6255,33 +6444,22 @@ class ESPOverlay(QOpenGLWidget):
                             
                             if warning_level == 2:
                                 dot_text = "⚠️ THREAT!"
-                                dot_x = int(avg_x - fm.boundingRect(dot_text).width() / 2) 
-                                dot_y = text_y - 14 
-                                _draw_outlined_text(
-                                    painter,
-                                    dot_x,
-                                    dot_y,
-                                    dot_text,
-                                    QColor(*COLOR_THREAD_TEXT2),
-                                    QColor(*COLOR_THREAD_TEXT),
-                                    max(1, OUTLINE_OVERLAY_TEXT_PX),
-                                )
+                                dot_x = int(avg_x - fm_targets.horizontalAdvance(dot_text) * 0.5)
+                                dot_y = text_y - 14
+                                batch_texts.append((dot_x, dot_y, dot_text, COLOR_THREAD_TEXT2, COLOR_THREAD_TEXT))
                                 thread_pts = _screen_int_tuple(self.center_x, self.screen_height, line_dest_x, line_dest_y)
                                 if thread_pts:
-                                    painter.setPen(QPen(QColor(*COLOR_THREAD_WARNING), 5, Qt.DashLine))
-                                    painter.drawLine(*thread_pts)
-                                    painter.setPen(QPen(QColor(*COLOR_THREAD_WARNING2), 2, Qt.DashLine))
-                                    painter.drawLine(*thread_pts)
+                                    t_qline = QLine(*thread_pts)
+                                    batch_threat_warn_5.append(t_qline)
+                                    batch_threat_warn_2.append(t_qline)
                                 
                             elif warning_level == 1:
                                 thread_pts = _screen_int_tuple(self.center_x, self.screen_height, line_dest_x, line_dest_y)
                                 if thread_pts:
-                                    painter.setPen(QPen(QColor(*COLOR_THREAD_ALERT), 5))
-                                    painter.drawLine(*thread_pts)
-                                    painter.setPen(QPen(QColor(*COLOR_THREAD_ALERT2), 2))
-                                    painter.drawLine(*thread_pts)
+                                    t_qline = QLine(*thread_pts)
+                                    batch_threat_alert_5.append(t_qline)
+                                    batch_threat_alert_2.append(t_qline)
 
-                        painter.setPen(QColor(*COLOR_TEXT_AIR) if overlay_is_air else QColor(*COLOR_TEXT_GROUND))
                         if DRAW_UNIT_FAMILY_OVERLAY_DEBUG:
                             debug_parts = [
                                 f"ptr={hex(u_ptr)}",
@@ -6290,76 +6468,71 @@ class ESPOverlay(QOpenGLWidget):
                                 f"lbl={_unit_family_debug_label(unit_family)}",
                             ]
                             overlay_debug_text = " | ".join(debug_parts)
-                            overlay_debug_w = fm.boundingRect(overlay_debug_text).width()
-                            _draw_outlined_text(
-                                painter,
+                            overlay_debug_w = fm_targets.horizontalAdvance(overlay_debug_text)
+                            batch_texts.append((
                                 int(avg_x - (overlay_debug_w * 0.5)),
                                 int(overlay_debug_y),
                                 overlay_debug_text,
-                                QColor(*COLOR_TEXT_AIR) if overlay_is_air else QColor(*COLOR_TEXT_GROUND),
-                                QColor(*OUTLINE_OVERLAY_TEXT_COLOR),
-                                max(1, OUTLINE_OVERLAY_TEXT_PX),
-                            )
+                                text_color_rgba,
+                                OUTLINE_OVERLAY_TEXT_COLOR,
+                            ))
                         if DRAW_CLASS_ICON_DEBUG_TEXT:
                             debug_label = _unit_family_debug_label(unit_family)
-                            debug_w = fm.boundingRect(debug_label).width()
-                            _draw_outlined_text(
-                                painter,
+                            debug_w = fm_targets.horizontalAdvance(debug_label)
+                            batch_texts.append((
                                 int(avg_x - (debug_w * 0.5)),
                                 int(debug_label_y),
                                 debug_label,
-                                QColor(*COLOR_TEXT_AIR) if overlay_is_air else QColor(*COLOR_TEXT_GROUND),
-                                QColor(*OUTLINE_OVERLAY_TEXT_COLOR),
-                                max(1, OUTLINE_OVERLAY_TEXT_PX),
-                            )
+                                text_color_rgba,
+                                OUTLINE_OVERLAY_TEXT_COLOR,
+                            ))
                         if DRAW_CLASS_ICON and (draw_inline_air_overlay or not overlay_is_air):
-                            _draw_unit_class_icon(
-                                painter,
-                                int(avg_x),
-                                int(icon_y - 10),
-                                unit_family,
-                                CLASS_ICON_SIZE,
-                                is_recon_drone=is_recon_drone,
-                            )
+                            batch_icons.append((int(avg_x), int(icon_y - 10), unit_family, is_recon_drone))
                         if draw_inline_air_overlay or not overlay_is_air:
-                            _draw_outlined_text(
-                                painter,
-                                int(avg_x - text_w/2),
+                            batch_texts.append((
+                                int(avg_x - text_w * 0.5),
                                 text_y,
                                 display_text,
-                                QColor(*COLOR_TEXT_AIR) if overlay_is_air else QColor(*COLOR_TEXT_GROUND),
-                                QColor(*OUTLINE_OVERLAY_TEXT_COLOR),
-                                max(1, OUTLINE_OVERLAY_TEXT_PX),
-                            )
+                                text_color_rgba,
+                                OUTLINE_OVERLAY_TEXT_COLOR,
+                            ))
                             if is_invul_active:
                                 invul_badge = f"🛡️ [INVULNERABLE {invul_timer:.1f}s]" if invul_timer > 0.05 else "🛡️ [INVULNERABLE]"
-                                inv_w = fm.boundingRect(invul_badge).width()
+                                inv_w = fm_targets.horizontalAdvance(invul_badge)
                                 inv_y = text_y - (14 if not has_reload_bar else 18)
-                                _draw_outlined_text(
-                                    painter,
-                                    int(avg_x - inv_w / 2),
+                                batch_texts.append((
+                                    int(avg_x - inv_w * 0.5),
                                     inv_y,
                                     invul_badge,
-                                    QColor(*COLOR_TEXT_INVULNERABLE),
-                                    QColor(0, 0, 0, 200),
-                                    max(1, OUTLINE_OVERLAY_TEXT_PX),
-                                )
+                                    COLOR_TEXT_INVULNERABLE,
+                                    (0, 0, 0, 200),
+                                ))
 
                         if has_reload_bar:
                             max_val = self.max_reload_cache.setdefault(u_ptr, reload_val)
                             if reload_val > max_val: self.max_reload_cache[u_ptr] = max_val = reload_val
                             progress = 1.0 if (reload_val == 0 or max_val == 0) else 1.0 - (float(reload_val) / float(max_val))
                             bar_w, bar_h, bar_x, bar_y = 40, 4, int(avg_x - 20), int(min_y - 8)
-                            painter.setPen(Qt.NoPen)
-                            painter.setBrush(QColor(*COLOR_RELOAD_BG))
-                            painter.drawRect(bar_x, bar_y, bar_w, bar_h)
-                            painter.setBrush(QColor(*COLOR_RELOAD_READY) if progress >= 0.99 else QColor(*COLOR_RELOAD_LOADING)) 
-                            painter.drawRect(bar_x, bar_y, int(bar_w * progress), bar_h)
+                            batch_reload_bg.append(QRect(bar_x, bar_y, bar_w, bar_h))
+                            fill_rect = QRect(bar_x, bar_y, int(bar_w * progress), bar_h)
+                            if progress >= 0.99:
+                                batch_reload_ready.append(fill_rect)
+                            else:
+                                batch_reload_loading.append(fill_rect)
                             
                     # ========================================================
                     # 🚀 KINEMATICS: ANTI-JITTER TARGET TRACKING
                     # ========================================================
-                    vel = pre_vel if pre_vel else self._stabilize_velocity(u_ptr, physics_is_air, pos, curr_t)
+                    need_ground_vel = (
+                        (u_ptr == active_target_ptr) or
+                        (process_ground_leadmark and (leadmark_range_limit <= 0.0 or dist <= leadmark_range_limit))
+                    )
+                    if has_pre_vel:
+                        vel = pre_vel
+                    elif physics_is_air or need_ground_vel:
+                        vel = self._stabilize_velocity(u_ptr, physics_is_air, pos, curr_t)
+                    else:
+                        vel = None
 
                     # ✈️ Air Speed display below bbox
                     if (not skip_onscreen_unit_render) and overlay_is_air and vel and target_box_rect and (draw_inline_air_overlay):
@@ -6368,17 +6541,15 @@ class ESPOverlay(QOpenGLWidget):
                         if speed_ms > 0.5:  # threshold to avoid jitter near zero
                             speed_kmh = speed_ms * 3.6
                             speed_text = f"{int(speed_kmh)} km/h"
-                            speed_w = fm.boundingRect(speed_text).width()
+                            speed_w = fm_targets.horizontalAdvance(speed_text)
                             speed_y = int(target_box_rect[3] + 14)  # below max_y of bbox
-                            _draw_outlined_text(
-                                painter,
-                                int(avg_x - speed_w / 2),
+                            batch_texts.append((
+                                int(avg_x - speed_w * 0.5),
                                 speed_y,
                                 speed_text,
-                                QColor(*COLOR_TEXT_AIR),
-                                QColor(*OUTLINE_OVERLAY_TEXT_COLOR),
-                                max(1, OUTLINE_OVERLAY_TEXT_PX),
-                            )
+                                COLOR_TEXT_AIR,
+                                OUTLINE_OVERLAY_TEXT_COLOR,
+                            ))
                     is_turning = False 
                     
                     if not vel or not is_armed or current_bullet_speed <= 0.0 or not my_pos or dist <= 10.0:
@@ -6478,11 +6649,6 @@ class ESPOverlay(QOpenGLWidget):
                         if u_ptr == active_target_ptr:
                             locked_ground_target_y = t_y
 
-                    process_ground_leadmark = (
-                        physics_is_air or
-                        ground_leadmark_allow_ptrs is None or
-                        u_ptr in ground_leadmark_allow_ptrs
-                    )
                     if (not physics_is_air) and (not process_ground_leadmark):
                         continue
 
@@ -6694,7 +6860,7 @@ class ESPOverlay(QOpenGLWidget):
                     if physics_is_air and getattr(self, 'show_debug_raw_leadmark', ENABLE_DEBUG_RAW_LEADMARK) and (debug_raw_pos is not None) and (debug_raw_vel is not None) and any(abs(v) > 0.01 for v in debug_raw_vel):
                         raw_tx, raw_ty, raw_tz = debug_raw_pos
                         raw_vx, raw_vy, raw_vz = debug_raw_vel
-                        raw_ax, raw_ay, raw_az = (ax, ay, az) if ('ax' in locals() and ax is not None) else (0.0, 0.0, 0.0)
+                        raw_ax, raw_ay, raw_az = (ax, ay, az) if ax is not None else (0.0, 0.0, 0.0)
                         raw_a_mag = math.hypot(raw_ax, raw_ay, raw_az)
                         raw_is_turning = (raw_a_mag > 1.5)
                         raw_best_t = dist / current_bullet_speed if current_bullet_speed > 0 else 0.1
@@ -7322,6 +7488,58 @@ class ESPOverlay(QOpenGLWidget):
                 except Exception as e:
                     if "NaN" not in str(e):
                         print(f"Main processing error: {e}")
+
+            # 🚀 Flush Batched Target Draw Passes (minimizes OpenGL shader/state switches)
+            if batch_point_targets:
+                painter.setBrush(Qt.NoBrush)
+                for px_i, py_i, is_sel in batch_point_targets:
+                    point_rgba = COLOR_BOX_SELECT_TARGET if is_sel else COLOR_BOX_TARGET
+                    painter.setPen(_get_cached_pen(point_rgba, 2))
+                    painter.drawEllipse(px_i - 4, py_i - 4, 8, 8)
+                    painter.drawLine(px_i - 8, py_i, px_i + 8, py_i)
+                    painter.drawLine(px_i, py_i - 8, px_i, py_i + 8)
+            if batch_box_rects:
+                painter.setBrush(Qt.NoBrush)
+                for (box_rgba, pen_w), rect_list in batch_box_rects.items():
+                    painter.setPen(_get_cached_pen(box_rgba, pen_w))
+                    painter.drawRects(rect_list)
+            if batch_box_lines:
+                for (box_rgba, pen_w), line_list in batch_box_lines.items():
+                    painter.setPen(_get_cached_pen(box_rgba, pen_w))
+                    painter.drawLines(line_list)
+            if batch_barrel_lines:
+                painter.setPen(_get_cached_pen(COLOR_BARREL_LINE, 2))
+                painter.drawLines(batch_barrel_lines)
+            if batch_threat_warn_5:
+                painter.setPen(_get_cached_pen(COLOR_THREAD_WARNING, 5, Qt.DashLine))
+                painter.drawLines(batch_threat_warn_5)
+                painter.setPen(_get_cached_pen(COLOR_THREAD_WARNING2, 2, Qt.DashLine))
+                painter.drawLines(batch_threat_warn_2)
+            if batch_threat_alert_5:
+                painter.setPen(_get_cached_pen(COLOR_THREAD_ALERT, 5))
+                painter.drawLines(batch_threat_alert_5)
+                painter.setPen(_get_cached_pen(COLOR_THREAD_ALERT2, 2))
+                painter.drawLines(batch_threat_alert_2)
+            if batch_reload_bg:
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(_get_cached_brush(COLOR_RELOAD_BG))
+                painter.drawRects(batch_reload_bg)
+                if batch_reload_ready:
+                    painter.setBrush(_get_cached_brush(COLOR_RELOAD_READY))
+                    painter.drawRects(batch_reload_ready)
+                if batch_reload_loading:
+                    painter.setBrush(_get_cached_brush(COLOR_RELOAD_LOADING))
+                    painter.drawRects(batch_reload_loading)
+            if batch_icons:
+                for icx, icy, ufam, is_rec in batch_icons:
+                    _draw_unit_class_icon(
+                        painter, icx, icy, ufam, CLASS_ICON_SIZE, is_recon_drone=is_rec
+                    )
+            if batch_texts:
+                painter.setFont(targets_label_font)
+                out_px = max(1, OUTLINE_OVERLAY_TEXT_PX)
+                for tx_i, ty_i, t_str, c_rgba, o_rgba in batch_texts:
+                    _draw_outlined_text(painter, tx_i, ty_i, t_str, c_rgba, o_rgba, out_px)
 
             # 🎯 Sniper Anti-Blink Hold: ถ้าหลุดเงื่อนไข hitpoint ไปเพียง 1-2 เฟรม ให้ถือค่าเดิมไว้ 200ms
             if not active_sniper_data and getattr(self, 'last_active_sniper_data', None) and curr_t < getattr(self, 'sniper_hold_until', 0.0):
@@ -9056,9 +9274,9 @@ class ESPOverlay(QOpenGLWidget):
                     # 🚀 Publish Real-Time Missile Telemetry to IPC Bridge (/dev/shm)
                     if hasattr(self, 'telemetry_bridge'):
                         tracks_payload = []
-                        if 'active_missile_entries' in locals() and active_missile_entries:
-                            inc_set = incoming_ptrs if 'incoming_ptrs' in locals() else set()
-                            inc_guid_set = incoming_guided_ptrs if 'incoming_guided_ptrs' in locals() else set()
+                        if active_missile_entries:
+                            inc_set = incoming_ptrs
+                            inc_guid_set = incoming_guided_ptrs
                             for m, smooth_pos, vel, speed, dist, tr in active_missile_entries:
                                 w2s = world_to_screen(
                                     view_matrix,
@@ -9129,8 +9347,8 @@ class ESPOverlay(QOpenGLWidget):
 
             # ⚡ Draw Real-Time Performance Profiler & Pipeline Debugger HUD
             if hasattr(self, 'profiler') and self.profiler.show_osd:
-                snap_obj = snapshot if ('snapshot' in locals() and snapshot) else getattr(self, '_latest_snapshot', None)
-                n_targets = len(valid_targets) if ('valid_targets' in locals() and valid_targets) else 0
+                snap_obj = snapshot or getattr(self, '_latest_snapshot', None)
+                n_targets = len(valid_targets) if valid_targets else 0
                 n_missiles = len(self.missile_tracks) if hasattr(self, 'missile_tracks') and self.missile_tracks else 0
                 self._draw_profiler_osd(painter, snap_obj, n_targets, n_missiles)
 

@@ -8,10 +8,15 @@ from typing import Tuple, Optional, Dict, List, Any
 _BARREL_CACHE_LOCK = threading.Lock()
 
 try:
+    import src.utils.debug as _debug_mod
     from src.utils.debug import dprint
 except Exception:
+    _debug_mod = None
     def dprint(msg, force=False):
         return
+
+def _is_debug_enabled():
+    return bool(_debug_mod and getattr(_debug_mod, "DEBUG_MODE", False))
 
 # ===================================================
 # 🎯 2026 VERIFIED OFFSETS (อัปเดตล่าสุด)
@@ -207,6 +212,9 @@ FORCED_VIEW_PROFILE = None
 UNIT_FILTER_CACHE = {}
 VELOCITY_SPEC_CACHE = {}
 VELOCITY_LOG_CACHE = {}
+_PINCE_SEGMENT_CACHE: Dict[Tuple[int, int], int] = {}
+_AIR_VEC3_OFFSET_CACHE: Dict[int, int] = {}
+_GLOBAL_AIR_VEC3_LAST_OFF: int = 0
 
 PLAYABLE_AIR_TAGS = {
     "exp_fighter",
@@ -284,8 +292,12 @@ def register_cache_reset_hook(hook):
 def reset_runtime_caches(clear_view=False, scanner=None):
     global LAST_CGAME_PTR, LAST_VIEW_MATRIX, LAST_VIEW_PROJECTION_MODE
     global _LAST_IMPACT_RAW, _LAST_IMPACT_CHANGE_TIME, _LAST_MY_POS_FOR_CCIP
+    global _GLOBAL_AIR_VEC3_LAST_OFF
     UNIT_KIND_CACHE.clear()
     UNIT_FILTER_CACHE.clear()
+    VELOCITY_SPEC_CACHE.clear()
+    _AIR_VEC3_OFFSET_CACHE.clear()
+    _GLOBAL_AIR_VEC3_LAST_OFF = 0
     _BBOX_FALLBACK_LOGGED.clear()
     _LAST_IMPACT_RAW = None
     _LAST_IMPACT_CHANGE_TIME = 0.0
@@ -617,6 +629,8 @@ def _iter_velocity_specs(profile_name):
 
 
 def _throttled_velocity_log(key, msg, interval=2.0):
+    if not _is_debug_enabled():
+        return
     now = time.time()
     last_t = VELOCITY_LOG_CACHE.get(key, 0.0)
     if (now - last_t) < interval:
@@ -626,6 +640,12 @@ def _throttled_velocity_log(key, msg, interval=2.0):
 
 
 def _debug_velocity_failure(reason, u_ptr, spec, raw_ptr=None, base_ptr=None, data=None, decoded=None):
+    if not _is_debug_enabled():
+        return
+    now = time.time()
+    log_key = ("fail", u_ptr, spec["label"], reason)
+    if (now - VELOCITY_LOG_CACHE.get(log_key, 0.0)) < 3.0:
+        return
     decoded_str = "None"
     if decoded is not None:
         decoded_str = f"({decoded[0]:.4f}, {decoded[1]:.4f}, {decoded[2]:.4f})"
@@ -633,7 +653,7 @@ def _debug_velocity_failure(reason, u_ptr, spec, raw_ptr=None, base_ptr=None, da
     data_hex = _format_bytes_hex(data, spec["size"])
     base_ptr_str = hex(base_ptr) if isinstance(base_ptr, int) and base_ptr > 0 else str(base_ptr)
     _throttled_velocity_log(
-        ("fail", u_ptr, spec["label"], reason),
+        log_key,
         "VEL READ FAIL"
         f" | type={spec['label']}"
         f" | unit={hex(u_ptr)}"
@@ -854,7 +874,7 @@ def _score_cgame_live(scanner, cgame_ptr):
                     u_ptr = struct.unpack_from("<Q", ptr_data, i * 8)[0]
                     if is_valid_ptr(u_ptr):
                         pos = get_unit_pos(scanner, u_ptr)
-                        if pos and not _is_zero_unit_pos(scanner, u_ptr):
+                        if pos and (abs(pos[0]) >= 0.01 or abs(pos[1]) >= 0.01 or abs(pos[2]) >= 0.01):
                             valid_units += 1
                 if valid_units:
                     total_units += valid_units
@@ -952,6 +972,17 @@ def get_cgame_base(scanner, base_addr):
         return LAST_CGAME_PTR
     return 0
 
+
+def get_cgame_base_fast(scanner, base_addr, hint_cgame=0):
+    """Fast 1-syscall check for unchanged CGame pointer, falling back to full scan on change."""
+    global LAST_CGAME_PTR
+    expected = hint_cgame if is_valid_ptr(hint_cgame) else LAST_CGAME_PTR
+    if is_valid_ptr(expected):
+        cur = _read_ptr(scanner, base_addr + MANAGER_OFFSET)
+        if cur == expected:
+            return cur
+    return get_cgame_base(scanner, base_addr)
+
 def get_view_matrix(scanner, cgame_base):
     global LAST_VIEW_MATRIX, LAST_VIEW_PROJECTION_MODE
     if cgame_base == 0:
@@ -1014,6 +1045,20 @@ def get_view_matrix(scanner, cgame_base):
                 return values
 
     return LAST_VIEW_MATRIX
+
+def get_unit_pos_and_rot(scanner, u_ptr):
+    """Read unit position (pos) and 3x3 rotation matrix (rot), coalesced when contiguous."""
+    if u_ptr == 0:
+        return None, None
+    if OFF_UNIT_X - OFF_UNIT_ROTATION == 0x24:
+        pose_data = scanner.read_mem(u_ptr + OFF_UNIT_ROTATION, 48)
+        if pose_data and len(pose_data) >= 48:
+            vals = struct.unpack("<12f", pose_data[:48])
+            rot = vals[:9]
+            val1, val2, val3 = vals[9], vals[10], vals[11]
+            pos = (val1, val2, val3) if (math.isfinite(val1) and math.isfinite(val2) and math.isfinite(val3)) else None
+            return pos, rot
+    return get_unit_pos(scanner, u_ptr), get_unit_rotation(scanner, u_ptr)
 
 def get_unit_pos(scanner, u_ptr):
     if u_ptr == 0: return None
@@ -1198,23 +1243,28 @@ def get_local_axes_from_rotation(R, is_air=False):
     az = normalize(az)
 
     return ax, ay, az
-def world_to_screen(matrix, pos_x, pos_y, pos_z, screen_width, screen_height):
+def world_to_screen(matrix, pos_x, pos_y, pos_z, screen_width, screen_height, validate_matrix=False):
     try:
-        if not matrix or any(not math.isfinite(v) for v in matrix):
+        if not matrix:
+            return None
+        if validate_matrix and any(not math.isfinite(v) for v in matrix):
             return None
 
+        m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15 = matrix
+
         # 🎯 สมการ W2S มาตรฐานของ Dagor Engine (Row-Major)
-        w = (pos_x * matrix[3]) + (pos_y * matrix[7]) + (pos_z * matrix[11]) + matrix[15]
+        w = (pos_x * m3) + (pos_y * m7) + (pos_z * m11) + m15
         
         # ถ้ายูนิตอยู่หลังกล้องหรือใกล้ระนาบกล้องเกินไป (Near-plane clipping < 0.10m) ให้ตัดทิ้ง
         if w < 0.10 or not math.isfinite(w): 
             return None
         
-        clip_x = (pos_x * matrix[0]) + (pos_y * matrix[4]) + (pos_z * matrix[8]) + matrix[12]
-        clip_y = (pos_x * matrix[1]) + (pos_y * matrix[5]) + (pos_z * matrix[9]) + matrix[13]
+        clip_x = (pos_x * m0) + (pos_y * m4) + (pos_z * m8) + m12
+        clip_y = (pos_x * m1) + (pos_y * m5) + (pos_z * m9) + m13
         
-        ndc_x = clip_x / w
-        ndc_y = clip_y / w
+        inv_w = 1.0 / w
+        ndc_x = clip_x * inv_w
+        ndc_y = clip_y * inv_w
         
         # แปลงเป็นพิกัดหน้าจอ
         screen_x = (screen_width * 0.5) * (1.0 + ndc_x)
@@ -1344,113 +1394,151 @@ def get_unit_bone_trees(scanner, u_ptr):
     """
     if not u_ptr or not scanner:
         return 0, 0
-    for dm_off in (0x1090, 0x1098):
-        dm_cont = _read_ptr(scanner, u_ptr + dm_off)
-        if is_valid_ptr(dm_cont):
-            tb = _read_ptr(scanner, dm_cont + 0x80)
-            ta = _read_ptr(scanner, dm_cont + 0x88)
-            if is_valid_ptr(tb) and is_valid_ptr(ta):
-                return tb, ta
-    tb = _read_ptr(scanner, u_ptr + 0x208)
-    ta = _read_ptr(scanner, u_ptr + 0x250)
-    if is_valid_ptr(tb) and is_valid_ptr(ta):
-        return tb, ta
+    dm_raw = scanner.read_mem(u_ptr + 0x1090, 16)
+    if dm_raw and len(dm_raw) >= 16:
+        dm0, dm1 = struct.unpack("<QQ", dm_raw[:16])
+        for dm_cont in (dm0, dm1):
+            if is_valid_ptr(dm_cont):
+                tree_raw = scanner.read_mem(dm_cont + 0x80, 16)
+                if tree_raw and len(tree_raw) >= 16:
+                    tb, ta = struct.unpack("<QQ", tree_raw[:16])
+                    if is_valid_ptr(tb) and is_valid_ptr(ta):
+                        return tb, ta
+    legacy_raw = scanner.read_mem(u_ptr + 0x208, 0x50)
+    if legacy_raw and len(legacy_raw) >= 0x50:
+        tb = struct.unpack_from("<Q", legacy_raw, 0)[0]
+        ta = struct.unpack_from("<Q", legacy_raw, 0x48)[0]
+        if is_valid_ptr(tb) and is_valid_ptr(ta):
+            return tb, ta
     return 0, 0
 
 
-def get_weapon_barrel(scanner, u_ptr, unit_pos, unit_rot_matrix, should_log=False):
+def _read_barrel_endpoints(scanner, anim_wtm, breech_idx, muzzle_idx, is_launcher, unit_pos, unit_rot_matrix):
+    """Read animated breech & muzzle matrices and transform barrel segment to world space."""
+    b_bytes = scanner.read_mem(anim_wtm + breech_idx * 64, 64)
+    m_bytes = b_bytes if breech_idx == muzzle_idx else scanner.read_mem(anim_wtm + muzzle_idx * 64, 64)
+    if not (b_bytes and m_bytes and len(b_bytes) == 64 and len(m_bytes) == 64):
+        return None
+    bx, by, bz = struct.unpack_from("<fff", b_bytes, 0x30)
+    mx, my, mz = struct.unpack_from("<fff", m_bytes, 0x30)
+    fx, fy, fz = struct.unpack_from("<fff", m_bytes, 0x00)
+    if not (math.isfinite(bx) and math.isfinite(mx) and abs(bx) < 50.0 and abs(mx) < 50.0):
+        return None
+    if is_launcher:
+        mx = bx + fx * 4.0
+        my = by + fy * 4.0
+        mz = bz + fz * 4.0
+    else:
+        barrel_len = math.sqrt((mx - bx)**2 + (my - by)**2 + (mz - bz)**2)
+        if breech_idx == muzzle_idx or barrel_len < 0.5:
+            bx, by, bz = mx - fx * 2.5, my - fy * 2.5, mz - fz * 2.5
+    r0, r1, r2, r3, r4, r5, r6, r7, r8 = unit_rot_matrix
+    ux, uy, uz = unit_pos
+    start_w = (bx * r0 + by * r3 + bz * r6 + ux,
+               bx * r1 + by * r4 + bz * r7 + uy,
+               bx * r2 + by * r5 + bz * r8 + uz)
+    end_w = (mx * r0 + my * r3 + mz * r6 + ux,
+             mx * r1 + my * r4 + mz * r7 + uy,
+             mx * r2 + my * r5 + mz * r8 + uz)
+    return start_w, end_w
+
+
+def get_weapon_barrel(scanner, u_ptr, unit_pos, unit_rot_matrix, should_log=False, info_ptr=None, model_key=None):
     if u_ptr == 0: return None
     if not hasattr(scanner, "bone_cache"): scanner.bone_cache = {}
     if not hasattr(scanner, "model_barrel_cache"): scanner.model_barrel_cache = {}
 
-    def to_world(lx, ly, lz):
-        return (lx*unit_rot_matrix[0] + ly*unit_rot_matrix[3] + lz*unit_rot_matrix[6] + unit_pos[0],
-                lx*unit_rot_matrix[1] + ly*unit_rot_matrix[4] + lz*unit_rot_matrix[7] + unit_pos[1],
-                lx*unit_rot_matrix[2] + ly*unit_rot_matrix[5] + lz*unit_rot_matrix[8] + unit_pos[2])
-
     try:
-        current_info_ptr = _read_ptr(scanner, u_ptr + OFF_UNIT_INFO) if OFF_UNIT_INFO else 0
-        model_key = _get_unit_model_name(scanner, u_ptr, current_info_ptr) if current_info_ptr else None
+        current_info_ptr = info_ptr if info_ptr is not None else (_read_ptr(scanner, u_ptr + OFF_UNIT_INFO) if OFF_UNIT_INFO else 0)
 
         with _BARREL_CACHE_LOCK:
-            # 1. ตรวจสอบ bone_cache ก่อน (Per-Unit Cache)
-            if u_ptr in scanner.bone_cache:
-                cache = scanner.bone_cache[u_ptr]
-                if cache.get('no_barrel'):
-                    if (time.time() - cache.get('failed_at', 0)) > 5.0 or (cache.get('model_key') and model_key and cache.get('model_key') != model_key):
-                        del scanner.bone_cache[u_ptr]
-                    else:
-                        return None
-                else:
-                    if (cache.get('model_key') and model_key and cache.get('model_key') != model_key) or \
-                       (cache.get('info_ptr') and current_info_ptr and cache.get('info_ptr') != current_info_ptr and not model_key):
-                        del scanner.bone_cache[u_ptr]
-                    else:
-                        _tb, ta = get_unit_bone_trees(scanner, u_ptr)
-                        if not is_valid_ptr(ta):
-                            del scanner.bone_cache[u_ptr]
-                        else:
-                            anim_wtm = ta + 0x30
-                            breech_idx = cache.get('breech_idx', -1)
-                            muzzle_idx = cache.get('muzzle_idx', -1)
-                            is_launcher = cache.get('is_launcher', False)
-                            if breech_idx != -1 and muzzle_idx != -1:
-                                b_bytes = scanner.read_mem(anim_wtm + breech_idx * 64, 64)
-                                m_bytes = scanner.read_mem(anim_wtm + muzzle_idx * 64, 64)
-                                if b_bytes and m_bytes and len(b_bytes) == 64 and len(m_bytes) == 64:
-                                    bx, by, bz = struct.unpack_from("<fff", b_bytes, 0x30)
-                                    mx, my, mz = struct.unpack_from("<fff", m_bytes, 0x30)
-                                    fx, fy, fz = struct.unpack_from("<fff", m_bytes, 0x00)
-                                    if math.isfinite(bx) and math.isfinite(mx) and abs(bx) < 50.0 and abs(mx) < 50.0:
-                                        cache['fail_count'] = 0
-                                        cache['anim_wtm_ptr'] = anim_wtm
-                                        if is_launcher:
-                                            mx = bx + fx * 4.0
-                                            my = by + fy * 4.0
-                                            mz = bz + fz * 4.0
-                                        else:
-                                            barrel_len = math.sqrt((mx - bx)**2 + (my - by)**2 + (mz - bz)**2)
-                                            if breech_idx == muzzle_idx or barrel_len < 0.5:
-                                                bx, by, bz = mx - fx * 2.5, my - fy * 2.5, mz - fz * 2.5
-                                        return to_world(bx, by, bz), to_world(mx, my, mz)
-                                cache['fail_count'] = int(cache.get('fail_count', 0) or 0) + 1
-                                if cache['fail_count'] >= 5:
-                                    del scanner.bone_cache[u_ptr]
+            raw_cache = scanner.bone_cache.get(u_ptr)
+            cache = dict(raw_cache) if raw_cache else None
 
-            # 2. ตรวจสอบ model_barrel_cache (Per-Vehicle Model Unique Key)
-            cache_key = model_key or current_info_ptr
-            cached_model = scanner.model_barrel_cache.get(cache_key) if cache_key else None
-            if cached_model:
-                breech_idx, muzzle_idx = cached_model[0], cached_model[1]
-                is_launcher = cached_model[2] if len(cached_model) > 2 else False
-                _tb, ta = get_unit_bone_trees(scanner, u_ptr)
-                if is_valid_ptr(ta):
-                    anim_wtm = ta + 0x30
-                    b_bytes = scanner.read_mem(anim_wtm + breech_idx * 64, 64)
-                    m_bytes = scanner.read_mem(anim_wtm + muzzle_idx * 64, 64)
-                    if b_bytes and m_bytes and len(b_bytes) == 64 and len(m_bytes) == 64:
-                        bx, by, bz = struct.unpack_from("<fff", b_bytes, 0x30)
-                        mx, my, mz = struct.unpack_from("<fff", m_bytes, 0x30)
-                        fx, fy, fz = struct.unpack_from("<fff", m_bytes, 0x00)
-                        if math.isfinite(bx) and math.isfinite(mx) and abs(bx) < 50.0 and abs(mx) < 50.0:
-                            scanner.bone_cache[u_ptr] = {
-                                "breech_idx": breech_idx,
-                                "muzzle_idx": muzzle_idx,
-                                "is_launcher": is_launcher,
-                                "anim_wtm_ptr": anim_wtm,
-                                "info_ptr": current_info_ptr,
-                                "model_key": model_key,
-                                "fail_count": 0,
-                            }
-                            if is_launcher:
-                                mx = bx + fx * 4.0
-                                my = by + fy * 4.0
-                                mz = bz + fz * 4.0
-                            else:
-                                barrel_len = math.sqrt((mx - bx)**2 + (my - by)**2 + (mz - bz)**2)
-                                if breech_idx == muzzle_idx or barrel_len < 0.5:
-                                    bx, by, bz = mx - fx * 2.5, my - fy * 2.5, mz - fz * 2.5
-                            return to_world(bx, by, bz), to_world(mx, my, mz)
+        # 1. ตรวจสอบ bone_cache ก่อน (Per-Unit Cache, Lock-free I/O!)
+        if cache:
+            info_changed = bool(cache.get('info_ptr') and current_info_ptr and cache.get('info_ptr') != current_info_ptr)
+            if cache.get('no_barrel'):
+                if not info_changed and (time.time() - cache.get('failed_at', 0)) <= 12.0:
+                    return None
+                if model_key is None and current_info_ptr:
+                    model_key = _get_unit_model_name(scanner, u_ptr, current_info_ptr)
+                if (time.time() - cache.get('failed_at', 0)) > 12.0 or (cache.get('model_key') and model_key and cache.get('model_key') != model_key) or info_changed:
+                    with _BARREL_CACHE_LOCK:
+                        scanner.bone_cache.pop(u_ptr, None)
+                else:
+                    return None
+            else:
+                if info_changed and model_key is None and current_info_ptr:
+                    model_key = _get_unit_model_name(scanner, u_ptr, current_info_ptr)
+                model_changed = bool(
+                    (cache.get('model_key') and model_key and cache.get('model_key') != model_key) or
+                    (info_changed and not model_key)
+                )
+                if model_changed:
+                    with _BARREL_CACHE_LOCK:
+                        scanner.bone_cache.pop(u_ptr, None)
+                else:
+                    _tb, ta = get_unit_bone_trees(scanner, u_ptr)
+                    if not is_valid_ptr(ta):
+                        with _BARREL_CACHE_LOCK:
+                            scanner.bone_cache.pop(u_ptr, None)
+                    else:
+                        anim_wtm = ta + 0x30
+                        breech_idx = cache.get('breech_idx', -1)
+                        muzzle_idx = cache.get('muzzle_idx', -1)
+                        is_launcher = cache.get('is_launcher', False)
+                        if breech_idx != -1 and muzzle_idx != -1:
+                            res = _read_barrel_endpoints(
+                                scanner, anim_wtm, breech_idx, muzzle_idx,
+                                is_launcher, unit_pos, unit_rot_matrix
+                            )
+                            if res is not None:
+                                with _BARREL_CACHE_LOCK:
+                                    c_entry = scanner.bone_cache.get(u_ptr)
+                                    if c_entry is not None:
+                                        c_entry['fail_count'] = 0
+                                        c_entry['anim_wtm_ptr'] = anim_wtm
+                                return res
+                            with _BARREL_CACHE_LOCK:
+                                c_entry = scanner.bone_cache.get(u_ptr)
+                                if c_entry is not None:
+                                    fc = int(c_entry.get('fail_count', 0) or 0) + 1
+                                    c_entry['fail_count'] = fc
+                                    if fc >= 5:
+                                        scanner.bone_cache.pop(u_ptr, None)
+
+        if model_key is None and current_info_ptr:
+            model_key = _get_unit_model_name(scanner, u_ptr, current_info_ptr)
+
+        # 2. ตรวจสอบ model_barrel_cache (Per-Vehicle Model Unique Key)
+        cache_key = model_key or current_info_ptr
+        cached_model = None
+        if cache_key:
+            with _BARREL_CACHE_LOCK:
+                cached_model = scanner.model_barrel_cache.get(cache_key)
+        if cached_model:
+            breech_idx, muzzle_idx = cached_model[0], cached_model[1]
+            is_launcher = cached_model[2] if len(cached_model) > 2 else False
+            _tb, ta = get_unit_bone_trees(scanner, u_ptr)
+            if is_valid_ptr(ta):
+                anim_wtm = ta + 0x30
+                res = _read_barrel_endpoints(
+                    scanner, anim_wtm, breech_idx, muzzle_idx,
+                    is_launcher, unit_pos, unit_rot_matrix
+                )
+                if res is not None:
+                    with _BARREL_CACHE_LOCK:
+                        scanner.bone_cache[u_ptr] = {
+                            "breech_idx": breech_idx,
+                            "muzzle_idx": muzzle_idx,
+                            "is_launcher": is_launcher,
+                            "anim_wtm_ptr": anim_wtm,
+                            "info_ptr": current_info_ptr,
+                            "model_key": model_key,
+                            "fail_count": 0,
+                        }
+                    return res
 
         # 3. Geometric Scan บน Dagor GeomNodeTree (Bind Pose vs Animated Pose)
         t208, t250 = get_unit_bone_trees(scanner, u_ptr)
@@ -1573,22 +1661,12 @@ def get_weapon_barrel(scanner, u_ptr, unit_pos, unit_rot_matrix, should_log=Fals
                                 "fail_count": 0,
                             }
 
-                        b_bytes = scanner.read_mem(anim_wtm + breech_idx * 64, 64)
-                        m_bytes = scanner.read_mem(anim_wtm + muzzle_idx * 64, 64)
-                        if b_bytes and m_bytes and len(b_bytes) == 64 and len(m_bytes) == 64:
-                            bx, by, bz = struct.unpack_from("<fff", b_bytes, 0x30)
-                            mx, my, mz = struct.unpack_from("<fff", m_bytes, 0x30)
-                            fx, fy, fz = struct.unpack_from("<fff", m_bytes, 0x00)
-                            if math.isfinite(bx) and math.isfinite(mx) and abs(bx) < 50.0 and abs(mx) < 50.0:
-                                if is_launcher:
-                                    mx = bx + fx * 4.0
-                                    my = by + fy * 4.0
-                                    mz = bz + fz * 4.0
-                                else:
-                                    barrel_len = math.sqrt((mx - bx)**2 + (my - by)**2 + (mz - bz)**2)
-                                    if breech_idx == muzzle_idx or barrel_len < 0.5:
-                                        bx, by, bz = mx - fx * 2.5, my - fy * 2.5, mz - fz * 2.5
-                                return to_world(bx, by, bz), to_world(mx, my, mz)
+                        res = _read_barrel_endpoints(
+                            scanner, anim_wtm, breech_idx, muzzle_idx,
+                            is_launcher, unit_pos, unit_rot_matrix
+                        )
+                        if res is not None:
+                            return res
 
         # 4. Fallback (Safe Dagor GeomNodeTree String Search บน t250)
         if is_valid_ptr(t250):
@@ -1631,26 +1709,25 @@ def get_weapon_barrel(scanner, u_ptr, unit_pos, unit_rot_matrix, should_log=Fals
 
                     if best_idx != -1:
                         anim_wtm = t250 + 0x30
-                        matrix_data = scanner.read_mem(anim_wtm + best_idx * 64, 64)
-                        if matrix_data and len(matrix_data) == 64:
-                            fx, fy, fz = struct.unpack_from("<fff", matrix_data, 0x00)
-                            bx, by, bz = struct.unpack_from("<fff", matrix_data, 0x30)
-                            if math.isfinite(bx) and math.isfinite(fx):
-                                with _BARREL_CACHE_LOCK:
-                                    cache_key = model_key or current_info_ptr
-                                    if cache_key:
-                                        scanner.model_barrel_cache[cache_key] = (best_idx, best_idx, False)
-                                    scanner.bone_cache[u_ptr] = {
-                                        "breech_idx": best_idx,
-                                        "muzzle_idx": best_idx,
-                                        "is_launcher": False,
-                                        "anim_wtm_ptr": anim_wtm,
-                                        "info_ptr": current_info_ptr,
-                                        "model_key": model_key,
-                                        "fail_count": 0,
-                                    }
-                                length = 4.0
-                                return to_world(bx, by, bz), to_world(bx + fx * length, by + fy * length, bz + fz * length)
+                        res = _read_barrel_endpoints(
+                            scanner, anim_wtm, best_idx, best_idx,
+                            False, unit_pos, unit_rot_matrix
+                        )
+                        if res is not None:
+                            with _BARREL_CACHE_LOCK:
+                                cache_key = model_key or current_info_ptr
+                                if cache_key:
+                                    scanner.model_barrel_cache[cache_key] = (best_idx, best_idx, False)
+                                scanner.bone_cache[u_ptr] = {
+                                    "breech_idx": best_idx,
+                                    "muzzle_idx": best_idx,
+                                    "is_launcher": False,
+                                    "anim_wtm_ptr": anim_wtm,
+                                    "info_ptr": current_info_ptr,
+                                    "model_key": model_key,
+                                    "fail_count": 0,
+                                }
+                            return res
 
         with _BARREL_CACHE_LOCK:
             scanner.bone_cache[u_ptr] = {
@@ -2038,7 +2115,7 @@ def get_unit_detailed_dna(scanner, u_ptr):
 # ==========================================
 # Velocity Helpers
 # ==========================================
-def get_air_velocity_detailed(scanner, u_ptr):
+def get_air_velocity_detailed(scanner, u_ptr, collect_all_raw=False):
     """
     ดึงข้อมูล Air Velocity โดยใช้เฉพาะ Single Authority Movement Pointer:
     🚀 Universal High-Tick (44-60 Hz): OFF_AIR_HIGH_TICK_MOVEMENT (0x24C0)
@@ -2048,6 +2125,7 @@ def get_air_velocity_detailed(scanner, u_ptr):
     
     คืนค่า: ((vx, vy, vz), info_dict)
     """
+    global _GLOBAL_AIR_VEC3_LAST_OFF
     info = {
         "source": "none",
         "move_off": 0,
@@ -2064,12 +2142,13 @@ def get_air_velocity_detailed(scanner, u_ptr):
         if move_raw and len(move_raw) == 8:
             m_ptr = struct.unpack("<Q", move_raw)[0]
             if is_valid_ptr(m_ptr):
-                # 0. บันทึก Position Buffer 0x01A8
-                pos_raw = scanner.read_mem(m_ptr + OFF_AIR_HIGH_TICK_POS_BUF, 12)
-                if pos_raw and len(pos_raw) == 12:
-                    px, py, pz = struct.unpack("<fff", pos_raw)
-                    if all(math.isfinite(x) for x in (px, py, pz)):
-                        info["all_raw"]["0x24C0_0x01A8"] = (px, py, pz)
+                if collect_all_raw:
+                    # 0. บันทึก Position Buffer 0x01A8 (diagnostic only)
+                    pos_raw = scanner.read_mem(m_ptr + OFF_AIR_HIGH_TICK_POS_BUF, 12)
+                    if pos_raw and len(pos_raw) == 12:
+                        px, py, pz = struct.unpack("<fff", pos_raw)
+                        if all(math.isfinite(x) for x in (px, py, pz)):
+                            info["all_raw"]["0x24C0_0x01A8"] = (px, py, pz)
 
                 # 1. อ่าน AirSpeed Scalar Float จาก 0x0E90 (ความถี่สูงสุด ~44 - 48 Hz)
                 speed_scalar = 0.0
@@ -2078,27 +2157,40 @@ def get_air_velocity_detailed(scanner, u_ptr):
                     s_val = struct.unpack("<f", raw_speed)[0]
                     if math.isfinite(s_val) and 0.0 < abs(s_val) < 2500.0:
                         speed_scalar = abs(s_val)
-                        info["all_raw"]["0x24C0_0x0E90"] = (speed_scalar, 0.0, 0.0)
+                        if collect_all_raw:
+                            info["all_raw"]["0x24C0_0x0E90"] = (speed_scalar, 0.0, 0.0)
 
-                # 2. ค้นหา Candidate World 3D Velocity Vector ที่ตรงกับสเกลาร์ 0x0E90 ที่สุด
+                # 2. Order candidate offsets with cached unit/global match first to cut 9 syscalls -> 1
+                cached_off = _AIR_VEC3_OFFSET_CACHE.get(u_ptr) or _GLOBAL_AIR_VEC3_LAST_OFF
+                if speed_scalar > 0.1 or collect_all_raw:
+                    if cached_off and cached_off in OFF_AIR_HIGH_TICK_VEC3_CANDS:
+                        cand_list = (cached_off,) + tuple(o for o in OFF_AIR_HIGH_TICK_VEC3_CANDS if o != cached_off)
+                    else:
+                        cand_list = OFF_AIR_HIGH_TICK_VEC3_CANDS
+                else:
+                    # Parked / zero-airspeed aircraft: avoid probing 9 offsets every frame
+                    first_off = cached_off if (cached_off in OFF_AIR_HIGH_TICK_VEC3_CANDS) else OFF_AIR_HIGH_TICK_VEC3
+                    cand_list = (first_off,) if first_off == OFF_AIR_HIGH_TICK_VEC3 else (first_off, OFF_AIR_HIGH_TICK_VEC3)
+
                 v_3d = None
                 v3_found_off = 0
                 best_diff = 999999.0
-                for v_cand_off in OFF_AIR_HIGH_TICK_VEC3_CANDS:
+                for v_cand_off in cand_list:
                     v_3d_raw = scanner.read_mem(m_ptr + v_cand_off, 12)
                     if v_3d_raw and len(v_3d_raw) == 12:
                         v3x, v3y, v3z = struct.unpack("<fff", v_3d_raw)
-                        if all(math.isfinite(x) and abs(x) < 2500.0 for x in (v3x, v3y, v3z)):
+                        if (math.isfinite(v3x) and math.isfinite(v3y) and math.isfinite(v3z)
+                                and abs(v3x) < 2500.0 and abs(v3y) < 2500.0 and abs(v3z) < 2500.0):
                             mag = math.sqrt(v3x**2 + v3y**2 + v3z**2)
-                            info["all_raw"][f"0x24C0_0x{v_cand_off:04X}"] = (v3x, v3y, v3z)
+                            if collect_all_raw:
+                                info["all_raw"][f"0x24C0_0x{v_cand_off:04X}"] = (v3x, v3y, v3z)
                             if mag > 0.05:
                                 diff = abs(mag - speed_scalar) if speed_scalar > 0.1 else abs(mag)
                                 if diff < best_diff:
                                     best_diff = diff
                                     v_3d = (v3x, v3y, v3z)
                                     v3_found_off = v_cand_off
-                                    # หากตรงกับสเกลาร์ 0x0E90 แทบสนิท (< 0.05 m/s) ให้เลือกทันที
-                                    if diff < 0.05:
+                                    if diff < 0.05 or (speed_scalar > 1.0 and v_cand_off == cached_off and diff <= max(2.0, speed_scalar * 0.05)):
                                         break
 
                 # หากเวกเตอร์จาก 0x24C0 คลาดเคลื่อนเกินเกณฑ์ ให้ตัดทิ้งเพื่อเปิดทางให้ Fallback
@@ -2107,6 +2199,11 @@ def get_air_velocity_detailed(scanner, u_ptr):
 
                 # 3. รวมเวกเตอร์ทิศทาง 3 มิติเข้ากับขนาดความเร็ว High-Tick 0x0E90
                 if v_3d is not None:
+                    if speed_scalar > 1.0 and v3_found_off:
+                        if len(_AIR_VEC3_OFFSET_CACHE) > 512:
+                            _AIR_VEC3_OFFSET_CACHE.clear()
+                        _AIR_VEC3_OFFSET_CACHE[u_ptr] = v3_found_off
+                        _GLOBAL_AIR_VEC3_LAST_OFF = v3_found_off
                     v3x, v3y, v3z = v_3d
                     mag = math.sqrt(v3x**2 + v3y**2 + v3z**2)
                     if speed_scalar > 0.1 and mag > 0.01:
@@ -2200,9 +2297,12 @@ def get_ground_velocity(scanner, u_ptr):
                 vel_raw = scanner.read_mem(mov_ptr + OFF_GROUND_VEL, 24)
                 if vel_raw and len(vel_raw) == 24:
                     vx, vy, vz = struct.unpack("<ddd", vel_raw)
-                    if all(math.isfinite(v) for v in (vx, vy, vz)) and all(abs(v) < 500.0 for v in (vx, vy, vz)):
+                    if (math.isfinite(vx) and math.isfinite(vy) and math.isfinite(vz)
+                            and abs(vx) < 500.0 and abs(vy) < 500.0 and abs(vz) < 500.0):
                         return (vx, vy, vz)
-        return _read_velocity_by_profile(scanner, u_ptr, "ground")
+        if VELOCITY_PROFILES["ground"]["fallbacks"] or _is_debug_enabled():
+            return _read_velocity_by_profile(scanner, u_ptr, "ground")
+        return (0.0, 0.0, 0.0)
     except Exception as e:
         dprint(f"VEL READ EXCEPTION | unit={hex(u_ptr)} | type=GROUND | error={e}", force=False)
         return (0.0, 0.0, 0.0)
@@ -2376,16 +2476,29 @@ def get_bullet_speed(scanner, cgame_base):
         return 0.0
 
 def get_pince_segment(pid, segment_idx=4):
+    cache_key = (int(pid), int(segment_idx))
+    cached = _PINCE_SEGMENT_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
     segments = []
     try:
         with open(f"/proc/{pid}/maps", "r") as f:
             for line in f:
                 parts = line.strip().split()
-                if len(parts) >= 6 and 'aces' in parts[-1] and not '.so' in parts[-1]:
+                if len(parts) >= 6 and 'aces' in parts[-1] and '.so' not in parts[-1]:
                     start_addr = int(parts[0].split('-')[0], 16)
-                    if start_addr not in segments: segments.append(start_addr)
-        if len(segments) > segment_idx: return segments[segment_idx]
-        elif segments: return segments[-1]
+                    if start_addr not in segments:
+                        segments.append(start_addr)
+        res = 0
+        if len(segments) > segment_idx:
+            res = segments[segment_idx]
+        elif segments:
+            res = segments[-1]
+        if res:
+            if len(_PINCE_SEGMENT_CACHE) > 16:
+                _PINCE_SEGMENT_CACHE.clear()
+            _PINCE_SEGMENT_CACHE[cache_key] = res
+        return res
     except Exception as e:
         print("get_bullet_speed: ", e)
     return 0

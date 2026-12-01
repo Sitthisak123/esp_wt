@@ -26,10 +26,12 @@ from src.utils.scanner import MemoryScanner
 import src.utils.mul as mul
 from src.utils.mul import (
     get_cgame_base,
+    get_cgame_base_fast,
     get_view_matrix,
     get_all_units,
     get_local_team,
     get_unit_pos,
+    get_unit_pos_and_rot,
     get_unit_status,
     get_unit_id,
     get_unit_filter_profile,
@@ -325,7 +327,7 @@ class DataPumpWorker(QThread):
             return snap
 
         # --- 1. CGame Base ---
-        cgame_base = get_cgame_base(self.scanner, self.base_address)
+        cgame_base = get_cgame_base_fast(self.scanner, self.base_address, hint_cgame=self.last_cgame_base)
         if cgame_base == 0:
             self.profile_cache.clear()
             self.active_targets.clear()
@@ -755,8 +757,10 @@ class DataPumpWorker(QThread):
                 cached_bbox = cached_prof.get("bbox") if cached_prof else None
                 if cached_bbox:
                     bmin, bmax, dyn_src = cached_bbox
-                    rot = get_unit_rotation(self.scanner, u_ptr)
-                    t_snap.box_data = (pos, bmin, bmax, rot) if rot else None
+                    live_box_pos, rot = get_unit_pos_and_rot(self.scanner, u_ptr)
+                    box_pos = live_box_pos or pos
+                    t_snap.pos = box_pos
+                    t_snap.box_data = (box_pos, bmin, bmax, rot) if rot else None
                     t_snap.dynamic_box_source = dyn_src
                     t_snap.bmin = bmin
                     t_snap.bmax = bmax
@@ -798,6 +802,7 @@ class DataPumpWorker(QThread):
                         self.scanner, u_ptr,
                         t_snap.pos, rot_for_barrel,
                         should_log=False,
+                        info_ptr=info_ptr_now,
                     )
                 except Exception:
                     pass
