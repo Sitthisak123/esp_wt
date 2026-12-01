@@ -733,15 +733,7 @@ def _looks_like_view_matrix(matrix_data):
         values = struct.unpack("<16f", matrix_data[:64])
     except Exception:
         return False
-    if not all(math.isfinite(v) for v in values):
-        return False
-    if any(abs(v) > 1e9 for v in values):
-        return False
-    non_zero = sum(1 for v in values if abs(v) > 1e-6)
-    if non_zero < 8:
-        return False
-    dir_len_sq = values[3]**2 + values[7]**2 + values[11]**2
-    return 0.5 < dir_len_sq < 2.0
+    return mul.is_valid_view_matrix_values(values)
 
 def _handle_fallback(name, current_val):
     if current_val == 0:
@@ -1262,7 +1254,7 @@ def init_dynamic_offsets(scanner, base_address):
     # ---------------------------------------------------------
     # 🎯 Phase 5b: ค้นหา Projectile Table (OFF_PROJ_LIST)
     # ---------------------------------------------------------
-    cand_proj_off = getattr(mul, "OFF_PROJ_LIST", 0xadf9598)
+    cand_proj_off = getattr(mul, "OFF_PROJ_LIST", 0xae17978)
     test_tbl = mul._read_ptr(scanner, base_address + cand_proj_off)
     proj_ok = False
     if mul.is_valid_ptr(test_tbl):
@@ -1302,9 +1294,14 @@ def init_dynamic_offsets(scanner, base_address):
         if found_proj_off:
             mul.OFF_PROJ_LIST = found_proj_off
             print(f"  [+] 🎉 DYNAMIC BINGO! OFF_PROJ_LIST = {hex(mul.OFF_PROJ_LIST)}")
+            if mul.OFF_ECS_MANAGER:
+                _write_ecs_persistence(mul.OFF_ECS_MANAGER, "scanner_dynamic_discovery", "scanner", 0.98)
         else:
-            mul.OFF_PROJ_LIST = 0xadf9598
+            mul.OFF_PROJ_LIST = 0xae17978
             print(f"  [!] ⚠️ ใช้ค่า Default สำหรับ Projectile Table: {hex(mul.OFF_PROJ_LIST)}")
+    elif ecs_persistence and int(ecs_persistence.get("proj_list_off", 0) or 0) != int(mul.OFF_PROJ_LIST):
+        if mul.OFF_ECS_MANAGER:
+            _write_ecs_persistence(mul.OFF_ECS_MANAGER, "scanner_proj_sync", "scanner", 0.98)
 
     # 5️⃣ หา OFF_AIR_VEL (0x318)
     # 🧬 DNA: 0F 10 ?? 18 03 00 00 0F 10 ?? 24 03 00 00 (จาก 025effcb)
@@ -1366,11 +1363,11 @@ def init_dynamic_offsets(scanner, base_address):
             mul.OFF_CAMERA_PTR = top_cam
             print(f"  [+] ✅ DNA MATCH! CAMERA_PTR = {hex(mul.OFF_CAMERA_PTR)}")
         else:
-            mul.OFF_CAMERA_PTR = 0x660
+            mul.OFF_CAMERA_PTR = 0x670
             print(f"  [+] ✅ DNA FOUND: {hex(top_cam)} | Fallback CAMERA_PTR = {hex(mul.OFF_CAMERA_PTR)}")
     else:
-        mul.OFF_CAMERA_PTR = 0x660
-        print(f"  [!] ⚠️ DNA ไม่ตรง! ใช้ค่า Fallback: 0x660")
+        mul.OFF_CAMERA_PTR = 0x670
+        print(f"  [!] ⚠️ DNA ไม่ตรง! ใช้ค่า Fallback: 0x670")
     
     dna_pattern = "41 88 B4 14 ?? ?? ?? ?? 41 88 B4 14 ?? ?? ?? ??"
     chains = scanner.find_matrix_chain(dna_pattern)
@@ -1413,8 +1410,8 @@ def init_dynamic_offsets(scanner, base_address):
                     visual_valid = True
 
     if not visual_valid and target_cgame_ptr:
-        # Dynamic Auto-Scan: ค้นหากล้องและเมทริกซ์จาก CGame candidate
-        cam_offsets_to_try = [0x660, 0x670, 0x668, 0x6f8, 0x708, 0x640, 0x648, 0x698, 0x6b8, 0x6c0, 0x5d8]
+        # Dynamic Auto-Scan: ค้นหากล้องและเมทริกซ์จาก CGame candidate (ให้ความสำคัญกับ Linux 0x670/0x1d8 ก่อน)
+        cam_offsets_to_try = [0x670, 0x660, 0x668, 0x6f8, 0x708, 0x640, 0x648, 0x698, 0x6b8, 0x6c0, 0x5d8]
         mat_offsets_to_try = [0x1d8, 0x1c0, 0x1a0, 0x120, 0x198, 0x118]
         found_visual = False
         for c_off in cam_offsets_to_try:

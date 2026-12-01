@@ -372,6 +372,8 @@ MISSILE_VEL_EMA_ALPHA           = 0.45                   # EMA smoothing factor 
 # 🚨 MISSILE DETECTION & ALERT CONFIG
 MISSILE_ALERT_ONLY_GUIDED       = True          # แจ้งเตือนภัยคุกคาม (HUD Warning / Flashing Border / Auto CM) เฉพาะขีปนาวุธนำวิถี (has guided) เท่านั้น
 MISSILE_ESP_ONLY_GUIDED         = False         # กรองการแสดงผลบนจอ: True = แสดงเฉพาะขีปนาวุธนำวิถี (ซ่อนจรวด unguided ทั่วไป)
+ENABLE_SACLOS_SHOOTER_AIM_CHECK = True          # SACLOS/SAM: ใช้มุมลำกล้อง/แท่นยิงผู้ยิงเช็คว่ากำลังเล็งมาที่เราหรือไม่
+SACLOS_SHOOTER_AIM_THRESHOLD_DEG = 15.0         # กรวยมุมเล็ง (องศา) ของผู้ยิงที่ถือว่าเล็งเรา (~12-15° เผื่อ Lead ดักหน้าเครื่องบินไว)
 
 # ============================================================
 # 🛡️ AUTOMATIC COUNTERMEASURE (FLARE / CHAFF) SYSTEM CONFIG
@@ -1645,7 +1647,7 @@ def _get_dynamic_my_geometry(scanner, cgame_base, my_unit, my_box_data):
             float(bmax[1] - bmin[1]),
             float(bmax[2] - bmin[2]),
         )
-        camera_ptr_raw = scanner.read_mem(cgame_base + OFF_CAMERA_PTR, 8)
+        camera_ptr_raw = scanner.read_mem(cgame_base + mul.OFF_CAMERA_PTR, 8)
         if not camera_ptr_raw or len(camera_ptr_raw) != 8:
             return None
         camera_ptr = struct.unpack("<Q", camera_ptr_raw)[0]
@@ -2709,6 +2711,85 @@ def is_ground_threat(barrel_base, barrel_tip, target_pos):
     yaw_angle = math.degrees(math.acos(max(-1.0, min(1.0, (bx*tx + bz*tz) / (len_b_2d * dist_2d)))))
     pitch_diff = math.degrees(math.atan2(by, len_b_2d)) - math.degrees(math.atan2(ty, dist_2d))
     return yaw_angle <= .3 and -2.0 <= pitch_diff <= 6
+
+
+def _is_saclos_missile(weapon_name: str, weapon_profile: str = "") -> bool:
+    """Return True if the missile uses SACLOS / optical beam-riding command guidance."""
+    prof = (weapon_profile or "").upper()
+    if prof == "SACLOS":
+        return True
+    if prof in ("IR", "ARH", "SARH", "ROCKET", "BOMB", "BALLISTIC"):
+        return False
+    w = (weapon_name or "").lower()
+    if any(k in w for k in ("strela", "stinger", "igla", "mistral")):
+        return False
+    return _is_sam_weapon_name(w)
+
+
+def _is_fixed_vertical_launcher(barrel_base, barrel_tip, target_pos) -> bool:
+    """Return True if barrel vector is degenerate or a fixed zenith-pointing VLS tube."""
+    dx = barrel_tip[0] - barrel_base[0]
+    dy = barrel_tip[1] - barrel_base[1]
+    dz = barrel_tip[2] - barrel_base[2]
+    len_b = math.sqrt(dx * dx + dy * dy + dz * dz)
+    if len_b < 0.001:
+        return True
+    if (dy / len_b) > 0.96:
+        tx = target_pos[0] - barrel_base[0]
+        ty = target_pos[1] - barrel_base[1]
+        tz = target_pos[2] - barrel_base[2]
+        len_t = math.sqrt(tx * tx + ty * ty + tz * tz)
+        if len_t > 0.001 and (ty / len_t) < 0.75:
+            return True
+    return False
+
+
+def evaluate_saclos_sam_threat(
+    has_guidance: bool,
+    is_guided_to_other: bool,
+    is_heading_to_me: bool,
+    is_saclos: bool,
+    shooter_barrel,
+    my_pos,
+    dist: float,
+    speed: float,
+    dot: float,
+    closing_speed: float,
+    cos_angle: float,
+    aim_threshold_deg: float = SACLOS_SHOOTER_AIM_THRESHOLD_DEG,
+    enable_shooter_aim_check: bool = ENABLE_SACLOS_SHOOTER_AIM_CHECK,
+):
+    """Evaluate (is_sam_guided_me, shooter_aiming_me) for SACLOS / SAM threats.
+
+    When shooter barrel geometry is valid for a SACLOS weapon, shooter aiming within
+    `aim_threshold_deg` of `my_pos` triggers threat early on active closing missiles, while
+    clearly off-axis aiming suppresses false alarms except close head-on terminal threats.
+    Unavailable/unstreamed or zenith-vertical shooter barrels fall back to `is_heading_to_me`.
+    """
+    if (not has_guidance) or is_guided_to_other:
+        return False, False
+
+    if (
+        not enable_shooter_aim_check
+        or not is_saclos
+        or not shooter_barrel
+        or not my_pos
+        or _is_fixed_vertical_launcher(shooter_barrel[0], shooter_barrel[1], my_pos)
+    ):
+        return bool(is_heading_to_me), False
+
+    shooter_aiming_me = is_aiming_at(
+        shooter_barrel[0],
+        shooter_barrel[1],
+        my_pos,
+        threshold_degrees=aim_threshold_deg,
+    )
+    if shooter_aiming_me:
+        approaching = (dist > 0.0 and dot > 0.0 and speed > 20.0 and closing_speed > 5.0 and cos_angle > 0.15)
+        return bool(approaching or is_heading_to_me), True
+
+    terminal_collision = bool(is_heading_to_me and dist < 1200.0 and cos_angle > 0.88 and closing_speed > 50.0)
+    return terminal_collision, False
 
 
 def _read_ptr_fast(scanner, addr):
@@ -3947,6 +4028,7 @@ class ESPOverlay(QOpenGLWidget):
         # 🕒 ECS Select State Auto-Hide: แสดงสถานะ ECS Select State บนหน้าจอ 3 วินาทีแรกเมื่อทำงานสำเร็จ แล้วซ่อนอัตโนมัติ
         self.ecs_work_start_time = None
         self.ecs_status_display_duration = 3.0  # seconds
+        self._saclos_shooter_barrel_cache = {}
 
 
     def _clear_match_state(self):
@@ -4002,6 +4084,8 @@ class ESPOverlay(QOpenGLWidget):
         reset_ballistic_cache()
         if hasattr(self, 'ballistic_zero_cache'):
             self.ballistic_zero_cache.clear()
+        if hasattr(self, '_saclos_shooter_barrel_cache'):
+            self._saclos_shooter_barrel_cache.clear()
         self.current_gun_info = classify_weapon_caliber(0.0, 0.0)
         self.ecs_work_start_time = None
         reset_runtime_caches(clear_view=True)
@@ -4242,6 +4326,58 @@ class ESPOverlay(QOpenGLWidget):
                 keyboard.release(key_target)
             except Exception:
                 pass
+
+    def _get_saclos_shooter_barrel(
+        self,
+        owner_u: int,
+        owner_is_air: bool,
+        unit_barrel_by_ptr: dict,
+        target_snapshot_map: dict,
+        snapshot,
+        curr_t: float,
+    ):
+        """Return shooter barrel (base, tip) for active SACLOS ground shooters, or None."""
+        if not owner_u or owner_is_air:
+            return None
+        if snapshot and hasattr(snapshot, 'unit_is_air_by_ptr') and snapshot.unit_is_air_by_ptr.get(owner_u):
+            return None
+        if owner_u in unit_barrel_by_ptr:
+            return unit_barrel_by_ptr[owner_u]
+        # DataPumpWorker already attempted barrel extraction off-thread for units in target_snapshot_map
+        if owner_u in target_snapshot_map:
+            return None
+        if not is_valid_ptr(owner_u):
+            return None
+
+        cache = getattr(self, '_saclos_shooter_barrel_cache', None)
+        if cache is None:
+            cache = {}
+            self._saclos_shooter_barrel_cache = cache
+
+        cached = cache.get(owner_u)
+        if cached is not None:
+            prev_t, prev_barrel = cached
+            ttl = 0.030 if prev_barrel is not None else 0.250
+            if (curr_t - prev_t) < ttl:
+                if prev_barrel is not None:
+                    unit_barrel_by_ptr[owner_u] = prev_barrel
+                return prev_barrel
+
+        b_data = None
+        try:
+            u_pos, u_rot = get_unit_pos_and_rot(self.scanner, owner_u)
+            if u_pos and u_rot:
+                b_data = get_weapon_barrel(self.scanner, owner_u, u_pos, u_rot, should_log=False)
+        except Exception:
+            b_data = None
+
+        if len(cache) > 32:
+            cache = {k: v for k, v in cache.items() if (curr_t - v[0]) <= 2.0}
+            self._saclos_shooter_barrel_cache = cache
+        cache[owner_u] = (curr_t, b_data)
+        if b_data is not None:
+            unit_barrel_by_ptr[owner_u] = b_data
+        return b_data
 
     def resolve_unit_by_id(self, target_id: int):
         """
@@ -5644,6 +5780,7 @@ class ESPOverlay(QOpenGLWidget):
             pre_vel_map = {}
             center_screen_map = {}
             projected_box_map = {}
+            unit_barrel_by_ptr = {}
             offscreen_ground_skip_ptrs = set()
             select_fire_origin = my_ground_shot_origin if my_ground_shot_origin else my_pos
             ground_vel_range_cap = (leadmark_range_limit + 250.0) if leadmark_range_limit > 0.0 else 0.0
@@ -5678,6 +5815,18 @@ class ESPOverlay(QOpenGLWidget):
                     dist_to_me = math.sqrt(dx * dx + dy * dy + dz * dz)
 
                 t_snap = target_snapshot_map.get(u_ptr)
+                if (not is_air_target) and t_snap and getattr(t_snap, 'barrel_data', None):
+                    b_snap = t_snap.barrel_data
+                    if pos and t_snap.pos and pos != t_snap.pos:
+                        dx_b = pos[0] - t_snap.pos[0]
+                        dy_b = pos[1] - t_snap.pos[1]
+                        dz_b = pos[2] - t_snap.pos[2]
+                        unit_barrel_by_ptr[u_ptr] = (
+                            (b_snap[0][0] + dx_b, b_snap[0][1] + dy_b, b_snap[0][2] + dz_b),
+                            (b_snap[1][0] + dx_b, b_snap[1][1] + dy_b, b_snap[1][2] + dz_b),
+                        )
+                    else:
+                        unit_barrel_by_ptr[u_ptr] = b_snap
                 cw = pos[0] * m3 + pos[1] * m7 + pos[2] * m11 + m15
                 if cw >= 0.10 and math.isfinite(cw):
                     inv_cw = 1.0 / cw
@@ -5975,19 +6124,11 @@ class ESPOverlay(QOpenGLWidget):
                     
                     # 💥 เพิ่มตัวแปรสำหรับวาดเส้นปืน (Barrel) และแจ้งเตือนภัยคุกคาม
                     barrel_base_2d = None
-                    barrel_data = None
-                    if t_snap:
-                        barrel_data = t_snap.barrel_data
-                        if barrel_data and pos and t_snap.pos and pos != t_snap.pos:
-                            dx_b = pos[0] - t_snap.pos[0]
-                            dy_b = pos[1] - t_snap.pos[1]
-                            dz_b = pos[2] - t_snap.pos[2]
-                            barrel_data = (
-                                (barrel_data[0][0] + dx_b, barrel_data[0][1] + dy_b, barrel_data[0][2] + dz_b),
-                                (barrel_data[1][0] + dx_b, barrel_data[1][1] + dy_b, barrel_data[1][2] + dz_b),
-                            )
-                    elif target_rot and (not is_air_target):
+                    barrel_data = unit_barrel_by_ptr.get(u_ptr)
+                    if barrel_data is None and (not t_snap) and target_rot and (not is_air_target):
                         barrel_data = get_weapon_barrel(self.scanner, u_ptr, pos, target_rot, should_log=False)
+                        if barrel_data:
+                            unit_barrel_by_ptr[u_ptr] = barrel_data
                         
                     has_valid_box = False
                     avg_x, avg_y, min_y = 0, 0, 0
@@ -8594,6 +8735,7 @@ class ESPOverlay(QOpenGLWidget):
                                 tr['missed_scans'] = 0
                                 tr['missile'] = m
                                 tr['owner_unit'] = owner_unit
+                                tr['owner_is_air'] = bool(owner_is_air)
                                 tr['weapon_name'] = m.name
                                 tr['weapon_profile'] = getattr(m, 'profile', '')
                                 if owner_name:
@@ -8644,6 +8786,7 @@ class ESPOverlay(QOpenGLWidget):
                                     'is_owner_me_verified': is_verified_me,
                                     'is_friendly_missile': is_friendly,
                                     'owner_unit': owner_unit,
+                                    'owner_is_air': bool(owner_is_air),
                                     'shooter_name': owner_name,
                                     'weapon_name': m.name,
                                     'weapon_profile': getattr(m, 'profile', ''),
@@ -8774,19 +8917,23 @@ class ESPOverlay(QOpenGLWidget):
                             is_heading_to_me = False
                             time_to_impact = 999.0
                             closing_speed = 0.0
+                            dot = 0.0
+                            cos_angle = 0.0
                             if dist > 0:
                                 dx = my_pos[0] - smooth_pos[0]
                                 dy = my_pos[1] - smooth_pos[1]
                                 dz = my_pos[2] - smooth_pos[2]
                                 dot = vel[0]*dx + vel[1]*dy + vel[2]*dz
                                 closing_speed = dot / dist
-                                # ต้องเคลื่อนที่เข้าหาเรา และมีความเร็วเข้าหา (closing speed) > 30 m/s
-                                if dot > 0 and speed > 20.0 and closing_speed > 30.0:
-                                    cos_angle = dot / (speed * dist)
-                                    # มุมพุ่งเข้าหาตรงๆ (>0.7) หรือเข้าหาในระยะใกล้ 1.5km (>0.3)
-                                    if cos_angle > 0.7 or (dist < 1500 and cos_angle > 0.3):
-                                        is_heading_to_me = True
+                                if speed > 0.001:
+                                    cos_angle = max(-1.0, min(1.0, dot / (speed * dist)))
+                                if dot > 0 and speed > 20.0 and closing_speed > 5.0:
                                     time_to_impact = dist / max(closing_speed, speed)
+                                    # ต้องเคลื่อนที่เข้าหาเรา และมีความเร็วเข้าหา (closing speed) > 30 m/s
+                                    if closing_speed > 30.0:
+                                        # มุมพุ่งเข้าหาตรงๆ (>0.7) หรือเข้าหาในระยะใกล้ 1.5km (>0.3)
+                                        if cos_angle > 0.7 or (dist < 1500 and cos_angle > 0.3):
+                                            is_heading_to_me = True
 
                             # 🚫 กรองข้ามขีปนาวุธที่เราเป็นคนยิง (100% ปลอดภัยต่อตัวเราเอง ไม่ใช่ภัยคุกคาม)
                             if tr.get('is_my_missile') or tr.get('is_owner_me_verified'):
@@ -8825,11 +8972,34 @@ class ESPOverlay(QOpenGLWidget):
                                 m_trk != 0 and m_trk != 255 and
                                 (m.is_tracking or m.is_locked or m_trk == 1 or (_is_sam_weapon_name(m.name) and m.guidance_ptr and is_valid_ptr(m.guidance_ptr)))
                             )
-                            is_sam_guided_me = bool(
-                                has_guidance and
-                                not is_guided_to_other and
-                                is_heading_to_me
+                            m_profile = getattr(m, 'profile', '') or tr.get('weapon_profile', '')
+                            is_saclos = _is_saclos_missile(m.name, m_profile)
+                            shooter_barrel = None
+                            if ENABLE_SACLOS_SHOOTER_AIM_CHECK and has_guidance and (not is_guided_to_other) and (not is_exact_locked_me) and is_saclos:
+                                owner_u = tr.get('owner_unit', 0) or ((m.owner & ~1) if m.owner else 0)
+                                shooter_barrel = self._get_saclos_shooter_barrel(
+                                    owner_u,
+                                    bool(tr.get('owner_is_air', False)),
+                                    unit_barrel_by_ptr,
+                                    target_snapshot_map,
+                                    snapshot,
+                                    curr_t,
+                                )
+
+                            is_sam_guided_me, shooter_aiming_me = evaluate_saclos_sam_threat(
+                                has_guidance=has_guidance,
+                                is_guided_to_other=is_guided_to_other,
+                                is_heading_to_me=is_heading_to_me,
+                                is_saclos=is_saclos,
+                                shooter_barrel=shooter_barrel,
+                                my_pos=my_pos,
+                                dist=dist,
+                                speed=speed,
+                                dot=dot,
+                                closing_speed=closing_speed,
+                                cos_angle=cos_angle,
                             )
+                            tr['shooter_aiming_me'] = shooter_aiming_me
 
                             is_guided_to_me = bool(is_exact_locked_me or is_sam_guided_me)
 
@@ -9009,8 +9179,9 @@ class ESPOverlay(QOpenGLWidget):
                                 t_str = f"🚨 [100% LOCKED YOU] {dist_label}"
                             elif is_guided_me:
                                 if m.target_id in (0, 65280) or _is_sam_weapon_name(m.name) or not has_real_other_tgt:
-                                    label = f"🚨 [SAM / BEAM-RIDER AT YOU!] {short_name}{by_str} ({dist_label} {speed_label})"
-                                    t_str = f"🚨 [SAM AT YOU] {dist_label}"
+                                    aim_tag = " [AIMING YOU]" if tr.get('shooter_aiming_me') else ""
+                                    label = f"🚨 [SAM / BEAM-RIDER AT YOU!]{aim_tag} {short_name}{by_str} ({dist_label} {speed_label})"
+                                    t_str = f"🚨 [SAM{' AIMING' if tr.get('shooter_aiming_me') else ''} AT YOU] {dist_label}"
                                 else:
                                     label = f"⚠️ [LOCKED ON YOU!] {short_name}{by_str} ({dist_label} {speed_label})"
                                     t_str = f"⚠️ [LOCKED YOU] {dist_label}"
@@ -9350,6 +9521,7 @@ class ESPOverlay(QOpenGLWidget):
                                     "threat_level": t_level,
                                     "profile": getattr(m, 'profile', '') or tr.get('weapon_profile', ''),
                                     "shooter_name": tr.get('shooter_name', ''),
+                                    "shooter_aiming_me": bool(tr.get('shooter_aiming_me', False)),
                                     "target_name": tr.get('tracked_tgt_name', ''),
                                 })
 

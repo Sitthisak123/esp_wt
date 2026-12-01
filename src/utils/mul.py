@@ -22,12 +22,12 @@ def _is_debug_enabled():
 # 🎯 2026 VERIFIED OFFSETS (อัปเดตล่าสุด)
 # ===================================================
 GHIDRA_BASE         = 0x400000
-DAT_MANAGER         = 0xb02b1c0
-MANAGER_OFFSET      = 0xac2b1c0
-MANAGER_CANDIDATE_OFFSETS = [0xac2b1c0, 0xac2b1a8, 0xac28160, 0xac27160]
-DAT_CONTROLLED_UNIT = 0xb02d508
-DAT_BALLISTIC       = 0xb0a2100
-BALLISTIC_OFFSET    = 0xaca2100
+DAT_MANAGER         = 0xb23ea80
+MANAGER_OFFSET      = 0xae3ea80
+MANAGER_CANDIDATE_OFFSETS = [0xae3ea80, 0xae358a0, 0xac2b1c0, 0xac2b1a8]
+DAT_CONTROLLED_UNIT = 0xb240e28
+DAT_BALLISTIC       = 0xb289260
+BALLISTIC_OFFSET    = 0xae89260
 
 OFF_CAMERA_PTR      = 0x670
 OFF_VIEW_MATRIX     = 0x1D8
@@ -85,21 +85,21 @@ OFF_MY_AIR_MOVEMENT = 0x0D48      # My air movement pointer (Updated 2026-09: 0x
 OFF_MY_AIR_OMEGA    = 0x0098      # 🌪️ My air angular velocity: DOUBLE vec3 at move_ptr + 0x0098 (Updated 2026-09)
 
 # 🚀 Missile/Rocket Projectile & ECS Offsets (confirmed 2026-11 patch)
-OFF_PROJ_LIST       = 0xadf9598   # base + this → pointer to active projectile table (Tab<Projectile>, updated Nov 2026)
-OFF_ECS_MANAGER     = 0x8e46120   # base + this → ECS manager ptr (confirmed active Nov 2026 patch)
-OFF_ECS_NODE_TABLE  = 0x180       # manager + this → node_table ptr (+8 bytes shift in Nov 2026 patch)
-OFF_ECS_CLASS_TABLE = 0x7f0       # manager + this → class_table ptr (confirmed active Nov 2026 patch)
+OFF_PROJ_LIST       = 0xae17978   # base + this → pointer to active projectile table (Tab<Projectile>, updated Dec 2026)
+OFF_ECS_MANAGER     = 0x8e60280   # base + this → ECS manager ptr (updated Dec 2026)
+OFF_ECS_NODE_TABLE  = 0x180       # manager + this → node_table ptr (+8 bytes shift)
+OFF_ECS_CLASS_TABLE = 0x7f0       # manager + this → class_table ptr
 OFF_RKT_ENTITY_ID   = 0x40        # rocket + this → entity id (u32)
 OFF_RKT_OWNER       = 0x50        # rocket + this → owner unit pointer (u_ptr | 1)
 OFF_RKT_STATE       = 0x94        # rocket + this → state byte
 OFF_RKT_POS         = 0x23c       # rocket + this → Vec3 position
 OFF_RKT_VEL         = 0x258       # rocket + this → Vec3 velocity
 OFF_RKT_DETONATED   = 0x420       # rocket + this → detonation/impact flag (0 = flying, non-zero = detonated)
-OFF_RKT_PHASE       = 0x4c0       # rocket + this → projectile phase (3 = in-flight, 6 = terminated/impacted)
+OFF_RKT_PHASE       = 0x4e8       # rocket + this → projectile phase (3 = in-flight, 6 = terminated/impacted, +0x28 shift Dec 2026)
 OFF_RKT_PHASE_ALT   = 0x44        # rocket + this → alt projectile phase (3 = in-flight, 6 = terminated/impacted)
-OFF_RKT_GUIDANCE    = 0x688       # rocket + this → guidance struct ptr (+8 shift from 0x680 alongside 0x718)
-OFF_RKT_ALIVE       = 0x6d0       # rocket + this → is_alive (updated from 0x6c0)
-OFF_RKT_PROPS       = 0x718       # rocket + this → props ptr (name at +0x10 / +0x28, updated Nov 2026)
+OFF_RKT_GUIDANCE    = 0x6b0       # rocket + this → guidance struct ptr (+0x28 shift from 0x688 Dec 2026)
+OFF_RKT_ALIVE       = 0x6f8       # rocket + this → is_alive (+0x28 shift from 0x6d0 Dec 2026)
+OFF_RKT_PROPS       = 0x740       # rocket + this → props ptr (+0x28 shift from 0x718 Dec 2026)
 OFF_GUID_LOCKED     = 0x4C        # guidance + this → isLocked byte (updated from 0x50)
 OFF_GUID_TRACKING   = 0x4D        # guidance + this → isTracking byte (updated from 0x51)
 OFF_GUID_TARGET_ID  = 0x84        # guidance + this → target unit id (i16) (updated from 0x8C)
@@ -916,7 +916,7 @@ def get_cgame_base(scanner, base_addr):
         live_score, total_units = _score_cgame_live(scanner, cgame_ptr)
         matrix_ok = False
         cam_offsets = [OFF_CAMERA_PTR]
-        for c_off in (0x660, 0x670, 0x668, 0x6f8, 0x708):
+        for c_off in (0x670, 0x660, 0x668, 0x6f8, 0x708):
             if c_off not in cam_offsets:
                 cam_offsets.append(c_off)
         matrix_offsets = [OFF_VIEW_MATRIX]
@@ -940,9 +940,7 @@ def get_cgame_base(scanner, base_addr):
                     if not matrix_data or len(matrix_data) < 64:
                         continue
                     values = struct.unpack("<16f", matrix_data[:64])
-                    non_zero = sum(1 for v in values if math.isfinite(v) and abs(v) > 1e-6)
-                    dir_sq = values[3]**2 + values[7]**2 + values[11]**2
-                    if non_zero >= 8 and 0.5 < dir_sq < 2.0 and all(math.isfinite(v) and abs(v) <= 1e9 for v in values):
+                    if is_valid_view_matrix_values(values):
                         matrix_ok = True
                         break
                 if matrix_ok:
@@ -983,23 +981,43 @@ def get_cgame_base_fast(scanner, base_addr, hint_cgame=0):
             return cur
     return get_cgame_base(scanner, base_addr)
 
+def is_valid_view_matrix_values(values):
+    """Validate 16 floats of a 4x4 Dagor view-projection matrix using rotation-invariant column basis & orthogonality."""
+    if not values or len(values) != 16:
+        return False
+    if not all(math.isfinite(v) for v in values):
+        return False
+    if any(abs(v) > 1e9 for v in values):
+        return False
+    non_zero = sum(1 for v in values if abs(v) > 1e-6)
+    if non_zero < 6:
+        return False
+    c0x, c1x, _c2x, c3x = values[0], values[1], values[2], values[3]
+    c0y, c1y, _c2y, c3y = values[4], values[5], values[6], values[7]
+    c0z, c1z, _c2z, c3z = values[8], values[9], values[10], values[11]
+    col0_sq = c0x * c0x + c0y * c0y + c0z * c0z
+    col1_sq = c1x * c1x + c1y * c1y + c1z * c1z
+    dir_sq = c3x * c3x + c3y * c3y + c3z * c3z
+    if col0_sq < 0.10 or col1_sq < 0.10 or not (0.80 < dir_sq < 1.20):
+        return False
+    # Columns c0 (Right*sx), c1 (Up*sy), and c3 (Forward) remain mutually orthogonal at every 3D camera angle.
+    dot03 = c0x * c3x + c0y * c3y + c0z * c3z
+    dot13 = c1x * c3x + c1y * c3y + c1z * c3z
+    dot01 = c0x * c1x + c0y * c1y + c0z * c1z
+    if (dot03 * dot03) > 0.01 * col0_sq * dir_sq:
+        return False
+    if (dot13 * dot13) > 0.01 * col1_sq * dir_sq:
+        return False
+    if (dot01 * dot01) > 0.01 * col0_sq * col1_sq:
+        return False
+    row3_sq = values[12]**2 + values[13]**2 + values[14]**2 + values[15]**2
+    return row3_sq > 1e-4
+
+
 def get_view_matrix(scanner, cgame_base):
     global LAST_VIEW_MATRIX, LAST_VIEW_PROJECTION_MODE
     if cgame_base == 0:
         return LAST_VIEW_MATRIX
-
-    def _matrix_ok(values):
-        if len(values) != 16:
-            return False
-        if not all(math.isfinite(v) for v in values):
-            return False
-        if any(abs(v) > 1e9 for v in values):
-            return False
-        non_zero = sum(1 for v in values if abs(v) > 1e-6)
-        if non_zero < 8:
-            return False
-        dir_sq = values[3]**2 + values[7]**2 + values[11]**2
-        return 0.5 < dir_sq < 2.0
 
     if FORCED_VIEW_PROFILE:
         camera_ptr = _read_ptr(scanner, cgame_base + FORCED_VIEW_PROFILE["camera_off"])
@@ -1007,13 +1025,13 @@ def get_view_matrix(scanner, cgame_base):
             matrix_data = scanner.read_mem(camera_ptr + FORCED_VIEW_PROFILE["matrix_off"], 64)
             if matrix_data and len(matrix_data) >= 64:
                 values = struct.unpack("<16f", matrix_data[:64])
-                if _matrix_ok(values):
+                if is_valid_view_matrix_values(values):
                     LAST_VIEW_MATRIX = values
                     LAST_VIEW_PROJECTION_MODE = FORCED_VIEW_PROFILE["mode"]
                     return values
 
     cam_offsets = [OFF_CAMERA_PTR]
-    for c_off in (0x660, 0x670, 0x668, 0x6f8, 0x708):
+    for c_off in (0x670, 0x660, 0x668, 0x6f8, 0x708):
         if c_off not in cam_offsets:
             cam_offsets.append(c_off)
 
@@ -1022,26 +1040,32 @@ def get_view_matrix(scanner, cgame_base):
         if m_off not in matrix_offsets:
             matrix_offsets.append(m_off)
 
+    def _try_cam_ptr(cam_ptr):
+        global LAST_VIEW_MATRIX, LAST_VIEW_PROJECTION_MODE
+        for matrix_off in matrix_offsets:
+            matrix_data = scanner.read_mem(cam_ptr + matrix_off, 64)
+            if not matrix_data or len(matrix_data) < 64:
+                continue
+            values = struct.unpack("<16f", matrix_data)
+            if is_valid_view_matrix_values(values):
+                LAST_VIEW_MATRIX = values
+                LAST_VIEW_PROJECTION_MODE = None
+                return values
+        return None
+
     for cam_off in cam_offsets:
         camera_ptr = _read_ptr(scanner, cgame_base + cam_off)
         if not is_valid_ptr(camera_ptr):
             continue
 
-        camera_candidates = [camera_ptr]
+        values = _try_cam_ptr(camera_ptr)
+        if values is not None:
+            return values
+
         nested_ptr = _read_ptr(scanner, camera_ptr)
         if is_valid_ptr(nested_ptr):
-            camera_candidates.append(nested_ptr)
-
-        for cam_ptr in camera_candidates:
-            for matrix_off in matrix_offsets:
-                matrix_data = scanner.read_mem(cam_ptr + matrix_off, 64)
-                if not matrix_data or len(matrix_data) < 64:
-                    continue
-                values = struct.unpack("<16f", matrix_data)
-                if not _matrix_ok(values):
-                    continue
-                LAST_VIEW_MATRIX = values
-                LAST_VIEW_PROJECTION_MODE = None
+            values = _try_cam_ptr(nested_ptr)
+            if values is not None:
                 return values
 
     return LAST_VIEW_MATRIX

@@ -23,10 +23,10 @@ except Exception:
 # ====================================================================
 # Rocket Struct Offsets (confirmed 2026-11 patch)
 # ====================================================================
-OFF_ECS_MANAGER    = getattr(mul, 'OFF_ECS_MANAGER', 0x8e46120)
+OFF_ECS_MANAGER    = getattr(mul, 'OFF_ECS_MANAGER', 0x8e60280)
 OFF_ECS_NODE_TABLE = getattr(mul, 'OFF_ECS_NODE_TABLE', 0x180)
 OFF_ECS_CLASS_TABLE= getattr(mul, 'OFF_ECS_CLASS_TABLE', 0x7f0)
-OFF_PROJ_LIST      = getattr(mul, 'OFF_PROJ_LIST', 0xadf9598)
+OFF_PROJ_LIST      = getattr(mul, 'OFF_PROJ_LIST', 0xae17978)
 
 OFF_RKT_ENTITY_ID  = getattr(mul, 'OFF_RKT_ENTITY_ID', 0x40)
 OFF_RKT_OWNER      = getattr(mul, 'OFF_RKT_OWNER', 0x50)
@@ -34,11 +34,21 @@ OFF_RKT_STATE      = getattr(mul, 'OFF_RKT_STATE', 0x94)
 OFF_RKT_POS        = getattr(mul, 'OFF_RKT_POS', 0x23c)
 OFF_RKT_VEL        = getattr(mul, 'OFF_RKT_VEL', 0x258)
 OFF_RKT_DETONATED  = getattr(mul, 'OFF_RKT_DETONATED', 0x420)   # Detonation/impact effect flag
-OFF_RKT_PHASE      = getattr(mul, 'OFF_RKT_PHASE', 0x4c0)       # Projectile phase (3 = in-flight, 6 = terminated)
+OFF_RKT_PHASE      = getattr(mul, 'OFF_RKT_PHASE', 0x4e8)       # Projectile phase (3 = in-flight, 6 = terminated)
 OFF_RKT_PHASE_ALT  = getattr(mul, 'OFF_RKT_PHASE_ALT', 0x44)        # Alt projectile phase (3 = in-flight, 6 = terminated)
-OFF_RKT_GUIDANCE   = getattr(mul, 'OFF_RKT_GUIDANCE', 0x688)
-OFF_RKT_ALIVE      = getattr(mul, 'OFF_RKT_ALIVE', 0x6d0)       # Entity active/alive flag
-OFF_RKT_PROPS      = getattr(mul, 'OFF_RKT_PROPS', 0x718)
+OFF_RKT_GUIDANCE   = getattr(mul, 'OFF_RKT_GUIDANCE', 0x6b0)
+OFF_RKT_ALIVE      = getattr(mul, 'OFF_RKT_ALIVE', 0x6f8)       # Entity active/alive flag
+OFF_RKT_PROPS      = getattr(mul, 'OFF_RKT_PROPS', 0x740)
+
+# Guidance & Props offset candidate tables (ordered newest Dec 2026 -> legacy)
+GUIDANCE_PTR_CANDIDATES = tuple(dict.fromkeys((
+    OFF_RKT_GUIDANCE, 0x6b0, 0x6b8, 0x6a8, 0x6c0, 0x6c8,
+    0x688, 0x680, 0x670, 0x698, 0x648, 0x638,
+)))
+PROPS_PTR_CANDIDATES = tuple(dict.fromkeys((
+    OFF_RKT_PROPS, 0x740, 0x748, 0x738, 0x730, 0x728, 0x720, 0x718,
+    0x710, 0x700, 0x6c8, 0x690, 0x6a0, 0x620,
+)))
 
 # Guidance struct internals
 OFF_GUID_LOCKED    = getattr(mul, 'OFF_GUID_LOCKED', 0x4C)
@@ -290,10 +300,10 @@ class MissileScanner:
         seen_ptrs = set()
         
         # 1. Primary: Projectile List (OFF_PROJ_LIST) - covers player missiles and active projectiles
-        proj_list_off = getattr(mul, "OFF_PROJ_LIST", 0xadf9598)
+        proj_list_off = getattr(mul, "OFF_PROJ_LIST", 0xae17978)
         table_ptr = _rp(scanner, base + proj_list_off)
         if not _is_valid_ptr(table_ptr):
-            for alt_proj_off in (0xadf9598, 0xac02ab8):
+            for alt_proj_off in (0xae17978, 0xadf9598, 0xac02ab8):
                 if alt_proj_off != proj_list_off:
                     t_cand = _rp(scanner, base + alt_proj_off)
                     if _is_valid_ptr(t_cand):
@@ -320,14 +330,14 @@ class MissileScanner:
                                 found_missiles.append(m)
         
         # 2. Complement: ECS Node Table - covers network/enemy missiles that may not be in proj_list
-        ecs_mgr_off = getattr(mul, "OFF_ECS_MANAGER", 0x8e46120)
+        ecs_mgr_off = getattr(mul, "OFF_ECS_MANAGER", 0x8e60280)
         ecs_node_off = getattr(mul, "OFF_ECS_NODE_TABLE", 0x180)
         
         mgr = _rp(scanner, base + ecs_mgr_off)
         node_t = _rp(scanner, mgr + ecs_node_off) if _is_valid_ptr(mgr) else 0
         if not _is_valid_ptr(node_t):
             # Fallback search candidate offsets if shifted or stale on rematch
-            for cand_off in (0x8e46120, 0x8cd5940, 0x8ccd918, 0x8cf8ba0, 0xb0e29b8, 0xb0e2b98):
+            for cand_off in (0x8e60280, 0x8e46120, 0x8cd5940, 0x8ccd918, 0x8cf8ba0, 0xb0e29b8, 0xb0e2b98):
                 test_m = _rp(scanner, base + cand_off)
                 if _is_valid_ptr(test_m):
                     for n_off in (ecs_node_off, 0x180, 0x178):
@@ -555,12 +565,12 @@ class MissileScanner:
         elif ptr in self._entity_id_cache:
             eid = self._entity_id_cache[ptr]
 
-        # Check guidance pointer candidates (0x688 confirmed Nov/Dec 2026 patch +8 shift, then legacy offsets)
+        # Check guidance pointer candidates (0x6b0 confirmed Dec 2026 +0x28 shift, then legacy offsets)
         guid = 0
-        for goff in (OFF_RKT_GUIDANCE, 0x688, 0x680, 0x670, 0x638, 0x648, 0x6c8, 0x698):
+        for goff in GUIDANCE_PTR_CANDIDATES:
             if len(header) >= goff + 8:
                 g_cand = struct.unpack_from("<Q", header, goff)[0]
-                if _is_valid_ptr(g_cand) and (g_cand & 7 == 0):
+                if _is_valid_ptr(g_cand) and (g_cand & 7 == 0) and g_cand not in (0x3f800000, 0xbf800000):
                     guid = g_cand
                     break
         
@@ -598,7 +608,7 @@ class MissileScanner:
             # 🛡️ Verify that entity still has valid weapon props before accepting cached name!
             # If props pointer is null/invalid, the weapon has detonated or been freed by the engine.
             has_valid_props = False
-            for poff in (0x718, OFF_RKT_PROPS, 0x720, 0x728, 0x710, 0x700, 0x6c8):
+            for poff in PROPS_PTR_CANDIDATES[:11]:
                 if len(header) >= poff + 8:
                     p_cand = struct.unpack_from("<Q", header, poff)[0]
                     if _is_valid_ptr(p_cand) and (p_cand & 7 == 0):
@@ -613,8 +623,8 @@ class MissileScanner:
                 return None
         else:
             name = ""
-            # Priority A: props / name containers (0x718 verified 2026-11, 0x720 Bomb, 0x728 Missile, 0x710, 0x700, 0x6c8)
-            for poff in (0x718, OFF_RKT_PROPS, 0x720, 0x728, 0x710, 0x700, 0x6c8, 0x690, 0x6a0, 0x620):
+            # Priority A: props / name containers (0x740 verified Dec 2026 +0x28 shift, then legacy offsets)
+            for poff in PROPS_PTR_CANDIDATES:
                 if len(header) >= poff + 8:
                     p_cand = struct.unpack_from("<Q", header, poff)[0]
                     if _is_valid_ptr(p_cand) and (p_cand & 7 == 0):

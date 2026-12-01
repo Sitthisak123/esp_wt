@@ -113,7 +113,7 @@ class RawECSScanner:
         seen_ptrs = set()
 
         # 1. Scan Proj List (up to 1024 slots)
-        proj_list_off = getattr(mul, "OFF_PROJ_LIST", 0xac02ab8)
+        proj_list_off = getattr(mul, "OFF_PROJ_LIST", 0xae17978)
         table_ptr = _rp(sc, base + proj_list_off)
         if mul.is_valid_ptr(table_ptr):
             cnt_cap = sc.read_mem(base + proj_list_off + 8, 8)
@@ -133,8 +133,8 @@ class RawECSScanner:
                                 raw_candidates.append(item)
 
         # 2. Scan ECS Node Table (entries 0..max_entries)
-        ecs_mgr_off = getattr(mul, "OFF_ECS_MANAGER", 0x8ccd918)
-        ecs_node_off = getattr(mul, "OFF_ECS_NODE_TABLE", 0x178)
+        ecs_mgr_off = getattr(mul, "OFF_ECS_MANAGER", 0x8e60280)
+        ecs_node_off = getattr(mul, "OFF_ECS_NODE_TABLE", 0x180)
         mgr = _rp(sc, base + ecs_mgr_off)
         node_t = _rp(sc, mgr + ecs_node_off) if mul.is_valid_ptr(mgr) else 0
 
@@ -184,7 +184,7 @@ class RawECSScanner:
         return raw_candidates
 
     def _parse_unfiltered_struct(self, sc, ptr: int, source_str: str, slot_idx: int, entry_idx: int = -1) -> Optional[Dict[str, Any]]:
-        header = sc.read_mem(ptr, 0x750)
+        header = sc.read_mem(ptr, 0x780)
         if not header or len(header) < 0x2c0:
             return None
 
@@ -202,7 +202,7 @@ class RawECSScanner:
         eid = struct.unpack_from("<I", header, eid_off)[0] if len(header) >= eid_off + 4 else 0
         if not eid and len(header) >= 0x34:
             eid = struct.unpack_from("<I", header, 0x30)[0]
-        phase_off = getattr(mul, 'OFF_RKT_PHASE', 0x4c0)
+        phase_off = getattr(mul, 'OFF_RKT_PHASE', 0x4e8)
         phase = struct.unpack_from("<I", header, phase_off)[0] if len(header) >= phase_off + 4 else 0
         det_off = getattr(mul, 'OFF_RKT_DETONATED', 0x420)
         detonated = struct.unpack_from("<I", header, det_off)[0] if len(header) >= det_off + 4 else 0
@@ -215,10 +215,10 @@ class RawECSScanner:
 
         # 3. Raw Guidance pointer & Seeker internals
         guid = 0
-        for goff in (getattr(mul, 'OFF_RKT_GUIDANCE', 0x688), 0x688, 0x680, 0x670, 0x638, 0x648, 0x6C8, 0x698):
+        for goff in (getattr(mul, 'OFF_RKT_GUIDANCE', 0x6b0), 0x6b0, 0x6b8, 0x6a8, 0x6c0, 0x6c8, 0x688, 0x680, 0x670, 0x638, 0x648, 0x698):
             if len(header) >= goff + 8:
                 g_cand = struct.unpack_from("<Q", header, goff)[0]
-                if mul.is_valid_ptr(g_cand) and (g_cand & 7 == 0):
+                if mul.is_valid_ptr(g_cand) and (g_cand & 7 == 0) and g_cand not in (0x3f800000, 0xbf800000):
                     guid = g_cand
                     break
 
@@ -239,7 +239,7 @@ class RawECSScanner:
         # 4. Raw Weapon Name String extraction
         found_wep = ""
         props_ptr = 0
-        for off in (getattr(mul, 'OFF_RKT_PROPS', 0x718), 0x718, 0x710, 0x700, 0x6c8, 0x690, 0x6a0):
+        for off in (getattr(mul, 'OFF_RKT_PROPS', 0x740), 0x740, 0x748, 0x738, 0x730, 0x728, 0x720, 0x718, 0x710, 0x700, 0x6c8, 0x690, 0x6a0):
             if len(header) >= off + 8:
                 prp = struct.unpack_from("<Q", header, off)[0]
                 if mul.is_valid_ptr(prp):
