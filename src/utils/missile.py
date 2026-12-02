@@ -12,6 +12,7 @@ Confirmed ECS Node Descriptor Structure (0x20 bytes):
 import struct
 import math
 import time
+import re
 
 import src.utils.mul as mul
 
@@ -105,23 +106,71 @@ COUNTERMEASURE_KEYWORDS = (
     "flares", "bol_pod", "anti_radar", "infrared_decoy",
 )
 
-WEAPON_NAME_KEYWORDS = (
-    "missile", "rocket", "aim", "sam", "agm", "aam",
-    "r_27", "r_73", "r_60", "r_77", "r_23", "r_24", "r_13", "r_3s", "r_40", "r_3r", "r_530",
-    "bomb", "fab", "ofab", "kab", "gbu", "betab", "mk_", "rbk",
-    "s_8", "s_5", "s_13", "s_24", "s_25", "hvar", "zuni", "hydra",
-    "ffar", "mighty", "mightymouse", "mighty_mouse", "sneb", "sc_", "sd_", "pc_", "an_m", "type_9", "wgr",
-    "torpedo", "atgm", "500lb", "1000lb", "250lb", "2000lb", "750lb",
-    "mk82", "mk83", "mk84", "mk77", "aster",
+NON_WEAPON_UI_KEYWORDS = (
+    "promo", "toggle", "button", "widget", "tooltip", "banner",
+    "menu", "dialog", "checkbox", "scrollbar", "slider", "window",
+    "hangar", "shop", "store", "hud_", "ui_", "gui_",
 )
+
+NON_WEAPON_MODEL_PATH_HINTS = (
+    "/tankmodels/", "/flightmodels/", "/ships/", "\\tankmodels\\", "\\flightmodels\\", "\\ships\\",
+)
+
+# Unambiguous weapon keywords for non-.blk strings; short prefixes (pc_500, sc_250, s_8) require digits.
+WEAPON_NAME_KEYWORDS = (
+    "missile", "rocket", "aim_", "sam_", "agm_", "aam_",
+    "r_27", "r_73", "r_60", "r_77", "r_23", "r_24", "r_13", "r_3s", "r_40", "r_3r", "r_530", "r_550",
+    "bomb", "fab_", "ofab", "kab_", "gbu_", "betab", "rbk",
+    "hvar", "zuni", "hydra", "ffar", "mighty", "mightymouse", "mighty_mouse", "sneb", "wgr",
+    "torpedo", "atgm", "500lb", "1000lb", "250lb", "2000lb", "750lb",
+    "mk82", "mk83", "mk84", "mk77", "aster", "mim146", "roland", "pantsir", "vikhr", "hellfire",
+)
+
+_BOUNDED_ORDNANCE_RE = re.compile(
+    r"(?:^|[^a-z0-9])(?:(?:pc|sc|sd|mk|rs|s)_\d+|an_m\d+|type_9\d*|m8(?:$|[^a-z0-9])|(?:aim|sam)(?:$|[^a-z]))"
+)
+_BOMB_PREFIX_CODE_RE = re.compile(r"(?:^|[^a-z0-9])(?:sc|sd|pc)_\d+|(?:^|[^a-z0-9])an_m\d+")
+_ROCKET_PREFIX_CODE_RE = re.compile(r"(?:^|[^a-z0-9])(?:s_5|rs_\d+|m8(?:$|[^a-z0-9]))")
 
 RAW_WEAPON_BYTE_KEYWORDS = (
     b"aim_", b"rocket", b"missile", b".blk", b"sam_", b"agm_",
     b"r_27", b"r_73", b"r_60", b"r_77", b"r_23", b"r_24", b"r_13", b"r_3s", b"r_40",
-    b"bomb", b"fab_", b"kab_", b"gbu_", b"s_8", b"s_5", b"s_13", b"s_24",
-    b"hvar", b"zuni", b"hydra", b"ffar", b"mighty", b"sneb", b"sc_", b"sd_", b"betab", b"mk_",
-    b"rbk", b"an_m", b"atgm", b"500lb", b"1000lb", b"250lb", b"2000lb",
+    b"bomb", b"fab_", b"kab_", b"gbu_", b"s_8", b"s_13", b"s_24",
+    b"hvar", b"zuni", b"hydra", b"ffar", b"mighty", b"sneb", b"betab",
+    b"rbk", b"atgm", b"500lb", b"1000lb", b"250lb", b"2000lb",
 )
+
+
+def _is_non_weapon_string(s_lower: str) -> bool:
+    """Return True if string belongs to UI widgets, hangar props, countermeasures, or vehicle models."""
+    if not s_lower:
+        return True
+    if any(ign in s_lower for ign in COUNTERMEASURE_KEYWORDS):
+        return True
+    if any(ui in s_lower for ui in NON_WEAPON_UI_KEYWORDS):
+        return True
+    if any(mp in s_lower for mp in NON_WEAPON_MODEL_PATH_HINTS):
+        return True
+    return False
+
+
+def _extract_clean_weapon_name(raw_str: str):
+    """Validate and clean raw weapon string; return (clean_name, should_reject_entity)."""
+    clean = (raw_str or "").split("*")[0].strip()
+    if not clean or " " in clean or "\t" in clean:
+        return "", False
+    clean_lower = clean.lower()
+    if _is_non_weapon_string(clean_lower):
+        return "", True
+    base_name = clean.split("/")[-1].split("\\")[-1].strip()
+    base_lower = base_name.lower()
+    if not base_lower or _is_non_weapon_string(base_lower):
+        return "", True
+    if base_lower.endswith(".blk"):
+        return base_name, False
+    if any(k in base_lower for k in WEAPON_NAME_KEYWORDS) or _BOUNDED_ORDNANCE_RE.search(base_lower):
+        return base_name, False
+    return "", False
 
 def _is_valid_vec3(v):
     """Validate 3D vector (must be finite and contain no true subnormal floats)"""
@@ -156,26 +205,53 @@ def _is_valid_missile_motion(pos, vel):
 def classify_seeker_type(wep_name: str) -> str:
     """ระบุชนิดหัวค้นหาเป้าหมาย (Weapon Profile) จากชื่ออาวุธแบบ Real-time"""
     w = (wep_name or "").lower()
-    if any(k in w for k in ("aim_7", "aim7", "r_27r", "r_27er", "r27r", "r27er", "r_23r", "r_24r", "super_530", "aspide", "skyflash")):
+    if any(k in w for k in (
+        "aim_7", "aim7", "r_27r", "r_27er", "r27r", "r27er", "r_23r", "r_24r",
+        "r_40rd", "r40rd", "r_530", "r530", "super_530", "aspide", "skyflash", "rb_71", "rb71",
+    )):
         return "SARH"
-    if any(k in w for k in ("aim_120", "aim120", "r_77", "r77", "mica", "aam_4", "aam4", "pl_12", "pl12", "sd_10", "sd10", "derby", "phoenix", "aim_54", "aim54", "aster_30", "aster30", "asm_3", "asm3")):
+    if any(k in w for k in (
+        "aim_120", "aim120", "aim_260", "aim260", "r_77", "r77", "r_37", "r37",
+        "mica", "meteor", "aam_4", "aam4", "pl_12", "pl12", "pl_15", "pl15",
+        "sd_10", "sd10", "derby", "phoenix", "aim_54", "aim54", "aster_30", "aster30",
+        "asm_3", "asm3", "rb_99", "rb99",
+    )):
         return "ARH"
-    if any(k in w for k in ("aim_9", "aim9", "r_60", "r60", "r_73", "r73", "magic", "pl_5", "pl5", "pl_7", "pl7", "pl_8", "pl8", "pl_9", "pl9", "pl_10", "pl10", "sraam", "strela", "mistral", "ty_90", "stinger", "igla", "9m39", "9m38")):
+    if any(k in w for k in (
+        "aim_9", "aim9", "r_60", "r60", "r_73", "r73", "r_27t", "r_27et", "r27t", "r27et",
+        "r_24t", "r24t", "r_23t", "r23t", "r_40td", "r40td", "r_13", "r13", "r_3s", "r3s",
+        "r_550", "r550", "magic", "python", "iris_t", "irist", "aam_3", "aam3",
+        "pl_5", "pl5", "pl_7", "pl7", "pl_8", "pl8", "pl_9", "pl9", "pl_10", "pl10",
+        "rb_24", "rb24", "rb_74", "rb74", "sraam", "strela", "mistral", "ty_90", "ty90",
+        "stinger", "igla", "9m39", "9m38",
+    )):
         return "IR"
-    if any(k in w for k in ("roland", "adats", "9m311", "vt_1", "vt1", "starstreak", "hellfire", "vikhr", "mim146", "mim-146", "pantsir", "tor", "9m331", "tunguska")):
+    if any(k in w for k in (
+        "roland", "adats", "9m311", "vt_1", "vt1", "starstreak", "hellfire", "vikhr",
+        "mim146", "mim-146", "pantsir", "tor", "9m331", "tunguska",
+        "rbs_70", "rbs70", "rb_70", "rb70", "bolide", "atgm", "9m1", "kornet",
+        "tow", "milan", "sturm", "shturm", "ataka", "khriz",
+    )):
         return "SACLOS"
-    if any(k in w for k in ("gbu", "kab", "walleye", "jdam", "ls_6", "ls6")):
+    if any(k in w for k in ("gbu", "kab", "walleye", "jdam", "ls_6", "ls6", "kh_38", "kh38")):
         return "GUIDED BOMB"
     # Check bombs before unguided rockets to avoid 'us_500lb' matching 's_5'
-    if any(k in w for k in ("bomb", "fab", "ofab", "betab", "mk_8", "mk8", "mk7", "mk82", "mk83", "mk84", "mk77", "sc_", "sd_", "pc_", "rbk", "an_m", "500lb", "1000lb", "250lb", "2000lb", "750lb")):
+    if (
+        any(k in w for k in ("bomb", "fab", "ofab", "betab", "mk_8", "mk8", "mk7", "mk82", "mk83", "mk84", "mk77", "rbk", "500lb", "1000lb", "250lb", "2000lb", "750lb"))
+        or _BOMB_PREFIX_CODE_RE.search(w)
+    ):
         return "BOMB"
-    if any(k in w for k in ("s_8", "s_13", "s_24", "s_25", "hvar", "zuni", "hydra", "ffar", "mighty", "mightymouse", "sneb", "wgr", "m8", "rbs", "rs_", "m270", "9k79", "9k58", "uragan")) or ("s_5" in w and "us_5" not in w):
+    if (
+        any(k in w for k in ("s_8", "s_13", "s_24", "s_25", "hvar", "zuni", "hydra", "ffar", "mighty", "mightymouse", "sneb", "wgr", "rbs", "m270", "9k79", "9k58", "uragan"))
+        or ("s_5" in w and "us_5" not in w)
+        or _ROCKET_PREFIX_CODE_RE.search(w)
+    ):
         return "ROCKET"
     if any(k in w for k in ("kh_31p", "kh31p", "kh_58", "kh58", "agm_88", "agm88", "ld_10", "ld10")):
         return "ARM"
     if any(k in w for k in ("agm_65", "kh_29", "pars", "spike", "q-5")):
         return "TV/IIR"
-    return "GUIDED"
+    return "UNKNOWN"
 
 
 # ====================================================================
@@ -238,6 +314,9 @@ class MissileScanner:
         self._active_entries = {}  # sl -> last_seen_t (auto-decay after 30s)
         self._scan_counter = 0
         self._fast_selectors = (108, 109, 110, 112, 133, 142, 177, 183, 233, 240, 314, 315, 372, 391, 416)
+        self._learned_phase_off = 0
+        self._learned_guid_off = 0
+        self._learned_props_off = 0
         self.ecs_state = "INITIALIZING"
         self.ecs_working = False
         self.ecs_matched_selector = None
@@ -255,9 +334,131 @@ class MissileScanner:
         self._initialized = False
         self._scan_counter = 0
         self._last_sweep_time = 0.0
+        self._learned_phase_off = 0
+        self._learned_guid_off = 0
+        self._learned_props_off = 0
         self.ecs_state = "INITIALIZING"
         self.ecs_working = False
         self.ecs_matched_selector = None
+
+    @staticmethod
+    def _ordered_offsets(learned_off, mul_attr, mul_default, candidates):
+        """Return deduplicated offsets ordered: runtime-learned -> mul runtime -> candidates."""
+        mul_val = int(getattr(mul, mul_attr, mul_default) or mul_default)
+        out = []
+        for off in (learned_off, mul_val, *candidates):
+            if off and off not in out:
+                out.append(off)
+        return tuple(out)
+
+    def _extract_name_from_props(self, scanner, props):
+        """Extract clean weapon .blk/.keyword name from props pointer; return (name, should_reject)."""
+        cached_n = self._props_name_cache.get(props)
+        if cached_n and cached_n not in ("guided_missile.blk", "missile.blk"):
+            return cached_n, False
+        cand_name = ""
+        for noff in (0x10, 0x28, 0x50, 0x58, 0x20, 0x30, 0x38, 0x08, 0x940):
+            n_ptr = _rp(scanner, props + noff)
+            if not _is_valid_ptr(n_ptr):
+                continue
+            s = _rstr(scanner, n_ptr)
+            if not s:
+                continue
+            clean_n, should_reject = _extract_clean_weapon_name(s)
+            if should_reject:
+                return "", True
+            if clean_n and not cand_name:
+                cand_name = clean_n
+        if cand_name:
+            if len(self._props_name_cache) > 500:
+                self._props_name_cache.clear()
+            self._props_name_cache[props] = cand_name
+        return cand_name, False
+
+    @staticmethod
+    def _decode_lock_tracking(l1, t1, l2, t2):
+        """Decode (is_valid_shape, is_locked, raw_tracking) without bleeding across layouts."""
+        primary_valid = (l1 in (0, 1) and t1 in (0, 1, 255))
+        alt_valid = (l2 in (0, 1) and t2 in (0, 1, 255))
+        if primary_valid:
+            return True, (l1 == 1), t1
+        if alt_valid:
+            return True, (l2 == 1), t2
+        return False, ((l1 == 1) or (l2 == 1)), (t1 if t1 != 0 else t2)
+
+    @classmethod
+    def _inspect_guidance_candidate(cls, scanner, g_cand):
+        """Read and inspect a candidate Guidance subobject pointer.
+        Returns metadata dict with shape/active flags, or None if unreadable/invalid.
+        """
+        if not _is_valid_ptr(g_cand) or (g_cand & 7 != 0) or g_cand in (0x3f800000, 0xbf800000, 0x3f000000):
+            return None
+        sub = scanner.read_mem(g_cand, 0x98)
+        if not sub or len(sub) < 0x90:
+            return None
+        vt = struct.unpack_from("<Q", sub, 0)[0]
+        if not _is_valid_ptr(vt) or (vt & 7 != 0):
+            return None
+        if all(32 <= b < 127 for b in sub[:6] if b != 0):
+            return None
+
+        locked_off = int(getattr(mul, "OFF_GUID_LOCKED", OFF_GUID_LOCKED) or OFF_GUID_LOCKED)
+        tracking_off = int(getattr(mul, "OFF_GUID_TRACKING", OFF_GUID_TRACKING) or OFF_GUID_TRACKING)
+        l1 = sub[locked_off] if locked_off < len(sub) else 0
+        t1 = sub[tracking_off] if tracking_off < len(sub) else 0
+        l2, t2 = sub[0x50], sub[0x51]
+
+        is_valid_shape, is_locked, raw_tracking = cls._decode_lock_tracking(l1, t1, l2, t2)
+        is_tracking = (raw_tracking == 1)
+
+        return {
+            "ptr": g_cand,
+            "sub": sub,
+            "vtable": vt,
+            "is_valid_shape": is_valid_shape,
+            "is_locked": is_locked,
+            "is_tracking": is_tracking,
+            "raw_tracking": raw_tracking,
+            "is_active": bool(is_locked or is_tracking),
+        }
+
+    @classmethod
+    def _looks_like_guidance_ptr(cls, scanner, g_cand, require_active=False):
+        """Return True if candidate heap pointer resembles a Dagor missile Guidance object."""
+        info = cls._inspect_guidance_candidate(scanner, g_cand)
+        if not info or not info["is_valid_shape"]:
+            return False
+        if require_active:
+            return info["is_active"]
+        return True
+
+    def _select_best_guidance(self, scanner, header, offsets, require_active=False):
+        """Select best guidance candidate from header offsets, preferring active lock/tracking over passive (0,0)."""
+        best_passive = None
+        for goff in offsets:
+            if len(header) < goff + 8:
+                continue
+            g_cand = struct.unpack_from("<Q", header, goff)[0]
+            info = self._inspect_guidance_candidate(scanner, g_cand)
+            if not info or not info["is_valid_shape"]:
+                continue
+            if info["is_active"]:
+                return goff, info
+            if not require_active and best_passive is None:
+                best_passive = (goff, info)
+        return best_passive if best_passive is not None else (0, None)
+
+    def _sync_discovered_offsets(self, phase_off=0, guid_off=0, props_off=0, guid_active=False):
+        """Sync runtime-discovered missile offsets in RAM only (never writes persistence files)."""
+        if phase_off:
+            self._learned_phase_off = phase_off
+            mul.OFF_RKT_PHASE = phase_off
+        if guid_off and guid_active:
+            self._learned_guid_off = guid_off
+            mul.OFF_RKT_GUIDANCE = guid_off
+        if props_off:
+            self._learned_props_off = props_off
+            mul.OFF_RKT_PROPS = props_off
     
     def _init_ecs(self, scanner, base):
         """Initialize ECS manager pointers dynamically from mul.OFF_ECS_MANAGER"""
@@ -496,17 +697,19 @@ class MissileScanner:
     
     def _check_rocket(self, scanner, ptr, entry_idx):
         """
-        Check if pointer is a valid rocket using 1 SINGLE block memory read (0x780 bytes).
-        Pure starned layout (0x23c / 0x258) with dual-layout fallback (0x2c0 / 0x2dc).
-        Applies to all player missiles, enemy missiles, and bot SAMs.
+        Check if pointer is a valid rocket using 1 SINGLE block memory read (0x820 bytes).
+        Pure starned layout (0x23c / 0x258) with dual-layout fallback (0x2c0 / 0x2dc),
+        plus runtime self-healing offset discovery on patches.
         """
-        header = scanner.read_mem(ptr, 0x780)
+        header = scanner.read_mem(ptr, 0x820)
         if not header or len(header) < 0x270:
             return None
         
         # 1. Extract position & velocity (Primary: 0x23c, 0x258 / Fallback: 0x2c0, 0x2dc)
-        pos = struct.unpack_from("<fff", header, OFF_RKT_POS)
-        vel = struct.unpack_from("<fff", header, OFF_RKT_VEL)
+        pos_off = int(getattr(mul, "OFF_RKT_POS", OFF_RKT_POS) or OFF_RKT_POS)
+        vel_off = int(getattr(mul, "OFF_RKT_VEL", OFF_RKT_VEL) or OFF_RKT_VEL)
+        pos = struct.unpack_from("<fff", header, pos_off)
+        vel = struct.unpack_from("<fff", header, vel_off)
         is_ok, speed = _is_valid_missile_motion(pos, vel)
         if not is_ok:
             # 🛡️ Fallback ONLY if primary position at 0x23c is not a valid 3D world coordinate at all!
@@ -531,11 +734,24 @@ class MissileScanner:
             self._entity_id_cache.pop(ptr, None)
             return None
         
-        # Note: 0x420 is a flight timer/component pointer (float/ptr), NOT a detonation boolean flag.
         # Check projectile phase (3 = in-flight, 6 = terminated/impacted/detonated)
-        phase = struct.unpack_from("<I", header, OFF_RKT_PHASE)[0] if len(header) >= OFF_RKT_PHASE + 4 else 0
-        phase_alt = struct.unpack_from("<I", header, OFF_RKT_PHASE_ALT)[0] if len(header) >= OFF_RKT_PHASE_ALT + 4 else 0
-        if phase == 6 or phase_alt == 6:
+        cur_phase_off = self._learned_phase_off or int(getattr(mul, "OFF_RKT_PHASE", OFF_RKT_PHASE) or OFF_RKT_PHASE)
+        cur_phase_alt_off = int(getattr(mul, "OFF_RKT_PHASE_ALT", OFF_RKT_PHASE_ALT) or OFF_RKT_PHASE_ALT)
+        phase = struct.unpack_from("<I", header, cur_phase_off)[0] if len(header) >= cur_phase_off + 4 else 0
+        phase_alt = struct.unpack_from("<I", header, cur_phase_alt_off)[0] if len(header) >= cur_phase_alt_off + 4 else 0
+        if phase != phase_alt and phase_alt in (2, 3) and not self._learned_phase_off:
+            ph_cands = list(dict.fromkeys(
+                (0x4e8, 0x4e0, 0x4f0, 0x4f8, 0x4d8, 0x4c0, 0x500, 0x508, 0x510, 0x518, 0x520)
+                + tuple(range(0x4a0, min(len(header) - 8, 0x580), 4))
+            ))
+            for ph_cand in ph_cands:
+                if len(header) >= ph_cand + 8:
+                    p_lo, p_hi = struct.unpack_from("<II", header, ph_cand)
+                    if p_lo == phase_alt and p_hi <= 32:
+                        phase = p_lo
+                        self._sync_discovered_offsets(phase_off=ph_cand)
+                        break
+        if phase == 6 or phase_alt == 6 or phase > 32 or phase_alt > 32:
             self._entity_name_cache.pop(ptr, None)
             self._entity_id_cache.pop(ptr, None)
             return None
@@ -565,14 +781,10 @@ class MissileScanner:
         elif ptr in self._entity_id_cache:
             eid = self._entity_id_cache[ptr]
 
-        # Check guidance pointer candidates (0x6b0 confirmed Dec 2026 +0x28 shift, then legacy offsets)
-        guid = 0
-        for goff in GUIDANCE_PTR_CANDIDATES:
-            if len(header) >= goff + 8:
-                g_cand = struct.unpack_from("<Q", header, goff)[0]
-                if _is_valid_ptr(g_cand) and (g_cand & 7 == 0) and g_cand not in (0x3f800000, 0xbf800000):
-                    guid = g_cand
-                    break
+        # Check guidance pointer candidates (dynamic mul + 0x6b0, prioritizing active lock/tracking over passive (0,0))
+        guid_cands = self._ordered_offsets(self._learned_guid_off, "OFF_RKT_GUIDANCE", 0x6b0, GUIDANCE_PTR_CANDIDATES)
+        _, guid_info = self._select_best_guidance(scanner, header, guid_cands, require_active=False)
+        guid = guid_info["ptr"] if guid_info else 0
         
         # 🛡️ VALIDATION: Filter out fake/garbage entities and non-rocket objects
         # 1. Entity ID: Active projectile IDs are normal positive integers (<= 1,000,000,000).
@@ -603,16 +815,19 @@ class MissileScanner:
         # Resolve weapon definition name
         # Caching by (ptr, eid) and ptr ensures that once a flying projectile (bomb/rocket) resolves its name,
         # it never blinks due to transient memory read dropouts.
+        props_cands = self._ordered_offsets(self._learned_props_off, "OFF_RKT_PROPS", 0x740, PROPS_PTR_CANDIDATES)
+        used_props_off = 0
         cached_entity_name = self._entity_name_cache.get((ptr, eid)) or self._entity_name_cache.get(ptr)
         if cached_entity_name:
             # 🛡️ Verify that entity still has valid weapon props before accepting cached name!
             # If props pointer is null/invalid, the weapon has detonated or been freed by the engine.
             has_valid_props = False
-            for poff in PROPS_PTR_CANDIDATES[:11]:
+            for poff in props_cands[:12]:
                 if len(header) >= poff + 8:
                     p_cand = struct.unpack_from("<Q", header, poff)[0]
                     if _is_valid_ptr(p_cand) and (p_cand & 7 == 0):
                         has_valid_props = True
+                        used_props_off = poff
                         break
             if has_valid_props:
                 name = cached_entity_name
@@ -623,43 +838,18 @@ class MissileScanner:
                 return None
         else:
             name = ""
-            # Priority A: props / name containers (0x740 verified Dec 2026 +0x28 shift, then legacy offsets)
-            for poff in PROPS_PTR_CANDIDATES:
+            # Priority A: props / name containers (dynamic mul -> 0x740 -> legacy offsets)
+            for poff in props_cands:
                 if len(header) >= poff + 8:
                     p_cand = struct.unpack_from("<Q", header, poff)[0]
                     if _is_valid_ptr(p_cand) and (p_cand & 7 == 0):
-                        props = p_cand
-                        cached_n = self._props_name_cache.get(props)
-                        if cached_n and cached_n not in ("guided_missile.blk", "missile.blk"):
-                            name = cached_n
+                        cand_name, found_cm = self._extract_name_from_props(scanner, p_cand)
+                        if found_cm:
+                            return None
+                        if cand_name:
+                            name = cand_name
+                            used_props_off = poff
                             break
-                        else:
-                            found_cm = False
-                            cand_name = ""
-                            for noff in (0x10, 0x28, 0x50, 0x58, 0x20, 0x30, 0x38, 0x08, 0x940):
-                                n_ptr = _rp(scanner, props + noff)
-                                if _is_valid_ptr(n_ptr):
-                                    s = _rstr(scanner, n_ptr)
-                                    if not s:
-                                        continue
-                                    s_lower = s.lower()
-                                    # 🚫 คัดทิ้งเป้าลวง/แฟลร์ทันที 100% ถ้าพบคำใน COUNTERMEASURE_KEYWORDS
-                                    if any(ign in s_lower for ign in COUNTERMEASURE_KEYWORDS):
-                                        found_cm = True
-                                        break
-                                    # ตรวจหาชื่อไฟล์ .blk หรือคีย์เวิร์ดอาวุธจรวด/ขีปนาวุธ/ลูกระเบิด
-                                    if not cand_name:
-                                        if s.endswith(".blk") or any(k in s_lower for k in WEAPON_NAME_KEYWORDS):
-                                            clean_s = s.split("/")[-1].split("\\")[-1]
-                                            cand_name = clean_s
-                            if found_cm:
-                                return None
-                            if cand_name:
-                                name = cand_name
-                                if len(self._props_name_cache) > 500:
-                                    self._props_name_cache.clear()
-                                self._props_name_cache[props] = name
-                                break
             
             # Priority B: Component Weapon pointers (+0x420, +0x440)
             if not name:
@@ -670,11 +860,11 @@ class MissileScanner:
                             s = scanner.read_mem(comp_p + 0x08, 48)
                             if s:
                                 raw_str = s.split(b"\x00")[0].split(b"*")[0].decode("utf-8", errors="ignore").strip()
-                                raw_lower = raw_str.lower()
-                                if any(ign in raw_lower for ign in COUNTERMEASURE_KEYWORDS):
+                                clean_n, should_reject = _extract_clean_weapon_name(raw_str)
+                                if should_reject:
                                     return None
-                                if raw_lower.endswith(".blk") or any(k in raw_lower for k in WEAPON_NAME_KEYWORDS):
-                                    name = raw_str + ".blk" if not raw_str.endswith(".blk") else raw_str
+                                if clean_n:
+                                    name = clean_n + ".blk" if not clean_n.lower().endswith(".blk") else clean_n
                                     break
 
             # Priority C: Raw Header strings (+0x210..+0x3c0)
@@ -685,10 +875,31 @@ class MissileScanner:
                         for kw in RAW_WEAPON_BYTE_KEYWORDS:
                             if kw in s_bytes:
                                 raw_str = s_bytes.split(b"\x00")[0].decode("utf-8", errors="ignore").strip()
-                                if raw_str and not any(ign in raw_str.lower() for ign in COUNTERMEASURE_KEYWORDS):
-                                    name = raw_str
+                                clean_n, should_reject = _extract_clean_weapon_name(raw_str)
+                                if should_reject:
+                                    return None
+                                if clean_n:
+                                    name = clean_n
                                     break
                         if name:
+                            break
+
+            # Priority D: Runtime auto-sweep props offset if patch shifted beyond known list
+            if (not name) and (not self._learned_props_off):
+                tried_poffs = set(props_cands)
+                max_poff = min(len(header) - 8, 0x810)
+                for poff in range(0x6c0, max_poff + 1, 8):
+                    if poff in tried_poffs:
+                        continue
+                    p_cand = struct.unpack_from("<Q", header, poff)[0]
+                    if _is_valid_ptr(p_cand) and (p_cand & 7 == 0):
+                        cand_name, found_cm = self._extract_name_from_props(scanner, p_cand)
+                        if found_cm:
+                            return None
+                        if cand_name:
+                            name = cand_name
+                            used_props_off = poff
+                            self._sync_discovered_offsets(props_off=poff)
                             break
 
             if name:
@@ -725,6 +936,24 @@ class MissileScanner:
         m.name = name
         m.profile = classify_seeker_type(name)
         m.entry_idx = entry_idx
+
+        # Runtime auto-sweep guidance pointer ONLY if known guided missile has guid == 0
+        # and require confirmed active lock/tracking before latching _learned_guid_off in RAM.
+        if (
+            guid == 0
+            and not self._learned_guid_off
+            and m.profile in ("IR", "ARH", "SARH", "SACLOS", "ARM", "TV/IIR", "GUIDED BOMB")
+            and "rocket" not in name_lower
+        ):
+            tried_goffs = set(guid_cands)
+            max_goff = min(len(header) - 8, (used_props_off - 8) if used_props_off > 0x640 else 0x740)
+            sweep_goffs = [goff for goff in range(0x630, max_goff + 1, 8) if goff not in tried_goffs]
+            sw_off, sw_info = self._select_best_guidance(scanner, header, sweep_goffs, require_active=True)
+            if sw_off and sw_info:
+                guid = sw_info["ptr"]
+                guid_info = sw_info
+                m.guidance_ptr = guid
+                self._sync_discovered_offsets(guid_off=sw_off, guid_active=True)
         
         # Read original launch position at +0xc0 (if valid 3D float)
         if len(header) >= 0xcc:
@@ -732,32 +961,49 @@ class MissileScanner:
             if _is_valid_vec3(lpos):
                 m.launch_pos = lpos
         
-        # Read guidance details if valid pointer
+        # Read guidance details if valid pointer (reusing already-read 0x98 guidance buffer)
         raw_tracking = 0
         is_locked = False
         is_tracking = False
         tgt = 0
         if _is_valid_ptr(guid):
-            l1 = _r8(scanner, guid + OFF_GUID_LOCKED)
-            l2 = _r8(scanner, guid + 0x50)
-            t1 = _r8(scanner, guid + OFF_GUID_TRACKING)
-            t2 = _r8(scanner, guid + 0x51)
-            raw_tracking = t1 if t1 != 0 else t2
-            is_locked = (l1 == 1) or (l2 == 1)
-            is_tracking = (raw_tracking == 1)
+            if guid_info is None:
+                guid_info = self._inspect_guidance_candidate(scanner, guid)
+            g_tgt_off = int(getattr(mul, "OFF_GUID_TARGET_ID", OFF_GUID_TARGET_ID) or OFF_GUID_TARGET_ID)
+            if guid_info is not None:
+                sub = guid_info["sub"]
+                raw_tracking = guid_info["raw_tracking"]
+                is_locked = guid_info["is_locked"]
+                is_tracking = guid_info["is_tracking"]
+            else:
+                g_locked_off = int(getattr(mul, "OFF_GUID_LOCKED", OFF_GUID_LOCKED) or OFF_GUID_LOCKED)
+                g_tracking_off = int(getattr(mul, "OFF_GUID_TRACKING", OFF_GUID_TRACKING) or OFF_GUID_TRACKING)
+                l1 = _r8(scanner, guid + g_locked_off)
+                l2 = _r8(scanner, guid + 0x50)
+                t1 = _r8(scanner, guid + g_tracking_off)
+                t2 = _r8(scanner, guid + 0x51)
+                _, is_locked, raw_tracking = self._decode_lock_tracking(l1, t1, l2, t2)
+                is_tracking = (raw_tracking == 1)
+                sub = b""
             if m.profile == "SACLOS":
                 # SACLOS / beam-riding SAMs (e.g. MIM-146 ADATS) do not lock a target unit_id;
                 # guid + 0x84 holds bitmask flags (e.g. 0x70 = 112) rather than a unit ID.
                 tgt = 0
             else:
-                tgt_raw = scanner.read_mem(guid + OFF_GUID_TARGET_ID, 2)
-                tgt = struct.unpack("<H", tgt_raw)[0] if tgt_raw and len(tgt_raw) == 2 else 0
+                if len(sub) >= g_tgt_off + 2:
+                    tgt = struct.unpack_from("<H", sub, g_tgt_off)[0]
+                else:
+                    tgt_raw = scanner.read_mem(guid + g_tgt_off, 2)
+                    tgt = struct.unpack("<H", tgt_raw)[0] if tgt_raw and len(tgt_raw) == 2 else 0
                 if tgt == 0xFFFF:
                     tgt = 0
                 elif tgt not in (65280,):
                     if tgt <= 0 or tgt >= 20000:
-                        fb_raw = scanner.read_mem(guid + 0x8C, 2)
-                        fb = struct.unpack("<H", fb_raw)[0] if fb_raw and len(fb_raw) == 2 else 0
+                        if len(sub) >= 0x8E:
+                            fb = struct.unpack_from("<H", sub, 0x8C)[0]
+                        else:
+                            fb_raw = scanner.read_mem(guid + 0x8C, 2)
+                            fb = struct.unpack("<H", fb_raw)[0] if fb_raw and len(fb_raw) == 2 else 0
                         if 0 < fb < 20000 and fb != 65280:
                             tgt = fb
                         else:

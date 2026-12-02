@@ -6,6 +6,7 @@ import threading
 from typing import Tuple, Optional, Dict, List, Any
 
 _BARREL_CACHE_LOCK = threading.Lock()
+_BARREL_PERSIST_SYNCED = False
 
 try:
     import src.utils.debug as _debug_mod
@@ -43,6 +44,7 @@ OFF_UNIT_ID         = 0x08      # Session Unit ID (u16) ตรงกับ targe
 OFF_UNIT_STATE      = 0x0F88    # สถานะรถถัง (เป็น/ตาย: 0=alive, 1=burning, >=2 dead)
 OFF_UNIT_TEAM       = 0x1008    # ทีม (มิตร/ศัตรู: 1=friendly, 2=enemy)
 OFF_UNIT_INFO       = 0x1018    # 🎯 ฐานข้อมูล Unit Info (Linux verified: ref5.txt Win 0x1020 - 8 = 0x1018)
+OFF_UNIT_DM         = 0x1090    # 🦴 DamageModelContainer pointer (+0x78 from UNIT_INFO)
 OFF_PLAYER_INFO     = 0x0F90    # 👤 Pointer ไปยัง PlayerInfo (Human Player)
 OFF_INFO_NAME_KEY   = 0x40      # 📛 Key สำหรับชื่อจริง (Localized)
 OFF_INFO_SHORT_NAME = 0x20      # 🏷️ ชื่อย่อยูนิต (เช่น T-34-85, Pz.II C) (Linux verified: ref5.txt 0x20)
@@ -1010,8 +1012,9 @@ def is_valid_view_matrix_values(values):
         return False
     if (dot01 * dot01) > 0.01 * col0_sq * col1_sq:
         return False
-    row3_sq = values[12]**2 + values[13]**2 + values[14]**2 + values[15]**2
-    return row3_sq > 1e-4
+    # Require world-space translation terms (filters camera-relative matrices where m12=m13=m15=0)
+    world_trans_sq = values[12]**2 + values[13]**2 + values[15]**2
+    return world_trans_sq > 1e-3
 
 
 def get_view_matrix(scanner, cgame_base):
@@ -1418,16 +1421,22 @@ def get_unit_bone_trees(scanner, u_ptr):
     """
     if not u_ptr or not scanner:
         return 0, 0
-    dm_raw = scanner.read_mem(u_ptr + 0x1090, 16)
-    if dm_raw and len(dm_raw) >= 16:
-        dm0, dm1 = struct.unpack("<QQ", dm_raw[:16])
-        for dm_cont in (dm0, dm1):
-            if is_valid_ptr(dm_cont):
-                tree_raw = scanner.read_mem(dm_cont + 0x80, 16)
-                if tree_raw and len(tree_raw) >= 16:
-                    tb, ta = struct.unpack("<QQ", tree_raw[:16])
-                    if is_valid_ptr(tb) and is_valid_ptr(ta):
-                        return tb, ta
+    dm_base = int(OFF_UNIT_DM or 0)
+    if dm_base == 0 and OFF_UNIT_INFO:
+        dm_base = int(OFF_UNIT_INFO) + 0x78
+    for dm_off in dict.fromkeys((dm_base, 0x1090, (int(OFF_UNIT_INFO) + 0x78) if OFF_UNIT_INFO else 0x1090)):
+        if dm_off <= 0:
+            continue
+        dm_raw = scanner.read_mem(u_ptr + dm_off, 16)
+        if dm_raw and len(dm_raw) >= 16:
+            dm0, dm1 = struct.unpack("<QQ", dm_raw[:16])
+            for dm_cont in (dm0, dm1):
+                if is_valid_ptr(dm_cont):
+                    tree_raw = scanner.read_mem(dm_cont + 0x80, 16)
+                    if tree_raw and len(tree_raw) >= 16:
+                        tb, ta = struct.unpack("<QQ", tree_raw[:16])
+                        if is_valid_ptr(tb) and is_valid_ptr(ta):
+                            return tb, ta
     legacy_raw = scanner.read_mem(u_ptr + 0x208, 0x50)
     if legacy_raw and len(legacy_raw) >= 0x50:
         tb = struct.unpack_from("<Q", legacy_raw, 0)[0]
@@ -1797,6 +1806,7 @@ def get_unit_xray_components(scanner, u_ptr, unit_pos, unit_rot_matrix):
         wtm_off = 0x00
 
         # ตรวจสอบจาก persistence ก่อน
+        found_animchar_off = 0
         try:
             import src.utils.scanner as scanner_mod
             persisted = scanner_mod._load_barrel_persistence()
@@ -1808,6 +1818,7 @@ def get_unit_xray_components(scanner, u_ptr, unit_pos, unit_rot_matrix):
                     t = struct.unpack("<Q", raw_ptr)[0]
                     if is_valid_ptr(t):
                         tree_ptr = t
+                        found_animchar_off = a_off
         except Exception:
             pass
 
@@ -1819,6 +1830,7 @@ def get_unit_xray_components(scanner, u_ptr, unit_pos, unit_rot_matrix):
                 t = struct.unpack("<Q", raw_ptr)[0]
                 if is_valid_ptr(t):
                     tree_ptr = t
+                    found_animchar_off = off
                     break
 
         if not tree_ptr:
@@ -1920,6 +1932,27 @@ def get_unit_xray_components(scanner, u_ptr, unit_pos, unit_rot_matrix):
             "info_ptr": current_info_ptr,
         }
         scanner.xray_cache[u_ptr] = cache
+
+        global _BARREL_PERSIST_SYNCED
+        if (not _BARREL_PERSIST_SYNCED) and found_animchar_off and len(component_indices) >= 2:
+            try:
+                import src.utils.scanner as scanner_mod
+                rep_cat, rep_idx, rep_name = component_indices[0]
+                if scanner_mod._needs_barrel_persistence_update(found_animchar_off, rep_idx):
+                    scanner_mod._write_barrel_persistence(
+                        animchar_off=found_animchar_off,
+                        bone_tree_off=0x80,
+                        sub_off=0x30,
+                        wtm_off=0x00,
+                        bone_idx=rep_idx,
+                        bone_name=rep_name,
+                        source="mul_xray_auto_sync",
+                        updated_by_tool="mul",
+                        confidence=0.92,
+                    )
+                _BARREL_PERSIST_SYNCED = True
+            except Exception:
+                pass
 
     if cache.get("empty"):
         return []

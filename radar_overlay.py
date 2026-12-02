@@ -773,37 +773,7 @@ GROUND_HITPOINT_DROP_EXP = 0.480        #ถ้าใกล้ๆ เกือ�
 GROUND_HITPOINT_DROP_RANGE = 1600.0
 
 
-def _get_binary_fingerprint(binary_path=DEFAULT_GAME_BINARY_PATH):
-    try:
-        real_path = os.path.realpath(binary_path)
-        st = os.stat(real_path)
-        return {
-            "path": real_path,
-            "size": int(st.st_size),
-            "mtime_ns": int(st.st_mtime_ns),
-        }
-    except Exception:
-        return None
-
-
-def _fingerprint_matches(doc):
-    persisted = doc.get("build_fingerprint") if isinstance(doc, dict) else None
-    if not persisted:
-        return True
-    current = _get_binary_fingerprint()
-    if not current:
-        return False
-    # 🎯 Smart Fingerprint:
-    # 1. ตรวจสอบ path ของ binary เกมหลัก
-    persisted_path = persisted.get("path")
-    if persisted_path and os.path.realpath(str(persisted_path)) != current["path"]:
-        return False
-    # 2. ตรวจสอบ size เพื่อดักจับ game patch / update
-    persisted_size = persisted.get("size")
-    if persisted_size is not None and int(persisted_size) != current["size"]:
-        return False
-    # ผ่อนปรน mtime_ns เพื่อไม่ให้ invalid จาก timestamp ของ filesystem เล็กน้อย
-    return True
+from src.utils.scanner import _get_binary_fingerprint, _fingerprint_matches
 
 
 
@@ -989,7 +959,7 @@ def _load_ballistic_layout_persistence():
 
 
 def sync_ballistic_globals_from_mul():
-    """Re-sync overlay global offsets after init_dynamic_offsets runs .text DNA / w_ptr discovery."""
+    """Re-sync overlay global offsets after init_dynamic_offsets runs .text DNA / w_ptr / struct discovery."""
     global BALLISTIC_STRUCT_BASE_OFF
     global BALLISTIC_SPEED_OFF
     global BALLISTIC_MASS_OFF
@@ -998,6 +968,11 @@ def sync_ballistic_globals_from_mul():
     global BALLISTIC_MAX_DISTANCE_OFF
     global BALLISTIC_VEL_RANGE_X_OFF
     global BALLISTIC_VEL_RANGE_Y_OFF
+    global OFF_UNIT_BBMIN
+    global OFF_UNIT_BBMAX
+    global OFF_UNIT_INFO
+    global GROUND_SUBCLASS_ENUM_OFF
+    global GROUND_SUBCLASS_ENUM_MASK
 
     BALLISTIC_SPEED_OFF = int(getattr(mul, "OFF_BULLET_SPEED", BALLISTIC_SPEED_OFF))
     BALLISTIC_STRUCT_BASE_OFF = BALLISTIC_SPEED_OFF
@@ -1007,6 +982,11 @@ def sync_ballistic_globals_from_mul():
     BALLISTIC_MAX_DISTANCE_OFF = int(getattr(mul, "OFF_BULLET_MAX_DIST", BALLISTIC_MAX_DISTANCE_OFF))
     BALLISTIC_VEL_RANGE_X_OFF = int(getattr(mul, "OFF_BULLET_VEL_RANGE_X", BALLISTIC_VEL_RANGE_X_OFF))
     BALLISTIC_VEL_RANGE_Y_OFF = int(getattr(mul, "OFF_BULLET_VEL_RANGE_Y", BALLISTIC_VEL_RANGE_Y_OFF))
+    OFF_UNIT_BBMIN = int(getattr(mul, "OFF_UNIT_BBMIN", OFF_UNIT_BBMIN))
+    OFF_UNIT_BBMAX = int(getattr(mul, "OFF_UNIT_BBMAX", OFF_UNIT_BBMAX))
+    OFF_UNIT_INFO = int(getattr(mul, "OFF_UNIT_INFO", OFF_UNIT_INFO))
+    GROUND_SUBCLASS_ENUM_OFF = int(getattr(mul, "OFF_UNIT_SUBCLASS", GROUND_SUBCLASS_ENUM_OFF))
+    GROUND_SUBCLASS_ENUM_MASK = int(getattr(mul, "OFF_UNIT_SUBCLASS_MASK", GROUND_SUBCLASS_ENUM_MASK))
 
 
 def _infer_ballistic_layout_name():
@@ -1179,12 +1159,11 @@ def _load_unit_bbox_persistence():
 
 _bbox_persistence_loaded = _load_unit_bbox_persistence()
 if not _bbox_persistence_loaded:
-    print("[*] 📦 Bounding Box Persistence missing or invalid; falling back to verified default (0x220, 0x22c) and auto-syncing...")
+    print("[*] 📦 Bounding Box persistence pending scanner live verification at startup...")
     OFF_UNIT_BBMIN = 0x220
     OFF_UNIT_BBMAX = 0x22C
     mul.OFF_UNIT_BBMIN = 0x220
     mul.OFF_UNIT_BBMAX = 0x22C
-    _write_unit_bbox_persistence(OFF_UNIT_BBMIN, OFF_UNIT_BBMAX, source="radar_overlay_auto_fallback", updated_by_tool="radar_overlay", confidence=0.72)
 
 
 
@@ -1257,12 +1236,11 @@ def _load_ground_subclass_persistence():
 
 _subclass_persistence_loaded = _load_ground_subclass_persistence()
 if not _subclass_persistence_loaded:
-    print("[*] 📦 Ground Subclass Persistence missing or invalid; falling back to verified default (0xf68, 0x1f00) and auto-syncing...")
+    print("[*] 📦 Ground Subclass persistence pending live enum verification at startup...")
     GROUND_SUBCLASS_ENUM_OFF = 0xF68
     GROUND_SUBCLASS_ENUM_MASK = 0x1F00
     mul.OFF_UNIT_SUBCLASS = GROUND_SUBCLASS_ENUM_OFF
     mul.OFF_UNIT_SUBCLASS_MASK = GROUND_SUBCLASS_ENUM_MASK
-    _write_ground_subclass_persistence(GROUND_SUBCLASS_ENUM_OFF, GROUND_SUBCLASS_ENUM_MASK, source="radar_overlay_auto_fallback", updated_by_tool="radar_overlay", confidence=0.75)
 
 
 
@@ -1787,6 +1765,7 @@ def _read_u64_fast(scanner, addr):
 
 
 def _resolve_dynamic_ground_subclass(scanner, u_ptr, family_tag):
+    global _subclass_persistence_loaded
     if not scanner or not u_ptr:
         return None
 
@@ -1794,6 +1773,15 @@ def _resolve_dynamic_ground_subclass(scanner, u_ptr, family_tag):
     subclass_enum = subclass_enum_raw & GROUND_SUBCLASS_ENUM_MASK
     mapped_family = GROUND_SUBCLASS_ENUM_MAP.get(subclass_enum)
     if mapped_family is not None:
+        if not _subclass_persistence_loaded:
+            _subclass_persistence_loaded = True
+            _write_ground_subclass_persistence(
+                GROUND_SUBCLASS_ENUM_OFF,
+                GROUND_SUBCLASS_ENUM_MASK,
+                source="radar_overlay_live_verified",
+                updated_by_tool="radar_overlay",
+                confidence=0.90,
+            )
         return mapped_family
 
     sig_98 = _read_u64_fast(scanner, u_ptr + 0x98)
@@ -1825,14 +1813,14 @@ def _resolve_unit_family_enum(family_name, profile_tag, profile_path, unit_key, 
     
     # Read subclass/family directly from memory if missing and scanner/u_ptr provided
     if scanner and u_ptr:
-        info_ptr = _read_u64_fast(scanner, u_ptr + OFF_UNIT_INFO)
+        info_ptr = _read_u64_fast(scanner, u_ptr + mul.OFF_UNIT_INFO)
         if _is_valid_ptr(info_ptr):
             if not sub_l:
-                s_raw = mul._read_info_string(scanner, info_ptr, OFF_INFO_SUBCLASS, 64)
+                s_raw = mul._read_info_string(scanner, info_ptr, mul.OFF_INFO_SUBCLASS, 64)
                 if s_raw:
                     sub_l = s_raw.lower().replace("\xa0", " ").strip()
             if not family_tag or family_tag == "none":
-                f_raw = mul._read_info_string(scanner, info_ptr, OFF_INFO_FAMILY, 64)
+                f_raw = mul._read_info_string(scanner, info_ptr, mul.OFF_INFO_FAMILY, 64)
                 if f_raw:
                     family_tag = f_raw.lower().strip()
 
@@ -2766,12 +2754,11 @@ def evaluate_saclos_sam_threat(
     clearly off-axis aiming suppresses false alarms except close head-on terminal threats.
     Unavailable/unstreamed or zenith-vertical shooter barrels fall back to `is_heading_to_me`.
     """
-    if (not has_guidance) or is_guided_to_other:
+    if (not is_saclos) or (not has_guidance) or is_guided_to_other:
         return False, False
 
     if (
         not enable_shooter_aim_check
-        or not is_saclos
         or not shooter_barrel
         or not my_pos
         or _is_fixed_vertical_launcher(shooter_barrel[0], shooter_barrel[1], my_pos)

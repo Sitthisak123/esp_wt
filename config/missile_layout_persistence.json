@@ -1,0 +1,42 @@
+{
+  "updated_at": "2026-12-02T18:58:53.456248",
+  "source": "scanner_dna_discovery",
+  "updated_by_tool": "scanner",
+  "confidence": 0.95,
+  "build_fingerprint": {
+    "path": "/home/xda-7/MyGames/WarThunder/linux64/aces",
+    "size": 182311440,
+    "mtime_ns": 1796127130000000000,
+    "elf_build_id": "5bfd8a4512fcff80ff6e204d09f3e08a1ba0579a"
+  },
+  "offsets": {
+    "phase_off": 1256,
+    "phase_alt_off": 68,
+    "guid_off": 1712,
+    "alive_off": 1784,
+    "props_off": 1856,
+    "pos_off": 572,
+    "vel_off": 600,
+    "owner_off": 80,
+    "entity_id_off": 64,
+    "state_off": 148,
+    "guid_locked_off": 76,
+    "guid_tracking_off": 77,
+    "guid_target_id_off": 132
+  },
+  "offsets_hex": {
+    "phase_off": "0x4e8",
+    "phase_alt_off": "0x44",
+    "guid_off": "0x6b0",
+    "alive_off": "0x6f8",
+    "props_off": "0x740",
+    "pos_off": "0x23c",
+    "vel_off": "0x258",
+    "owner_off": "0x50",
+    "entity_id_off": "0x40",
+    "state_off": "0x94",
+    "guid_locked_off": "0x4c",
+    "guid_tracking_off": "0x4d",
+    "guid_target_id_off": "0x84"
+  }
+}

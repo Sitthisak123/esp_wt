@@ -184,7 +184,7 @@ class RawECSScanner:
         return raw_candidates
 
     def _parse_unfiltered_struct(self, sc, ptr: int, source_str: str, slot_idx: int, entry_idx: int = -1) -> Optional[Dict[str, Any]]:
-        header = sc.read_mem(ptr, 0x780)
+        header = sc.read_mem(ptr, 0x820)
         if not header or len(header) < 0x2c0:
             return None
 
@@ -215,7 +215,8 @@ class RawECSScanner:
 
         # 3. Raw Guidance pointer & Seeker internals
         guid = 0
-        for goff in (getattr(mul, 'OFF_RKT_GUIDANCE', 0x6b0), 0x6b0, 0x6b8, 0x6a8, 0x6c0, 0x6c8, 0x688, 0x680, 0x670, 0x638, 0x648, 0x698):
+        cur_guid_off = getattr(mul, 'OFF_RKT_GUIDANCE', 0x6b0)
+        for goff in dict.fromkeys((cur_guid_off, 0x6b0, 0x6b8, 0x6a8, 0x6c0, 0x6c8, 0x688, 0x680, 0x670, 0x638, 0x648, 0x698)):
             if len(header) >= goff + 8:
                 g_cand = struct.unpack_from("<Q", header, goff)[0]
                 if mul.is_valid_ptr(g_cand) and (g_cand & 7 == 0) and g_cand not in (0x3f800000, 0xbf800000):
@@ -239,7 +240,8 @@ class RawECSScanner:
         # 4. Raw Weapon Name String extraction
         found_wep = ""
         props_ptr = 0
-        for off in (getattr(mul, 'OFF_RKT_PROPS', 0x740), 0x740, 0x748, 0x738, 0x730, 0x728, 0x720, 0x718, 0x710, 0x700, 0x6c8, 0x690, 0x6a0):
+        cur_props_off = getattr(mul, 'OFF_RKT_PROPS', 0x740)
+        for off in dict.fromkeys((cur_props_off, 0x740, 0x748, 0x738, 0x730, 0x728, 0x720, 0x718, 0x710, 0x700, 0x6c8, 0x690, 0x6a0)):
             if len(header) >= off + 8:
                 prp = struct.unpack_from("<Q", header, off)[0]
                 if mul.is_valid_ptr(prp):
