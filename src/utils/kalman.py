@@ -117,6 +117,7 @@ class KinematicKalmanFilter:
         self._obs_elapsed = 0.0
         self._last_pos_obs = None
         self._frozen_frames = 0
+        self._frozen_elapsed = 0.0
 
     def _predict_step(self, dt, accel_variance=10.0):
         """Predict state forward by dt seconds using in-place pre-allocated F and Q matrices."""
@@ -191,11 +192,12 @@ class KinematicKalmanFilter:
         
         return smoothed_pos, smoothed_vel, smoothed_acc
 
-    def update_hybrid(self, pos, raw_vel, pos_vel, is_raw_fresh=True, is_new_raw_tick=True, max_accel=None):
+    def update_hybrid(self, pos, raw_vel, pos_vel, is_raw_fresh=True, is_new_raw_tick=True, max_accel=None, is_new_pos_tick=None, tick_dt=None):
         """
         ระบบผสานความเร็วสองทาง (Hybrid Sensor Fusion)
-        - Sub-tick frames: Inject POS Vel ที่ความถี่สูง 60+ Hz
+        - High-tick POS tick: Inject POS Vel เมื่อพิกัดขยับระหว่างรอบ raw_vel
         - Fresh RAW tick: Anchor Update ยึดความเร็ว Ground Truth จากฟิสิกส์เกม (Zero Drift)
+        - Sub-tick / low-tickrate gap: Predict ต่อเนื่องโดยไม่ป้อน pos ค้างมาดึงถอยหลัง (Anti-Sawtooth)
         """
         current_time = time.time()
         dt = current_time - self.last_time
@@ -217,31 +219,46 @@ class KinematicKalmanFilter:
             ) < 1e-4
         )
         self._last_pos_obs = pos
+        has_pos_tick = (not pos_unchanged) if is_new_pos_tick is None else bool(is_new_pos_tick)
 
-        if (not is_raw_fresh) and (not is_new_raw_tick) and (not pos_valid) and raw_valid and pos_unchanged and math.hypot(*raw_vel) > 5.0:
+        if pos_unchanged and not has_pos_tick:
             self._frozen_frames += 1
-            if self._frozen_frames >= 2:
-                # Simulation clock paused: freeze position/velocity without predicting pos forward
-                for i in range(3):
-                    self.x[i, 0] = pos[i]
-                    self.x[i + 3, 0] = raw_vel[i]
-                    self.x[i + 6, 0] = 0.0
-                return (
-                    (float(pos[0]), float(pos[1]), float(pos[2])),
-                    (float(raw_vel[0]), float(raw_vel[1]), float(raw_vel[2])),
-                    (0.0, 0.0, 0.0),
-                )
+            self._frozen_elapsed += dt
         else:
             self._frozen_frames = 0
+            self._frozen_elapsed = 0.0
+
+        pause_gate_s = max(0.35, min(1.20, float(tick_dt or 0.0) * 1.8))
+        if (
+            (not is_raw_fresh) and (not is_new_raw_tick) and (not pos_valid)
+            and raw_valid and pos_unchanged and math.hypot(*raw_vel) > 5.0
+            and self._frozen_frames >= 8 and self._frozen_elapsed >= pause_gate_s
+        ):
+            # Simulation clock paused: freeze position/velocity without predicting pos forward
+            for i in range(3):
+                self.x[i, 0] = pos[i]
+                self.x[i + 3, 0] = raw_vel[i]
+                self.x[i + 6, 0] = 0.0
+            return (
+                (float(pos[0]), float(pos[1]), float(pos[2])),
+                (float(raw_vel[0]), float(raw_vel[1]), float(raw_vel[2])),
+                (0.0, 0.0, 0.0),
+            )
+
+        eff_tick_dt = max(0.015, float(tick_dt)) if tick_dt else 0.02
+        low_rate_scale = 1.0 if eff_tick_dt <= 0.06 else min(6.0, eff_tick_dt / 0.03)
         
         R = self._R_work
+        do_update = True
+        meas_pos = pos
         if is_raw_fresh and is_new_raw_tick and raw_valid:
             # Anchor Mode: มี Tick สดใหม่จาก Rigid Body Physics — ตอบสนอง High-G ได้ไวและคืนแนวตรงเมื่อหยุดเลี้ยว
             chosen_v = raw_vel
-            r_vel = 2.5
-            accel_var = 26.0
+            r_pos = (0.5 * low_rate_scale) if has_pos_tick else 1e6
+            r_vel = 2.5 * low_rate_scale
+            accel_var = 26.0 / max(1.0, low_rate_scale * 0.65)
             default_cap = 75.0
-            if self._last_vel_obs is not None and 0.005 <= self._obs_elapsed <= 0.25:
+            if self._last_vel_obs is not None and 0.005 <= self._obs_elapsed <= 0.60:
                 a_obs = math.hypot(
                     raw_vel[0] - self._last_vel_obs[0],
                     raw_vel[1] - self._last_vel_obs[1],
@@ -253,33 +270,53 @@ class KinematicKalmanFilter:
                     self.x[8, 0] *= 0.45
             self._last_vel_obs = raw_vel
             self._obs_elapsed = 0.0
-        elif pos_valid:
+        elif has_pos_tick and pos_valid:
+            # Hybrid POS Mode: อัปเดตเมื่อมี Pos Tick ใหม่ (เช่นระหว่างรอบ raw_vel หรือระยะไกลที่ pos อัปเดตไวกว่า)
             chosen_v = pos_vel
+            r_pos = 0.75 * low_rate_scale
             if is_raw_fresh:
-                r_vel = 6.5
-                accel_var = 14.0
+                r_vel = 5.5 * low_rate_scale
+                accel_var = 14.0 / max(1.0, low_rate_scale * 0.65)
                 default_cap = 65.0
             else:
-                r_vel = 10.0
-                accel_var = 4.0
-                default_cap = 30.0
-        elif raw_valid:
+                r_vel = 9.0 * low_rate_scale
+                accel_var = 5.0 / max(1.0, low_rate_scale * 0.65)
+                default_cap = 35.0
+        elif is_new_raw_tick and raw_valid:
             chosen_v = raw_vel
-            r_vel = 12.0
-            accel_var = 4.0
-            default_cap = 30.0
+            r_pos = 1e6
+            r_vel = 4.5 * low_rate_scale
+            accel_var = 10.0 / max(1.0, low_rate_scale * 0.65)
+            default_cap = 45.0
+            self._last_vel_obs = raw_vel
+            self._obs_elapsed = 0.0
         else:
+            # Sub-tick / low-tickrate gap: dead-reckon cleanly without feeding frozen pos back to pull state backward
+            do_update = False
             chosen_v = (self.x[3,0], self.x[4,0], self.x[5,0])
+            r_pos = 1e6
             r_vel = 50.0
-            accel_var = 2.0
-            default_cap = 25.0
+            accel_var = 1.2
+            default_cap = 30.0 if not is_raw_fresh else 65.0
 
         self._predict_step(dt, accel_variance=accel_var)
-        R[3, 3] = r_vel
-        R[4, 4] = r_vel
-        R[5, 5] = r_vel
-
-        self._update_step(pos, chosen_v, R)
+        if do_update:
+            R[0, 0] = r_pos
+            R[1, 1] = r_pos
+            R[2, 2] = r_pos
+            R[3, 3] = r_vel
+            R[4, 4] = r_vel
+            R[5, 5] = r_vel
+            self._update_step(meas_pos, chosen_v, R)
+            R[0, 0] = self.R[0, 0]
+            R[1, 1] = self.R[1, 1]
+            R[2, 2] = self.R[2, 2]
+        else:
+            # Gently damp residual acceleration across long sub-tick gaps so extrapolation stays stable
+            damp = max(0.70, 1.0 - 1.5 * dt)
+            self.x[6, 0] *= damp
+            self.x[7, 0] *= damp
+            self.x[8, 0] *= damp
 
         smoothed_pos = (self.x[0,0], self.x[1,0], self.x[2,0])
         smoothed_vel = (self.x[3,0], self.x[4,0], self.x[5,0])

@@ -56,8 +56,8 @@ OFF_GUID_LOCKED    = getattr(mul, 'OFF_GUID_LOCKED', 0x4C)
 OFF_GUID_TRACKING  = getattr(mul, 'OFF_GUID_TRACKING', 0x4D)
 OFF_GUID_TARGET_ID = getattr(mul, 'OFF_GUID_TARGET_ID', 0x84)
 
-# Active ECS node entries window (Rockets are located in active entries 0..350)
-NODE_ENTRY_WINDOW = 350
+# Active ECS node entries scan window (real matches reach 450..1500+ archetypes)
+NODE_ENTRY_WINDOW = 2048
 
 # ====================================================================
 # Helpers
@@ -100,6 +100,17 @@ def _is_valid_ptr(v):
 def _vlen(v):
     return math.sqrt(v[0]*v[0] + v[1]*v[1] + v[2]*v[2])
 
+
+def _is_ascii_fourcc(val: int) -> bool:
+    """Return True if a uint32 looks like 4 printable ASCII bytes (e.g. 'tblk')."""
+    if val < 0x20202020 or val > 0x7E7E7E7E:
+        return False
+    b0 = val & 0xFF
+    b1 = (val >> 8) & 0xFF
+    b2 = (val >> 16) & 0xFF
+    b3 = (val >> 24) & 0xFF
+    return all(32 <= b <= 126 for b in (b0, b1, b2, b3))
+
 COUNTERMEASURE_KEYWORDS = (
     "flare", "chaff", "countermeasure", "decoy", "dispenser",
     "cm_", "cartridge", "split_launcher", "bullet_flare",
@@ -124,6 +135,14 @@ WEAPON_NAME_KEYWORDS = (
     "hvar", "zuni", "hydra", "ffar", "mighty", "mightymouse", "mighty_mouse", "sneb", "wgr",
     "torpedo", "atgm", "500lb", "1000lb", "250lb", "2000lb", "750lb",
     "mk82", "mk83", "mk84", "mk77", "aster", "mim146", "roland", "pantsir", "vikhr", "hellfire",
+    "vt_1", "vt1", "95ya6", "57e6", "9m311", "9m331", "9m337", "9m338", "9m33", "9m37", "9m333",
+    "9m38", "9m317", "9m39", "osa", "buk", "kub", "3m9", "hq_17", "hq17", "fm_80", "fm80",
+    "fb_10", "fb10", "cs_sa5", "rbs_70", "rbs70", "rb_70", "rb70", "bolide", "starstreak",
+    "hvm", "martlet", "rapier", "jernas", "type_81", "type81", "type_91", "type91", "type_93",
+    "type93", "tan_sam", "tansam", "fim_92", "fim92", "stinger", "igla", "strela", "mistral",
+    "hn_6", "hn6", "qw_2", "qw2", "mim_72", "mim72", "chaparral", "mim_23", "mim23",
+    "crotale", "ito_90", "ito90", "iris_t", "irist", "nasams", "claws", "spyder", "derby",
+    "python_5", "python5", "tc_1", "tc1", "9m120", "9m127",
 )
 
 _BOUNDED_ORDNANCE_RE = re.compile(
@@ -138,6 +157,11 @@ RAW_WEAPON_BYTE_KEYWORDS = (
     b"bomb", b"fab_", b"kab_", b"gbu_", b"s_8", b"s_13", b"s_24",
     b"hvar", b"zuni", b"hydra", b"ffar", b"mighty", b"sneb", b"betab",
     b"rbk", b"atgm", b"500lb", b"1000lb", b"250lb", b"2000lb",
+    b"vt_1", b"vt1", b"95ya6", b"57e6", b"9m311", b"9m331", b"9m337", b"9m33",
+    b"9m37", b"9m333", b"9m38", b"9m317", b"9m39", b"hq_17", b"rbs_70", b"rb_70",
+    b"bolide", b"starstreak", b"rapier", b"type_81", b"type_91", b"type_93", b"tan_sam",
+    b"stinger", b"fim_92", b"igla", b"strela", b"mistral", b"iris_t", b"aster",
+    b"nasams", b"spyder", b"derby", b"roland", b"adats", b"pantsir",
 )
 
 
@@ -208,27 +232,34 @@ def classify_seeker_type(wep_name: str) -> str:
     if any(k in w for k in (
         "aim_7", "aim7", "r_27r", "r_27er", "r27r", "r27er", "r_23r", "r_24r",
         "r_40rd", "r40rd", "r_530", "r530", "super_530", "aspide", "skyflash", "rb_71", "rb71",
+        "9m38", "9m317", "buk", "kub", "3m9", "mim_23", "mim23", "spada",
     )):
         return "SARH"
     if any(k in w for k in (
         "aim_120", "aim120", "aim_260", "aim260", "r_77", "r77", "r_37", "r37",
         "mica", "meteor", "aam_4", "aam4", "pl_12", "pl12", "pl_15", "pl15",
         "sd_10", "sd10", "derby", "phoenix", "aim_54", "aim54", "aster_30", "aster30",
-        "asm_3", "asm3", "rb_99", "rb99",
+        "aster", "asm_3", "asm3", "rb_99", "rb99", "nasams", "claws", "spyder",
     )):
         return "ARH"
     if any(k in w for k in (
         "aim_9", "aim9", "r_60", "r60", "r_73", "r73", "r_27t", "r_27et", "r27t", "r27et",
         "r_24t", "r24t", "r_23t", "r23t", "r_40td", "r40td", "r_13", "r13", "r_3s", "r3s",
-        "r_550", "r550", "magic", "python", "iris_t", "irist", "aam_3", "aam3",
+        "r_550", "r550", "magic", "python", "iris_t", "irist", "slm", "aam_3", "aam3",
         "pl_5", "pl5", "pl_7", "pl7", "pl_8", "pl8", "pl_9", "pl9", "pl_10", "pl10",
-        "rb_24", "rb24", "rb_74", "rb74", "sraam", "strela", "mistral", "ty_90", "ty90",
-        "stinger", "igla", "9m39", "9m38",
+        "rb_24", "rb24", "rb_74", "rb74", "sraam", "strela", "9m37", "9m333",
+        "mistral", "ty_90", "ty90", "stinger", "fim_92", "fim92", "igla", "9m39",
+        "type_81", "type81", "type_91", "type91", "type_93", "type93", "tan_sam", "tansam",
+        "hn_6", "hn6", "qw_2", "qw2", "mim_72", "mim72", "chaparral", "fb_10", "fb10",
+        "tc_1", "tc1", "cs_sa5",
     )):
         return "IR"
     if any(k in w for k in (
-        "roland", "adats", "9m311", "vt_1", "vt1", "starstreak", "hellfire", "vikhr",
-        "mim146", "mim-146", "pantsir", "tor", "9m331", "tunguska",
+        "roland", "adats", "9m311", "vt_1", "vt1", "95ya6", "57e6",
+        "starstreak", "hvm", "martlet", "rapier", "jernas",
+        "hellfire", "vikhr", "9m120", "9m127",
+        "mim146", "mim-146", "pantsir", "tor", "9m331", "9m337", "9m338", "9m33", "osa",
+        "tunguska", "hq_17", "hq17", "fm_80", "fm80", "crotale", "ito_90", "ito90",
         "rbs_70", "rbs70", "rb_70", "rb70", "bolide", "atgm", "9m1", "kornet",
         "tow", "milan", "sturm", "shturm", "ataka", "khriz",
     )):
@@ -305,13 +336,15 @@ class MissileScanner:
         self._mgr_ptr = 0
         self._class_table = 0
         self._last_scan_time = 0.0
+        self._last_diff_sweep_time = 0.0
         self._last_sweep_time = 0.0
         self._initialized = False
         self._name_cache = {}
         self._props_name_cache = {}
         self._entity_name_cache = {}
         self._entity_id_cache = {}
-        self._active_entries = {}  # sl -> last_seen_t (auto-decay after 30s)
+        self._active_entries = {}  # sl -> last_seen_t (auto-decay after 120s)
+        self._node_sig_cache = {}  # sl -> (storage, count) for differential sweep
         self._scan_counter = 0
         self._fast_selectors = (108, 109, 110, 112, 133, 142, 177, 183, 233, 240, 314, 315, 372, 391, 416)
         self._learned_phase_off = 0
@@ -328,11 +361,13 @@ class MissileScanner:
         self._entity_name_cache.clear()
         self._entity_id_cache.clear()
         self._active_entries.clear()
+        self._node_sig_cache.clear()
         self._node_table = 0
         self._mgr_ptr = 0
         self._class_table = 0
         self._initialized = False
         self._scan_counter = 0
+        self._last_diff_sweep_time = 0.0
         self._last_sweep_time = 0.0
         self._learned_phase_off = 0
         self._learned_guid_off = 0
@@ -354,10 +389,11 @@ class MissileScanner:
     def _extract_name_from_props(self, scanner, props):
         """Extract clean weapon .blk/.keyword name from props pointer; return (name, should_reject)."""
         cached_n = self._props_name_cache.get(props)
-        if cached_n and cached_n not in ("guided_missile.blk", "missile.blk"):
+        if cached_n and cached_n not in ("guided_missile.blk", "missile.blk", "rocket.blk"):
             return cached_n, False
         cand_name = ""
-        for noff in (0x10, 0x28, 0x50, 0x58, 0x20, 0x30, 0x38, 0x08, 0x940):
+        generic_names = ("guided_missile.blk", "missile.blk", "rocket.blk")
+        for noff in (0x10, 0x28, 0x50, 0x58, 0x20, 0x30, 0x38, 0x08, 0x18, 0x40, 0x48, 0x60, 0x940):
             n_ptr = _rp(scanner, props + noff)
             if not _is_valid_ptr(n_ptr):
                 continue
@@ -367,8 +403,12 @@ class MissileScanner:
             clean_n, should_reject = _extract_clean_weapon_name(s)
             if should_reject:
                 return "", True
-            if clean_n and not cand_name:
-                cand_name = clean_n
+            if clean_n:
+                if clean_n.lower() not in generic_names:
+                    cand_name = clean_n
+                    break
+                if not cand_name:
+                    cand_name = clean_n
         if cand_name:
             if len(self._props_name_cache) > 500:
                 self._props_name_cache.clear()
@@ -556,15 +596,15 @@ class MissileScanner:
             self._scan_counter += 1
             new_active_entries = set()
 
-            # 2a. Fast-Path: Direct Query Selector (DaECS class_table) & Warm Active Archetypes (~0.01ms)
-            # Expire learned entries that have seen no active weapons for > 30.0s
-            expired = [sl for sl, t in self._active_entries.items() if (now - t) > 30.0]
+            # 2a. Fast-Path: Warm Active Archetypes (~0.01ms) + Verified Query Sublists
+            # Expire learned entries that have seen no active weapons for > 120.0s
+            expired = [sl for sl, t in self._active_entries.items() if (now - t) > 120.0]
             for sl in expired:
                 del self._active_entries[sl]
             fast_sublists = set(self._active_entries.keys())
             class_t = self._class_table
             if not _is_valid_ptr(class_t):
-                for c_off in (0x7f0, 0x570, 0x5e8, OFF_ECS_CLASS_TABLE, 0x4a8):
+                for c_off in (0x578, 0x5e8, 0x570, 0x4a8, OFF_ECS_CLASS_TABLE):
                     cand_c = _rp(scanner, mgr + c_off)
                     if _is_valid_ptr(cand_c) and cand_c != node_t:
                         class_t = cand_c
@@ -577,8 +617,12 @@ class MissileScanner:
                     q_addr = class_t + (sel << 6)
                     meta = scanner.read_mem(q_addr, 64)
                     if meta and len(meta) >= 16:
+                        req_c = meta[0]
+                        opt_c = meta[1]
                         n_sub = struct.unpack_from("<H", meta, 2)[0]
-                        if 0 < n_sub <= 32:  # Pure rocket query descriptors typically have <= 16 sublists
+                        # Require realistic DaECS Query header (1..15 req, <=10 opt, 2..32 sublists)
+                        # to reject template-string index tables (e.g. Dec 2026 mgr+0x7f0 false hits).
+                        if (1 <= req_c <= 15) and (opt_c <= 10) and (2 <= n_sub <= 32):
                             sub_base = (q_addr + 4) if n_sub <= 9 else struct.unpack_from("<Q", meta, 8)[0]
                             if _is_valid_ptr(sub_base) or n_sub <= 9:
                                 raw_sl = scanner.read_mem(sub_base, n_sub * 4)
@@ -586,7 +630,7 @@ class MissileScanner:
                                     sel_added = False
                                     for i in range(n_sub):
                                         s_idx = struct.unpack_from("<I", raw_sl, i * 4)[0]
-                                        if 0 < s_idx < 4096:
+                                        if 0 < s_idx < NODE_ENTRY_WINDOW:
                                             fast_sublists.add(s_idx)
                                             sel_added = True
                                     if sel_added and matched_sel is None:
@@ -603,6 +647,8 @@ class MissileScanner:
                 capacity = struct.unpack_from("<I", desc, 0x14)[0]
                 if count == 0 or not _is_valid_ptr(storage) or (storage & 7 != 0):
                     continue
+                if capacity == 0 or count > capacity or capacity > 8192:
+                    continue
                 read_bytes = min(max(capacity * 64, 2048), 65536)
                 bulk = scanner.read_mem(storage, read_bytes)
                 if not bulk or len(bulk) < 8:
@@ -616,57 +662,56 @@ class MissileScanner:
                             found_missiles.append(m)
                             new_active_entries.add(sl)
 
-            # 2b. Sweep Fallback: Rapid background sweep to discover newly spawned unguided rockets and bombs.
-            # Unguided rockets and bombs reside in archetypes not covered by guided missile selectors.
-            # Running a background sweep every 1.2s (with active weapons) or 1.5s (idle) guarantees
-            # zero delay and zero blinking for bombs/rockets without adding noticeable CPU overhead (<0.02ms).
-            time_since_sweep = now - self._last_sweep_time
-            run_sweep = (time_since_sweep >= (1.2 if found_missiles else 1.5))
+            # 2b. Differential & Periodic Full Sweep across ECS nodes 0..NODE_ENTRY_WINDOW (2048).
+            # Fast differential sweep runs every 0.20s checking ONLY nodes whose (storage, count) changed
+            # (eliminates the 1.5s blind spot on high-speed SAM launches for nodes >= 350 too!).
+            # Full sweep runs every 1.2s to catch same-count slot reuse (1 -> 0 -> 1 between sweeps).
+            time_since_full = now - self._last_sweep_time
+            time_since_diff = now - self._last_diff_sweep_time
+            run_full_sweep = (time_since_full >= 1.2)
+            run_sweep = run_full_sweep or (time_since_diff >= 0.20)
 
             if run_sweep:
-                self._last_sweep_time = now
+                if run_full_sweep:
+                    self._last_sweep_time = now
+                self._last_diff_sweep_time = now
                 table_bytes = scanner.read_mem(node_t, NODE_ENTRY_WINDOW * 0x20)
                 if table_bytes and len(table_bytes) >= 0x20:
-                    num_entries = len(table_bytes) // 0x20
-                    for entry_idx in range(num_entries):
-                        if entry_idx in fast_sublists and len(found_missiles) > 0:
-                            continue  # Already checked above
-                        data = table_bytes[entry_idx * 0x20 : (entry_idx + 1) * 0x20]
-                        if all(b == 0 for b in data):
+                    aligned_len = (len(table_bytes) // 0x20) * 0x20
+                    for entry_idx, (storage, count, capacity) in enumerate(
+                        struct.iter_unpack("<QI8xI8x", table_bytes[:aligned_len])
+                    ):
+                        if count == 0 or capacity == 0 or count > capacity or capacity > 8192:
+                            self._node_sig_cache.pop(entry_idx, None)
                             continue
-                        count = struct.unpack_from("<I", data, 8)[0]
-                        if count == 0:
-                            continue
-                        storage = struct.unpack_from("<Q", data, 0)[0]
                         if not _is_valid_ptr(storage) or (storage & 0x7 != 0):
                             continue
-                        capacity = struct.unpack_from("<I", data, 0x14)[0]
-                        if capacity == 0 or count > capacity or capacity > 8192:
-                            continue
+                        if (storage >> 32) != 0 and (storage & 0xFFFFFFFF) < 0x10000:
+                            continue  # Reject packed uint32 pairs past node_table capacity
 
-                        # Fast EID check: Node storage offset +0x00 is entity_id (dynamic projectiles: 32 <= eid <= 1_000_000_000)
-                        sample = scanner.read_mem(storage, 8)
-                        if not sample:
+                        sig = (storage, count)
+                        prev_sig = self._node_sig_cache.get(entry_idx)
+                        self._node_sig_cache[entry_idx] = sig
+
+                        if entry_idx in fast_sublists:
+                            continue  # Already scanned in 2a above
+                        if (not run_full_sweep) and (prev_sig == sig):
                             continue
-                        eid_head = struct.unpack_from("<I", sample, 0)[0]
-                        if eid_head < 32 or eid_head > 1_000_000_000:
-                            continue  # Skip buildings, hangar scenery, and static map meshes!
 
                         read_bytes = min(max(capacity * 64, 2048), 65536)
                         bulk = scanner.read_mem(storage, read_bytes)
                         if not bulk or len(bulk) < 8:
                             continue
-                        for idx in range(len(bulk) // 8):
-                            try:
-                                ptr = struct.unpack_from("<Q", bulk, idx * 8)[0]
-                                if _is_valid_ptr(ptr) and (ptr & 0x7 == 0) and ptr not in seen_ptrs:
+                        for (ptr,) in struct.iter_unpack("<Q", bulk[: (len(bulk) // 8) * 8]):
+                            if _is_valid_ptr(ptr) and (ptr & 0x7 == 0) and ptr not in seen_ptrs:
+                                try:
                                     m = self._check_rocket(scanner, ptr, entry_idx)
                                     if m and m.name != "":
                                         seen_ptrs.add(m.ptr)
                                         found_missiles.append(m)
                                         new_active_entries.add(entry_idx)
-                            except Exception:
-                                continue
+                                except Exception:
+                                    continue
 
             if new_active_entries:
                 for sl in new_active_entries:
@@ -680,15 +725,12 @@ class MissileScanner:
                 self.ecs_working = True
                 nodes_desc = ", ".join(f"#{s}" for s in sorted(self._active_entries.keys())[:4])
                 self.ecs_state = f"SELF-LEARNING (Node {nodes_desc})"
-            elif _is_valid_ptr(class_t):
-                self.ecs_working = True
-                self.ecs_state = f"FAST-PATH READY [SEL {self._fast_selectors[0]}]"
             elif run_sweep:
-                self.ecs_working = False
-                self.ecs_state = "SWEEP FALLBACK (0..350)"
+                self.ecs_working = True
+                self.ecs_state = f"DIFF-SWEEP (0..{NODE_ENTRY_WINDOW})"
             else:
-                self.ecs_working = False
-                self.ecs_state = "SEARCHING SELECTOR"
+                self.ecs_working = True
+                self.ecs_state = "MONITORING ECS"
         else:
             self.ecs_working = False
             self.ecs_state = "SEARCHING ECS MGR"
@@ -751,7 +793,7 @@ class MissileScanner:
                         phase = p_lo
                         self._sync_discovered_offsets(phase_off=ph_cand)
                         break
-        if phase == 6 or phase_alt == 6 or phase > 32 or phase_alt > 32:
+        if phase == 6 or phase_alt == 6 or (phase > 32 and (phase_alt == 0 or phase_alt > 32)):
             self._entity_name_cache.pop(ptr, None)
             self._entity_id_cache.pop(ptr, None)
             return None
@@ -774,7 +816,7 @@ class MissileScanner:
                         break
 
         # Persistent Entity ID cache to bridge transient zero readings
-        if 32 <= eid <= 1_000_000_000:
+        if eid >= 32 and not _is_ascii_fourcc(eid):
             if len(self._entity_id_cache) > 1000:
                 self._entity_id_cache.clear()
             self._entity_id_cache[ptr] = eid
@@ -787,11 +829,9 @@ class MissileScanner:
         guid = guid_info["ptr"] if guid_info else 0
         
         # 🛡️ VALIDATION: Filter out fake/garbage entities and non-rocket objects
-        # 1. Entity ID: Active projectile IDs are normal positive integers (<= 1,000,000,000).
-        # Dynamic match projectiles have IDs >= 32 (Dagor dynamic replicated entities have bit 26 set: ~67M+).
-        # Rejects 1..31 (engine root/internal nodes, e.g. EntityID 7) and ASCII string garbage (e.g. 1802396020 = "tblk").
-        # If eid == 0 (e.g. from proj list), it will be synthesized once weapon name is validated below.
-        if eid != 0 and (eid < 32 or eid > 1_000_000_000):
+        # 1. Entity ID: Reject internal root/low IDs (<32) and 4-byte ASCII text garbage (e.g. "tblk").
+        # Allow high-generation DaECS EntityIds (> 1_000_000_000) seen in long multiplayer matches.
+        if eid != 0 and (eid < 32 or _is_ascii_fourcc(eid)):
             return None
 
         # 2. State: In-flight missiles typically have states 0..11.
@@ -1009,9 +1049,11 @@ class MissileScanner:
                         else:
                             tgt = 0
 
-        # 🚫 FILTER: Ignore invalid entities / ghost dummies (Owner in (0, 1, None) AND tracking == 255)
+        # 🚫 FILTER: Ignore unnamed/generic ghost dummies with Owner in (0, 1, None) AND tracking == 255.
+        # Keep real-match server-replicated enemy SAMs/missiles with confirmed specific weapon names.
         if (owner in (0, 1) or owner is None) and raw_tracking == 255:
-            return None
+            if name in ("", "guided_missile.blk", "missile.blk", "rocket.blk") and not _is_valid_ptr(guid):
+                return None
 
         m.is_locked = is_locked
         m.is_tracking = is_tracking

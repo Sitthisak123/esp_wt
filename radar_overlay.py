@@ -442,8 +442,15 @@ def resolve_cm_scancode(key):
 
 
 SAM_WEAPON_KEYWORDS = (
-    "sam", "mim146", "mim-146", "roland", "vt1", "vt-1",
-    "pantsir", "9m311", "9m331", "tor", "strela", "tunguska", "adats",
+    "sam", "mim146", "mim-146", "roland", "vt_1", "vt1", "vt-1",
+    "pantsir", "95ya6", "57e6", "9m311", "9m331", "9m337", "9m338", "9m33",
+    "9m37", "9m333", "9m38", "9m317", "9m39", "tor", "strela", "tunguska", "adats",
+    "osa", "buk", "kub", "3m9", "hq_17", "hq17", "fm_80", "fm80", "fb_10", "fb10", "cs_sa5",
+    "rbs_70", "rbs70", "rb_70", "rb70", "bolide", "starstreak", "hvm", "martlet", "rapier", "jernas",
+    "type_81", "type81", "type_91", "type91", "type_93", "type93", "tan_sam", "tansam",
+    "fim_92", "fim92", "stinger", "igla", "mistral", "hn_6", "hn6", "qw_2", "qw2",
+    "mim_72", "mim72", "chaparral", "mim_23", "mim23", "crotale", "ito_90", "ito90",
+    "iris_t_sl", "irist_sl", "slm", "aster", "nasams", "claws", "spyder", "amraam_sl", "tc_1", "tc1",
 )
 
 
@@ -451,6 +458,18 @@ def _is_sam_weapon_name(weapon_name: str) -> bool:
     """Return True if weapon name corresponds to a surface-to-air / beam-riding SAM."""
     w = (weapon_name or "").lower()
     return any(k in w for k in SAM_WEAPON_KEYWORDS)
+
+
+def _is_dummy_untracked_missile(m) -> bool:
+    """Reject unnamed/generic dummies with missing owner and uninitialized tracking (255)."""
+    m_owner = getattr(m, 'owner', 0)
+    m_trk = getattr(m, 'tracking', 0)
+    m_guid = getattr(m, 'guidance_ptr', 0)
+    m_name = getattr(m, 'name', '') or ''
+    if (m_owner in (0, 1, None)) and m_trk == 255:
+        if m_name in ("", "guided_missile.blk", "missile.blk", "rocket.blk") and not m_guid:
+            return True
+    return False
 
 # 🟡 STAGE 1: ระยะไกล / เตือนภัยล่วงหน้า (Early Warning - Long Range)
 AUTO_CM_STAGE1_MAX_RANGE        = 3500.0        # ระยะทางไกลสุดที่เริ่มทำงาน (เมตร)
@@ -2777,7 +2796,12 @@ def _is_saclos_missile(weapon_name: str, weapon_profile: str = "") -> bool:
     if prof in ("IR", "ARH", "SARH", "ROCKET", "BOMB", "BALLISTIC"):
         return False
     w = (weapon_name or "").lower()
-    if any(k in w for k in ("strela", "stinger", "igla", "mistral")):
+    if any(k in w for k in (
+        "strela", "9m37", "9m333", "stinger", "fim_92", "fim92", "igla", "9m39",
+        "mistral", "type_81", "type81", "type_91", "type91", "type_93", "type93",
+        "tan_sam", "tansam", "hn_6", "hn6", "qw_2", "qw2", "mim_72", "mim72",
+        "chaparral", "fb_10", "fb10", "tc_1", "tc1", "cs_sa5", "iris_t", "irist", "slm",
+    )):
         return False
     return _is_sam_weapon_name(w)
 
@@ -2843,7 +2867,12 @@ def evaluate_saclos_sam_threat(
         approaching = (dist > 0.0 and dot > 0.0 and speed > 20.0 and closing_speed > 5.0 and cos_angle > 0.15)
         return bool(approaching or is_heading_to_me), True
 
-    terminal_collision = bool(is_heading_to_me and dist < 1200.0 and cos_angle > 0.88 and closing_speed > 50.0)
+    terminal_collision = bool(
+        is_heading_to_me and (
+            (dist < 1200.0 and cos_angle > 0.88 and closing_speed > 50.0)
+            or (dist < 3500.0 and cos_angle > 0.92 and closing_speed > 60.0)
+        )
+    )
     return terminal_collision, False
 
 
@@ -5224,6 +5253,10 @@ class ESPOverlay(QOpenGLWidget):
         prev_meta = self.last_velocity_meta.get(u_ptr, {})
         pos_vel = None
 
+        is_new_pos_tick = False
+        pos_tick_dt = float(prev_meta.get("pos_tick_dt", 0.02) or 0.02)
+        raw_tick_dt = float(prev_meta.get("raw_tick_dt", 0.02) or 0.02)
+
         if is_air and pos:
             air_hist = self.air_pos_history.setdefault(u_ptr, [])
 
@@ -5237,60 +5270,69 @@ class ESPOverlay(QOpenGLWidget):
                     is_new_sample = False
 
             if is_new_sample:
+                is_new_pos_tick = True
+                if air_hist:
+                    dt_p = curr_t - air_hist[-1][0]
+                    if 0.005 <= dt_p <= 1.50:
+                        pos_tick_dt = (pos_tick_dt * 0.70) + (dt_p * 0.30)
                 air_hist.append((curr_t, pos))
 
-            # รักษาประวัติ Unique Ticks ในกรอบเวลา 0.12s หรือไม่เกิน 6 จุดล่าสุด (ตอบสนองไวเมื่อเป้าหักหัวฉับพลัน)
-            air_hist = [(t, p) for t, p in air_hist if curr_t - t <= 0.12]
-            if len(air_hist) > 6:
-                air_hist = air_hist[-6:]
+            # กรอบเวลาปรับอัตโนมัติตาม tickrate (ใกล้ ~0.35s, ไกลที่เกมลด tickrate ขยายถึง 1.50s และไม่ลบจุดล่าสุดก่อนครบ 2 จุด)
+            pos_win_s = max(0.35, min(1.50, pos_tick_dt * 4.5))
+            filtered_hist = [(t, p) for t, p in air_hist if curr_t - t <= pos_win_s]
+            if len(filtered_hist) < 2 and air_hist and (curr_t - air_hist[-1][0] <= 1.50):
+                filtered_hist = air_hist[-2:]
+            air_hist = filtered_hist[-6:]
             self.air_pos_history[u_ptr] = air_hist
 
-            # 🛡️ Stage 2 Denoise: Moving Linear Regression (Closed-form Least Squares)
-            if len(air_hist) >= 3:
-                t_span = air_hist[-1][0] - air_hist[0][0]
-                if t_span >= 0.025:
-                    mean_t = sum(t for t, _ in air_hist) / len(air_hist)
-                    denom = sum((t - mean_t) ** 2 for t, _ in air_hist)
-                    if denom > 1e-7:
-                        raw_pv = (
-                            sum((t - mean_t) * p[0] for t, p in air_hist) / denom,
-                            sum((t - mean_t) * p[1] for t, p in air_hist) / denom,
-                            sum((t - mean_t) * p[2] for t, p in air_hist) / denom,
-                        )
-                        prev_pv = prev_meta.get("pos_vel")
-                        if prev_pv and len(prev_pv) == 3:
-                            # 55% ค่าเดิม + 45% Linear Regression ใหม่ เพื่อลด lag ตอนเข้าประชิด/หักเลี้ยว
-                            pos_vel = (
-                                prev_pv[0] * 0.55 + raw_pv[0] * 0.45,
-                                prev_pv[1] * 0.55 + raw_pv[1] * 0.45,
-                                prev_pv[2] * 0.55 + raw_pv[2] * 0.45,
+            # 🛡️ Stage 2 Denoise: Moving Linear Regression เฉพาะเมื่อมี Pos Tick ใหม่ (ไม่คำนวณซ้ำบน sub-tick)
+            if is_new_pos_tick:
+                pv_alpha = 0.35 if pos_tick_dt > 0.08 else 0.45
+                if len(air_hist) >= 3:
+                    t_span = air_hist[-1][0] - air_hist[0][0]
+                    if t_span >= 0.025:
+                        mean_t = sum(t for t, _ in air_hist) / len(air_hist)
+                        denom = sum((t - mean_t) ** 2 for t, _ in air_hist)
+                        if denom > 1e-7:
+                            raw_pv = (
+                                sum((t - mean_t) * p[0] for t, p in air_hist) / denom,
+                                sum((t - mean_t) * p[1] for t, p in air_hist) / denom,
+                                sum((t - mean_t) * p[2] for t, p in air_hist) / denom,
                             )
-                        else:
-                            pos_vel = raw_pv
-            elif len(air_hist) >= 2:
-                t_old, p_old = air_hist[0]
-                t_new, p_new = air_hist[-1]
-                dt_win = t_new - t_old
-                if dt_win >= 0.018:
-                    dp_mag = math.hypot(p_new[0] - p_old[0], p_new[1] - p_old[1], p_new[2] - p_old[2])
-                    if dp_mag > 0.02:
-                        raw_pv = (
-                            (p_new[0] - p_old[0]) / dt_win,
-                            (p_new[1] - p_old[1]) / dt_win,
-                            (p_new[2] - p_old[2]) / dt_win,
-                        )
-                        prev_pv = prev_meta.get("pos_vel")
-                        if prev_pv and len(prev_pv) == 3:
-                            pos_vel = (
-                                prev_pv[0] * 0.55 + raw_pv[0] * 0.45,
-                                prev_pv[1] * 0.55 + raw_pv[1] * 0.45,
-                                prev_pv[2] * 0.55 + raw_pv[2] * 0.45,
+                            prev_pv = prev_meta.get("pos_vel")
+                            if prev_pv and len(prev_pv) == 3:
+                                pos_vel = (
+                                    prev_pv[0] * (1.0 - pv_alpha) + raw_pv[0] * pv_alpha,
+                                    prev_pv[1] * (1.0 - pv_alpha) + raw_pv[1] * pv_alpha,
+                                    prev_pv[2] * (1.0 - pv_alpha) + raw_pv[2] * pv_alpha,
+                                )
+                            else:
+                                pos_vel = raw_pv
+                elif len(air_hist) >= 2:
+                    t_old, p_old = air_hist[0]
+                    t_new, p_new = air_hist[-1]
+                    dt_win = t_new - t_old
+                    if dt_win >= 0.018:
+                        dp_mag = math.hypot(p_new[0] - p_old[0], p_new[1] - p_old[1], p_new[2] - p_old[2])
+                        if dp_mag > 0.02:
+                            raw_pv = (
+                                (p_new[0] - p_old[0]) / dt_win,
+                                (p_new[1] - p_old[1]) / dt_win,
+                                (p_new[2] - p_old[2]) / dt_win,
                             )
-                        else:
-                            pos_vel = raw_pv
+                            prev_pv = prev_meta.get("pos_vel")
+                            if prev_pv and len(prev_pv) == 3:
+                                pos_vel = (
+                                    prev_pv[0] * (1.0 - pv_alpha) + raw_pv[0] * pv_alpha,
+                                    prev_pv[1] * (1.0 - pv_alpha) + raw_pv[1] * pv_alpha,
+                                    prev_pv[2] * (1.0 - pv_alpha) + raw_pv[2] * pv_alpha,
+                                )
+                            else:
+                                pos_vel = raw_pv
 
+            pos_expire_s = max(0.45, min(2.0, pos_tick_dt * 3.0))
             if pos_vel is None:
-                if air_hist and (curr_t - air_hist[-1][0] > 0.25):
+                if air_hist and (curr_t - air_hist[-1][0] > pos_expire_s):
                     pos_vel = (0.0, 0.0, 0.0)
                 elif prev_meta.get("pos_vel"):
                     pos_vel = prev_meta.get("pos_vel")
@@ -5335,12 +5377,17 @@ class ESPOverlay(QOpenGLWidget):
                 'last_val': None,
                 'last_change_t': 0.0,
                 'last_read_t': 0.0,
+                'tick_dt': 0.02,
             })
 
             if raw_valid:
                 last_v = tracker['last_val']
                 # ตรวจว่าค่าเวกเตอร์ RAW มีการขยับเปลี่ยน Tick จริงหรือไม่ (> 0.005 m/s)
                 if last_v is None or any(abs(raw_vel[i] - last_v[i]) > 0.005 for i in range(3)):
+                    if last_v is not None and tracker['last_change_t'] > 0.0:
+                        dt_r = curr_t - tracker['last_change_t']
+                        if 0.005 <= dt_r <= 1.50:
+                            tracker['tick_dt'] = (tracker.get('tick_dt', 0.02) * 0.70) + (dt_r * 0.30)
                     tracker['last_val'] = raw_vel
                     tracker['last_change_t'] = curr_t
                     is_new_raw_tick = True
@@ -5348,10 +5395,12 @@ class ESPOverlay(QOpenGLWidget):
                     # ค่าเดิมในเฟรมนี้ (Sub-tick frame)
                     is_new_raw_tick = False
                 tracker['last_read_t'] = curr_t
+                raw_tick_dt = float(tracker.get('tick_dt', 0.02) or 0.02)
 
                 dt_raw_stale = curr_t - tracker['last_change_t']
-                # ถือว่าสดใหม่ถ้ามีการอัปเดต Tick ภายใน 0.15s (>= 6.6 Hz)
-                is_raw_fresh = (dt_raw_stale <= 0.15)
+                # ปรับเกณฑ์ความสดตาม tickrate จริงของเป้า (ระยะใกล้ ~0.22s, ระยะไกลที่เกมลด tickrate ขยายถึง 1.2s)
+                raw_stale_limit = max(0.22, min(1.20, raw_tick_dt * 2.2))
+                is_raw_fresh = (dt_raw_stale <= raw_stale_limit)
             else:
                 is_raw_fresh = False
                 is_new_raw_tick = False
@@ -5407,6 +5456,7 @@ class ESPOverlay(QOpenGLWidget):
             'pos': pos,
             'vel': chosen_vel,
         }
+        eff_tick_dt = min(pos_tick_dt, raw_tick_dt) if (pos_vel and is_air) else raw_tick_dt
         self.last_velocity_meta[u_ptr] = {
             'source': source,
             'raw_vel': raw_vel,
@@ -5417,6 +5467,10 @@ class ESPOverlay(QOpenGLWidget):
             'chosen_vel': chosen_vel,
             'is_raw_fresh': is_raw_fresh if is_air else True,
             'is_new_raw_tick': is_new_raw_tick if is_air else True,
+            'is_new_pos_tick': is_new_pos_tick if is_air else True,
+            'pos_tick_dt': pos_tick_dt,
+            'raw_tick_dt': raw_tick_dt,
+            'eff_tick_dt': eff_tick_dt,
             'ground_motion_state': "move" if not is_air else "",
             'air_vel_info': air_vel_info,
         }
@@ -7163,7 +7217,9 @@ class ESPOverlay(QOpenGLWidget):
                         raw_v = vel_meta.get("raw_vel", vel)
                         pos_v = vel_meta.get("pos_vel")
                         is_fresh = vel_meta.get("is_raw_fresh", True)
-                        is_tick = vel_meta.get("is_raw_tick", True)
+                        is_tick = vel_meta.get("is_new_raw_tick", True)
+                        is_pos_tick = vel_meta.get("is_new_pos_tick", True)
+                        eff_tick_dt = vel_meta.get("eff_tick_dt", 0.02)
 
                         if getattr(self, 'show_debug_raw_leadmark', ENABLE_DEBUG_RAW_LEADMARK):
                             debug_raw_pos = raw_air_pos
@@ -7183,6 +7239,8 @@ class ESPOverlay(QOpenGLWidget):
                                 is_raw_fresh=is_fresh,
                                 is_new_raw_tick=is_tick,
                                 max_accel=eff_hybrid_cap,
+                                is_new_pos_tick=is_pos_tick,
+                                tick_dt=eff_tick_dt,
                             )
                             
                             # 2. นำข้อมูลที่ผ่านการกรอง (Smoothed) ไปใช้คำนวณ Leadmark ต่อไป
@@ -8935,14 +8993,10 @@ class ESPOverlay(QOpenGLWidget):
                             if getattr(m, 'entity_id', 0) < 32:
                                 continue
 
-                            # 🚫 กรองข้ามเฉพาะ ghost dummy ที่ไม่มี Owner (0x0, 0x1, None) และ tracking=255
-                            m_owner = getattr(m, 'owner', 0)
-                            m_trk = getattr(m, 'tracking', 0)
+                            # 🚫 กรองข้ามเฉพาะ ghost dummy ที่ไม่มี Owner, tracking=255 และไม่มีชื่อ/guidance จริง
                             m_guid = getattr(m, 'guidance_ptr', 0)
-                            m_is_locked = getattr(m, 'is_locked', False)
-                            m_is_tracking = getattr(m, 'is_tracking', False)
 
-                            if (m_owner in (0, 1, None)) and m_trk == 255:
+                            if _is_dummy_untracked_missile(m):
                                 continue
 
                             # 🚫 กรองข้าม fallback ghost missiles ("guided_missile.blk") ที่ไม่มีชื่อจริงและไม่มี guidance struct
@@ -9161,14 +9215,11 @@ class ESPOverlay(QOpenGLWidget):
                             del self.missile_tracks[ptr]
                             continue
 
-                        # 🚫 กรองข้ามเฉพาะ ghost dummy ที่ไม่มี Owner (0x0, 0x1, None) และ tracking=255
-                        m_owner = getattr(m, 'owner', 0)
+                        # 🚫 กรองข้ามเฉพาะ ghost dummy ที่ไม่มี Owner, tracking=255 และไม่มีชื่อ/guidance จริง
                         m_trk = getattr(m, 'tracking', 0)
                         m_guid = getattr(m, 'guidance_ptr', 0)
-                        m_is_locked = getattr(m, 'is_locked', False)
-                        m_is_tracking = getattr(m, 'is_tracking', False)
 
-                        if (m_owner in (0, 1, None)) and m_trk == 255:
+                        if _is_dummy_untracked_missile(m):
                             del self.missile_tracks[ptr]
                             continue
 
@@ -9214,11 +9265,11 @@ class ESPOverlay(QOpenGLWidget):
                         dist = math.sqrt(dx*dx + dy*dy + dz*dz)
                         if dist < 100000:
                             if MISSILE_ESP_ONLY_GUIDED:
-                                # ข้ามจรวด unguided ที่ไม่มีระบบนำวิถีเลย (tracking=0 หรือ 255 และไม่มีการล็อก)
+                                # ข้ามจรวด unguided ที่ไม่มีระบบนำวิถีเลย
                                 has_guid = bool(
                                     (m_trk != 0 and m_trk != 255 and (m.is_tracking or m.is_locked or m_trk == 1)) or
                                     (m.target_id > 0 and m.target_id != 65280 and m_trk != 0 and m_trk != 255) or
-                                    (_is_sam_weapon_name(m.name) and m_trk != 0 and m_trk != 255)
+                                    (_is_sam_weapon_name(m.name) and (m_trk in (1, 255) or m.is_tracking or m.is_locked))
                                 )
                                 if not has_guid:
                                     continue
@@ -9307,13 +9358,13 @@ class ESPOverlay(QOpenGLWidget):
 
                             # 3) SAM / SACLOS / Laser Beam-Riding / Command Guidance (เช่น MIM-146 ADATS, Roland, VT-1, Pantsir, Tunguska, Tor)
                             # ขีปนาวุธเหล่านี้ไม่มี Seeker Head ล็อก Unit ID แยกรายตัว (target_id มักเป็น 65280/0xFF00 หรือ 0)
-                            # หาก tracking=0 หรือ 255 หมายถึงไม่มีการนำวิถี (no guided / lost tracking / unguided / ballistic) -> DontPanic
-                            has_guidance = bool(
-                                m_trk != 0 and m_trk != 255 and
-                                (m.is_tracking or m.is_locked or m_trk == 1 or (_is_sam_weapon_name(m.name) and m.guidance_ptr and is_valid_ptr(m.guidance_ptr)))
-                            )
+                            is_sam_wep = _is_sam_weapon_name(m.name)
                             m_profile = getattr(m, 'profile', '') or tr.get('weapon_profile', '')
                             is_saclos = _is_saclos_missile(m.name, m_profile)
+                            has_guidance = bool(
+                                (m_trk != 0 and m_trk != 255 and (m.is_tracking or m.is_locked or m_trk == 1 or (is_sam_wep and m.guidance_ptr and is_valid_ptr(m.guidance_ptr))))
+                                or (is_sam_wep and is_saclos and m_trk == 255 and m.guidance_ptr and is_valid_ptr(m.guidance_ptr))
+                            )
                             shooter_barrel = None
                             if ENABLE_SACLOS_SHOOTER_AIM_CHECK and has_guidance and (not is_guided_to_other) and (not is_exact_locked_me) and is_saclos:
                                 owner_u = tr.get('owner_unit', 0) or ((m.owner & ~1) if m.owner else 0)
@@ -9339,6 +9390,14 @@ class ESPOverlay(QOpenGLWidget):
                                 closing_speed=closing_speed,
                                 cos_angle=cos_angle,
                             )
+                            # Midcourse / datalink / IR SAM heading directly at us before terminal target_id lock
+                            is_sam_midcourse_me = bool(
+                                is_sam_wep and not is_guided_to_other and is_heading_to_me
+                                and speed > 50.0 and closing_speed > 50.0 and cos_angle > 0.85
+                                and (m_trk != 0 or dist < 4000.0)
+                            )
+                            if is_sam_midcourse_me and (has_guidance or is_saclos):
+                                is_sam_guided_me = True
                             tr['shooter_aiming_me'] = shooter_aiming_me
 
                             is_guided_to_me = bool(is_exact_locked_me or is_sam_guided_me)
@@ -9347,8 +9406,8 @@ class ESPOverlay(QOpenGLWidget):
                             threat_to_me = False
                             if is_exact_locked_me:
                                 threat_to_me = True
-                            elif is_sam_guided_me:
-                                # SAM / SACLOS / Beam-Rider พุ่งตรงเข้าหาเครื่องเรา
+                            elif is_sam_guided_me or is_sam_midcourse_me:
+                                # SAM / SACLOS / Beam-Rider / Midcourse SAM พุ่งตรงเข้าหาเครื่องเรา
                                 threat_to_me = True
                             elif not MISSILE_ALERT_ONLY_GUIDED and is_heading_to_me:
                                 if not is_guided_to_other or dist <= AUTO_CM_STAGE1_MAX_RANGE or time_to_impact <= AUTO_CM_STAGE1_TIME_LEFT:
