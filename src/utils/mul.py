@@ -71,20 +71,20 @@ OFF_ACTIVE_EXTRA_UNIT_LISTS = (
 ENABLE_WORLD_UNIT_LIST_FALLBACK = True
 OFF_AIR_UNITS       = (0x320, True)
 OFF_AIR_MOVEMENT    = 0x0018      # 🎯 Air-specific movement ptr from air kinematics dumpers (Legacy net)
-OFF_AIR_VEL         = 0x0318      # 🎯 Velocity (FLOAT Vector 12-byte)
-OFF_AIR_OMEGA       = 0x0550      # 🌪️ Angular Velocity (Updated 2026-09: 0x0550 FLOAT vec3)
+OFF_AIR_VEL         = 0x0320      # 🎯 Velocity (FLOAT Vector 12-byte, shifted +8 from 0x0318)
+OFF_AIR_OMEGA       = 0x0558      # 🌪️ Angular Velocity (Updated: 0x0558 FLOAT vec3, shifted +8 from 0x0550)
 OFF_AIR_HIGH_TICK_MOVEMENT = 0x24C0  # 🚀 Universal High-Tick Air Movement pointer (0x24C0, ~44-60 Hz)
-OFF_AIR_HIGH_TICK_VEL      = 0x0E90  # 🚀 Universal High-Tick Air Speed (SCALAR FLOAT at 0x24C0 + 0x0E90, ~44-48 Hz)
-OFF_AIR_HIGH_TICK_VEC3     = 0x17D8  # 🚀 Universal High-Tick Air 3D World Vector (0x17D8 primary, 100% Match in Real Match & Ground Truth)
-OFF_AIR_HIGH_TICK_VEC3_CANDS = (0x17D8, 0x1D08, 0x1EBC, 0x1E8C, 0x1E5C, 0x2310, 0x22D0, 0x2350, 0x2390)
-OFF_AIR_HIGH_TICK_POS_BUF  = 0x01A8  # 🚀 Client Interpolation Position Buffer (0x24C0 + 0x01A8, ~46.4 Hz)
+OFF_AIR_HIGH_TICK_VEL      = 0x1028  # 🚀 Universal High-Tick Air Speed (SCALAR FLOAT at 0x24C0 + 0x1028, shifted +0x198 from 0x0E90)
+OFF_AIR_HIGH_TICK_VEC3     = 0x1FC8  # 🚀 Universal High-Tick Air 3D World Vector (0x1FC8 Real Match ~57Hz + clean 0, fallback 0x1978/0x2598)
+OFF_AIR_HIGH_TICK_VEC3_CANDS = (0x1FC8, 0x1978, 0x217C, 0x214C, 0x211C, 0x2598, 0x17D8, 0x1D08, 0x1EBC, 0x1E8C, 0x1E5C, 0x2310, 0x22D0, 0x2350, 0x2390)
+OFF_AIR_HIGH_TICK_POS_BUF  = 0x022C  # 🚀 Client Interpolation Position Buffer (0x24C0 + 0x022C, shifted from 0x01A8)
 OFF_AIR_TARGET_HIGH_TICK_MOVEMENT = 0x20F0  # 🚀 High-Tick Target Air Movement pointer (41-60 Hz)
 OFF_AIR_TARGET_HIGH_TICK_VEL      = 0x07C0  # 🚀 High-Tick Air 3D Velocity (FLOAT vec3 at 0x20F0 + 0x07C0)
 OFF_AIR_ALT_HIGH_TICK_MOVEMENT    = OFF_AIR_TARGET_HIGH_TICK_MOVEMENT
 OFF_AIR_ALT_HIGH_TICK_VEL         = OFF_AIR_TARGET_HIGH_TICK_VEL
 OFF_MY_AIR_VEL      = 0x0068      # My air velocity: DOUBLE vec3 at move_ptr + 0x0068 (47.5Hz)
-OFF_MY_AIR_MOVEMENT = 0x0D48      # My air movement pointer (Updated 2026-09: 0x0D48 / 0x0D50)
-OFF_MY_AIR_OMEGA    = 0x0098      # 🌪️ My air angular velocity: DOUBLE vec3 at move_ptr + 0x0098 (Updated 2026-09)
+OFF_MY_AIR_MOVEMENT = 0x0D00      # My air movement pointer (Updated: 0x0D00 / 0x0D08, shifted from 0x0D48)
+OFF_MY_AIR_OMEGA    = 0x0098      # 🌪️ My air angular velocity: DOUBLE vec3 at move_ptr + 0x0098
 
 # 🚀 Missile/Rocket Projectile & ECS Offsets (confirmed 2026-11 patch)
 OFF_PROJ_LIST       = 0xae17978   # base + this → pointer to active projectile table (Tab<Projectile>, updated Dec 2026)
@@ -217,6 +217,7 @@ VELOCITY_LOG_CACHE = {}
 _PINCE_SEGMENT_CACHE: Dict[Tuple[int, int], int] = {}
 _AIR_VEC3_OFFSET_CACHE: Dict[int, int] = {}
 _GLOBAL_AIR_VEC3_LAST_OFF: int = 0
+_AIR_SLOW_NET_VEC3_OFF: int = 0x2598  # Slow ~1Hz net buffer mirror (0x0018+0x0320); never cache globally over high-tick offsets
 
 PLAYABLE_AIR_TAGS = {
     "exp_fighter",
@@ -2217,21 +2218,23 @@ def get_air_velocity_detailed(scanner, u_ptr, collect_all_raw=False):
                         if collect_all_raw:
                             info["all_raw"]["0x24C0_0x0E90"] = (speed_scalar, 0.0, 0.0)
 
-                # 2. Order candidate offsets with cached unit/global match first to cut 9 syscalls -> 1
+                # 2. Order candidate offsets with per-unit cache first (only fall back to global high-tick cache)
                 cached_off = _AIR_VEC3_OFFSET_CACHE.get(u_ptr) or _GLOBAL_AIR_VEC3_LAST_OFF
-                if speed_scalar > 0.1 or collect_all_raw:
+                if cached_off == _AIR_SLOW_NET_VEC3_OFF:
+                    cached_off = 0
+                if speed_scalar > 1.5 or collect_all_raw:
                     if cached_off and cached_off in OFF_AIR_HIGH_TICK_VEC3_CANDS:
                         cand_list = (cached_off,) + tuple(o for o in OFF_AIR_HIGH_TICK_VEC3_CANDS if o != cached_off)
                     else:
                         cand_list = OFF_AIR_HIGH_TICK_VEC3_CANDS
                 else:
-                    # Parked / zero-airspeed aircraft: avoid probing 9 offsets every frame
-                    first_off = cached_off if (cached_off in OFF_AIR_HIGH_TICK_VEC3_CANDS) else OFF_AIR_HIGH_TICK_VEC3
-                    cand_list = (first_off,) if first_off == OFF_AIR_HIGH_TICK_VEC3 else (first_off, OFF_AIR_HIGH_TICK_VEC3)
+                    # Zero-airspeed / far targets: probe high-tick 0x1FC8 + legacy net 0x2598 without 15 syscalls
+                    cand_list = (OFF_AIR_HIGH_TICK_VEC3, _AIR_SLOW_NET_VEC3_OFF)
 
                 v_3d = None
                 v3_found_off = 0
                 best_diff = 999999.0
+                high_tick_break_tol = max(0.8, speed_scalar * 0.01) if speed_scalar > 1.5 else 0.0
                 for v_cand_off in cand_list:
                     v_3d_raw = scanner.read_mem(m_ptr + v_cand_off, 12)
                     if v_3d_raw and len(v_3d_raw) == 12:
@@ -2242,28 +2245,41 @@ def get_air_velocity_detailed(scanner, u_ptr, collect_all_raw=False):
                             if collect_all_raw:
                                 info["all_raw"][f"0x24C0_0x{v_cand_off:04X}"] = (v3x, v3y, v3z)
                             if mag > 0.05:
-                                diff = abs(mag - speed_scalar) if speed_scalar > 0.1 else abs(mag)
+                                # Guard against sentinel (-1, -1, 0) dummy vectors and shifted scalar 1.0 traps
+                                is_dummy_vec = (abs(v3x + 1.0) < 1e-4 and abs(v3y + 1.0) < 1e-4 and abs(v3z) < 1e-4)
+                                if is_dummy_vec:
+                                    continue
+                                if speed_scalar <= 1.5 and mag < 2.5:
+                                    continue
+                                diff = abs(mag - speed_scalar) if speed_scalar > 1.5 else abs(mag)
                                 if diff < best_diff:
                                     best_diff = diff
                                     v_3d = (v3x, v3y, v3z)
                                     v3_found_off = v_cand_off
-                                    if diff < 0.05 or (speed_scalar > 1.0 and v_cand_off == cached_off and diff <= max(2.0, speed_scalar * 0.05)):
+                                    if (
+                                        (speed_scalar > 1.5 and v_cand_off != _AIR_SLOW_NET_VEC3_OFF and diff < high_tick_break_tol)
+                                        or (speed_scalar > 1.5 and v_cand_off == _AIR_SLOW_NET_VEC3_OFF and diff < 0.25)
+                                        or (speed_scalar <= 1.5 and v_cand_off == OFF_AIR_HIGH_TICK_VEC3 and mag > 5.0)
+                                    ):
                                         break
 
                 # หากเวกเตอร์จาก 0x24C0 คลาดเคลื่อนเกินเกณฑ์ ให้ตัดทิ้งเพื่อเปิดทางให้ Fallback
-                if speed_scalar > 1.0 and best_diff > max(5.0, speed_scalar * 0.35):
+                if speed_scalar > 1.5 and best_diff > max(5.0, speed_scalar * 0.35):
                     v_3d = None
+                elif speed_scalar <= 1.5 and v_3d is not None and v3_found_off not in (OFF_AIR_HIGH_TICK_VEC3, _AIR_SLOW_NET_VEC3_OFF):
+                    if math.hypot(*v_3d) < 5.0:
+                        v_3d = None
 
-                # 3. รวมเวกเตอร์ทิศทาง 3 มิติเข้ากับขนาดความเร็ว High-Tick 0x0E90
+                # 3. รวมเวกเตอร์ทิศทาง 3 มิติเข้ากับขนาดความเร็ว High-Tick
                 if v_3d is not None:
-                    if speed_scalar > 1.0 and v3_found_off:
+                    if v3_found_off and v3_found_off != _AIR_SLOW_NET_VEC3_OFF and speed_scalar > 1.5 and best_diff < high_tick_break_tol:
                         if len(_AIR_VEC3_OFFSET_CACHE) > 512:
                             _AIR_VEC3_OFFSET_CACHE.clear()
                         _AIR_VEC3_OFFSET_CACHE[u_ptr] = v3_found_off
                         _GLOBAL_AIR_VEC3_LAST_OFF = v3_found_off
                     v3x, v3y, v3z = v_3d
                     mag = math.sqrt(v3x**2 + v3y**2 + v3z**2)
-                    if speed_scalar > 0.1 and mag > 0.01:
+                    if speed_scalar > 1.5 and mag > 0.01:
                         scale = speed_scalar / mag
                         final_vel = (v3x * scale, v3y * scale, v3z * scale)
                     else:
@@ -2294,7 +2310,7 @@ def get_air_velocity_detailed(scanner, u_ptr, collect_all_raw=False):
                             info["chosen_vel"] = (v20x, v20y, v20z)
                             return (v20x, v20y, v20z), info
 
-        # --- 3. Fallback to Legacy Rigid-Body Movement (0x18 + 0x0318) ---
+        # --- 3. Fallback to Legacy Rigid-Body Movement (0x18 + OFF_AIR_VEL) ---
         m18_raw = scanner.read_mem(u_ptr + OFF_AIR_MOVEMENT, 8)
         if m18_raw and len(m18_raw) == 8:
             m18_ptr = struct.unpack("<Q", m18_raw)[0]
@@ -2305,7 +2321,7 @@ def get_air_velocity_detailed(scanner, u_ptr, collect_all_raw=False):
                     if all(math.isfinite(x) and abs(x) < 2500.0 for x in (v18x, v18y, v18z)):
                         mag18 = math.sqrt(v18x**2 + v18y**2 + v18z**2)
                         if mag18 > 0.05:
-                            info["source"] = "0x0018_0x0318_rigid_body"
+                            info["source"] = f"0x0018_0x{OFF_AIR_VEL:04X}_rigid_body"
                             info["move_off"] = OFF_AIR_MOVEMENT
                             info["vel_off"] = OFF_AIR_VEL
                             info["move_ptr"] = m18_ptr
@@ -2322,25 +2338,41 @@ def get_air_velocity(scanner, u_ptr):
     v, _ = get_air_velocity_detailed(scanner, u_ptr)
     return v
 
+
+def _read_my_air_vec3_double(scanner, my_unit_ptr, vec_off, min_mag=0.0, max_comp=2000.0):
+    """Read high-precision <ddd> kinematic vector from ownship air-movement pointer."""
+    for off_mov in (OFF_MY_AIR_MOVEMENT, 0x0D08, 0x0D48, 0x0D50, 0x0D28, 0x0D10):
+        move_raw = scanner.read_mem(my_unit_ptr + off_mov, 8)
+        if not move_raw or len(move_raw) != 8:
+            continue
+        move_ptr = struct.unpack("<Q", move_raw)[0]
+        if is_valid_ptr(move_ptr) and (move_ptr & 0x7) == 0:
+            vec_raw = scanner.read_mem(move_ptr + vec_off, 24)
+            if vec_raw and len(vec_raw) == 24:
+                vx, vy, vz = struct.unpack("<ddd", vec_raw)
+                if (
+                    all(math.isfinite(v) and abs(v) < max_comp for v in (vx, vy, vz))
+                    and math.sqrt(vx * vx + vy * vy + vz * vz) >= min_mag
+                ):
+                    return (vx, vy, vz)
+    return None
+
+
 def get_my_air_velocity(scanner, my_unit_ptr):
     """
     [MY UNIT ONLY] ดึงความเร็วเครื่องบินเราเองแบบ High Precision (48-60Hz)
-    ใช้ Move Ptr: 0x0D48 / 0x0D50 | Vel Offset: 0x0068 | Type: DOUBLE
+    ใช้ Move Ptr: 0x0D00 / 0x0D08 (fallback 0x0D48/0x0D50) | Vel Offset: 0x0068 | Type: DOUBLE
+    พร้อม Fallback ไปยัง rigid-body 0x0018/0x24C0 หาก pointer หลักว่าง
     """
     try:
-        for off_mov in (OFF_MY_AIR_MOVEMENT, 0x0D50, 0x0D28, 0x0D10):
-            move_raw = scanner.read_mem(my_unit_ptr + off_mov, 8)
-            if not move_raw:
-                continue
-            move_ptr = struct.unpack("<Q", move_raw)[0]
-            if is_valid_ptr(move_ptr):
-                vel_raw = scanner.read_mem(move_ptr + OFF_MY_AIR_VEL, 24)
-                if vel_raw and len(vel_raw) == 24:
-                    vx, vy, vz = struct.unpack("<ddd", vel_raw)
-                    if any(abs(v) > 0.01 for v in (vx, vy, vz)) and all(abs(v) < 2000.0 for v in (vx, vy, vz)):
-                        return (vx, vy, vz)
+        res = _read_my_air_vec3_double(scanner, my_unit_ptr, OFF_MY_AIR_VEL, min_mag=0.01, max_comp=2000.0)
+        if res is not None:
+            return res
+        vel_fb, _ = get_air_velocity_detailed(scanner, my_unit_ptr)
+        if vel_fb and math.hypot(*vel_fb) > 0.05:
+            return vel_fb
         return (0.0, 0.0, 0.0)
-    except Exception as e:
+    except Exception:
         return (0.0, 0.0, 0.0)
 
 
@@ -2396,10 +2428,10 @@ def get_air_omega_detailed(scanner, unit_ptr):
                 omega_data = scanner.read_mem(mov_ptr + OFF_AIR_OMEGA, 12)
                 if omega_data and len(omega_data) == 12:
                     wx, wy, wz = struct.unpack("<fff", omega_data)
-                    if math.isfinite(wx) and math.isfinite(wy) and math.isfinite(wz):
+                    if all(math.isfinite(x) and abs(x) < 25.0 for x in (wx, wy, wz)):
                         info["raw_0550"] = (wx, wy, wz)
                         if (wx*wx + wy*wy + wz*wz) > 1e-4:
-                            info["source"] = "0x0018_0x0550"
+                            info["source"] = f"0x0018_0x{OFF_AIR_OMEGA:04X}"
                             info["offset"] = OFF_AIR_OMEGA
                             info["chosen_omega"] = (wx, wy, wz)
                             return (wx, wy, wz), info
@@ -2490,21 +2522,13 @@ def get_air_omega(scanner, unit_ptr):
 def get_my_air_omega(scanner, my_unit_ptr):
     """
     [MY UNIT ONLY] ดึงความเร็วเชิงมุมเครื่องบินเราเองแบบ High-Tick (~50Hz)
-    อ่านจาก OFF_MY_AIR_MOVEMENT (0x0D48 / 0x0D50) -> OFF_MY_AIR_OMEGA (0x0098) แบบ Double (<ddd)
+    อ่านจาก OFF_MY_AIR_MOVEMENT (0x0D00 / 0x0D08) -> OFF_MY_AIR_OMEGA (0x0098) แบบ Double (<ddd)
     """
     try:
-        for off_mov in (OFF_MY_AIR_MOVEMENT, 0x0D50, 0x0D28, 0x0D10):
-            move_raw = scanner.read_mem(my_unit_ptr + off_mov, 8)
-            if not move_raw:
-                continue
-            move_ptr = struct.unpack("<Q", move_raw)[0]
-            if is_valid_ptr(move_ptr):
-                omega_raw = scanner.read_mem(move_ptr + OFF_MY_AIR_OMEGA, 24)
-                if omega_raw and len(omega_raw) == 24:
-                    wx, wy, wz = struct.unpack("<ddd", omega_raw)
-                    if all(math.isfinite(v) for v in (wx, wy, wz)):
-                        return (wx, wy, wz)
-        return (0.0, 0.0, 0.0)
+        res = _read_my_air_vec3_double(scanner, my_unit_ptr, OFF_MY_AIR_OMEGA, min_mag=0.0, max_comp=25.0)
+        if res is not None:
+            return res
+        return get_air_omega(scanner, my_unit_ptr) or (0.0, 0.0, 0.0)
     except Exception as e:
         dprint(f"get_my_air_omega error: {e}", force=False)
         return (0.0, 0.0, 0.0)

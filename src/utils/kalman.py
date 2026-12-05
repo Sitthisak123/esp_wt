@@ -17,12 +17,24 @@ class OneEuroFilter2D:
         self.dx_prev = 0.0
         self.dy_prev = 0.0
         self.t_prev = None
+        self._mode = None
+
+    def reset(self):
+        """Reset filter state (e.g. when switching between relative and absolute coordinate spaces)."""
+        self.x_prev = None
+        self.y_prev = None
+        self.dx_prev = 0.0
+        self.dy_prev = 0.0
+        self.t_prev = None
 
     def _alpha(self, cutoff, dt):
         tau = 1.0 / (2.0 * math.pi * cutoff)
         return 1.0 / (1.0 + tau / dt)
 
-    def filter(self, x, y, t):
+    def filter(self, x, y, t, mode="rel"):
+        if mode != self._mode:
+            self.reset()
+            self._mode = mode
         if self.t_prev is None:
             self.x_prev = float(x)
             self.y_prev = float(y)
@@ -100,10 +112,13 @@ class KinematicKalmanFilter:
         self.R[0:3, 0:3] *= 0.5   # ความคลาดเคลื่อนของตำแหน่ง
         self.R[3:6, 3:6] *= 12.0  # ปรับเพิ่มเป็น 12.0 เพื่อกรองความเร็ว sub-tick jitter ให้เนียนนิ่ง
         self._R_work = self.R.copy()
-        
         self.last_time = time.time()
+        self._last_vel_obs = None
+        self._obs_elapsed = 0.0
+        self._last_pos_obs = None
+        self._frozen_frames = 0
 
-    def _predict_step(self, dt):
+    def _predict_step(self, dt, accel_variance=10.0):
         """Predict state forward by dt seconds using in-place pre-allocated F and Q matrices."""
         F = self._F
         Q = self._Q
@@ -112,7 +127,6 @@ class KinematicKalmanFilter:
         dt3 = dt2 * dt
         dt4 = dt3 * dt
         dt5 = dt4 * dt
-        accel_variance = 4.0
 
         q_pp = (dt5 / 20.0) * accel_variance
         q_pv = (dt4 / 8.0) * accel_variance
@@ -167,7 +181,7 @@ class KinematicKalmanFilter:
         if dt <= 0:
             dt = 0.01
             
-        self._predict_step(dt)
+        self._predict_step(dt, accel_variance=16.0)
         self._update_step(pos, vel, self.R)
         
         # ส่งค่าที่สมูทแล้วกลับไปใช้งาน
@@ -177,7 +191,7 @@ class KinematicKalmanFilter:
         
         return smoothed_pos, smoothed_vel, smoothed_acc
 
-    def update_hybrid(self, pos, raw_vel, pos_vel, is_raw_fresh=True, is_new_raw_tick=True):
+    def update_hybrid(self, pos, raw_vel, pos_vel, is_raw_fresh=True, is_new_raw_tick=True, max_accel=None):
         """
         ระบบผสานความเร็วสองทาง (Hybrid Sensor Fusion)
         - Sub-tick frames: Inject POS Vel ที่ความถี่สูง 60+ Hz
@@ -189,28 +203,78 @@ class KinematicKalmanFilter:
         
         if dt <= 0:
             dt = 0.01
+        self._obs_elapsed += dt
 
-        self._predict_step(dt)
-
-        # 2. UPDATE (เลือก Measurement และปรับแต่ง R Matrix ตามความสดใหม่ของ RAW Tick)
+        # 1. Select Measurement, process noise, and adaptive G limit based on tick freshness
         raw_valid = raw_vel and (abs(raw_vel[0]) > 0.01 or abs(raw_vel[1]) > 0.01 or abs(raw_vel[2]) > 0.01)
         pos_valid = pos_vel and (abs(pos_vel[0]) > 0.01 or abs(pos_vel[1]) > 0.01 or abs(pos_vel[2]) > 0.01)
+        pos_unchanged = (
+            self._last_pos_obs is not None
+            and math.hypot(
+                pos[0] - self._last_pos_obs[0],
+                pos[1] - self._last_pos_obs[1],
+                pos[2] - self._last_pos_obs[2],
+            ) < 1e-4
+        )
+        self._last_pos_obs = pos
+
+        if (not is_raw_fresh) and (not is_new_raw_tick) and (not pos_valid) and raw_valid and pos_unchanged and math.hypot(*raw_vel) > 5.0:
+            self._frozen_frames += 1
+            if self._frozen_frames >= 2:
+                # Simulation clock paused: freeze position/velocity without predicting pos forward
+                for i in range(3):
+                    self.x[i, 0] = pos[i]
+                    self.x[i + 3, 0] = raw_vel[i]
+                    self.x[i + 6, 0] = 0.0
+                return (
+                    (float(pos[0]), float(pos[1]), float(pos[2])),
+                    (float(raw_vel[0]), float(raw_vel[1]), float(raw_vel[2])),
+                    (0.0, 0.0, 0.0),
+                )
+        else:
+            self._frozen_frames = 0
         
         R = self._R_work
         if is_raw_fresh and is_new_raw_tick and raw_valid:
-            # Anchor Mode: มี Tick สดใหม่จาก Rigid Body Physics
+            # Anchor Mode: มี Tick สดใหม่จาก Rigid Body Physics — ตอบสนอง High-G ได้ไวและคืนแนวตรงเมื่อหยุดเลี้ยว
             chosen_v = raw_vel
-            r_vel = 3.0  # Trust RAW Anchor
+            r_vel = 2.5
+            accel_var = 26.0
+            default_cap = 75.0
+            if self._last_vel_obs is not None and 0.005 <= self._obs_elapsed <= 0.25:
+                a_obs = math.hypot(
+                    raw_vel[0] - self._last_vel_obs[0],
+                    raw_vel[1] - self._last_vel_obs[1],
+                    raw_vel[2] - self._last_vel_obs[2],
+                ) / self._obs_elapsed
+                if a_obs < 1.5:
+                    self.x[6, 0] *= 0.45
+                    self.x[7, 0] *= 0.45
+                    self.x[8, 0] *= 0.45
+            self._last_vel_obs = raw_vel
+            self._obs_elapsed = 0.0
         elif pos_valid:
-            # Sub-tick Injection Mode / Stale Degradation: เติมเต็มความลื่นไหลด้วย POS Vel
             chosen_v = pos_vel
-            r_vel = 8.0  # Smooth Sub-tick Injection
+            if is_raw_fresh:
+                r_vel = 6.5
+                accel_var = 14.0
+                default_cap = 65.0
+            else:
+                r_vel = 10.0
+                accel_var = 4.0
+                default_cap = 30.0
         elif raw_valid:
             chosen_v = raw_vel
             r_vel = 12.0
+            accel_var = 4.0
+            default_cap = 30.0
         else:
             chosen_v = (self.x[3,0], self.x[4,0], self.x[5,0])
             r_vel = 50.0
+            accel_var = 2.0
+            default_cap = 25.0
+
+        self._predict_step(dt, accel_variance=accel_var)
         R[3, 3] = r_vel
         R[4, 4] = r_vel
         R[5, 5] = r_vel
@@ -221,10 +285,17 @@ class KinematicKalmanFilter:
         smoothed_vel = (self.x[3,0], self.x[4,0], self.x[5,0])
         smoothed_acc = (self.x[6,0], self.x[7,0], self.x[8,0])
 
-        # Stage 3 Acceleration Damping (จำกัดความเร่งไม่ให้เกิน 25.0 m/s^2 ป้องกันเป้ากระตุกสะบัด)
+        eff_cap = float(max_accel) if (max_accel is not None and max_accel > 0.0) else default_cap
         a_mag = math.hypot(*smoothed_acc)
-        if a_mag > 25.0:
-            scale_a = 25.0 / a_mag
+        if a_mag > eff_cap:
+            scale_a = eff_cap / a_mag
             smoothed_acc = (smoothed_acc[0] * scale_a, smoothed_acc[1] * scale_a, smoothed_acc[2] * scale_a)
+            # Keep internal accel state bounded cleanly without choking genuine turns below 85 m/s^2
+            state_cap = max(eff_cap, 85.0)
+            if a_mag > state_cap:
+                s_cap = state_cap / a_mag
+                self.x[6, 0] *= s_cap
+                self.x[7, 0] *= s_cap
+                self.x[8, 0] *= s_cap
 
         return smoothed_pos, smoothed_vel, smoothed_acc
