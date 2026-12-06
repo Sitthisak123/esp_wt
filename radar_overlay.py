@@ -9293,7 +9293,8 @@ class ESPOverlay(QOpenGLWidget):
                                 has_guid = bool(
                                     (m_trk != 0 and m_trk != 255 and (m.is_tracking or m.is_locked or m_trk == 1)) or
                                     (m.target_id > 0 and m.target_id != 65280 and m_trk != 0 and m_trk != 255) or
-                                    (_is_sam_weapon_name(m.name) and (m_trk in (1, 255) or m.is_tracking or m.is_locked))
+                                    (_is_sam_weapon_name(m.name) and (m_trk in (1, 255) or m.is_tracking or m.is_locked)) or
+                                    (m.guidance_ptr and is_valid_ptr(m.guidance_ptr) and (m.is_tracking or m.is_locked))
                                 )
                                 if not has_guid:
                                     continue
@@ -9388,6 +9389,7 @@ class ESPOverlay(QOpenGLWidget):
                             has_guidance = bool(
                                 (m_trk != 0 and m_trk != 255 and (m.is_tracking or m.is_locked or m_trk == 1 or (is_sam_wep and m.guidance_ptr and is_valid_ptr(m.guidance_ptr))))
                                 or (is_sam_wep and is_saclos and m_trk == 255 and m.guidance_ptr and is_valid_ptr(m.guidance_ptr))
+                                or (m.guidance_ptr and is_valid_ptr(m.guidance_ptr) and (m.is_tracking or m.is_locked))
                             )
                             shooter_barrel = None
                             if ENABLE_SACLOS_SHOOTER_AIM_CHECK and has_guidance and (not is_guided_to_other) and (not is_exact_locked_me) and is_saclos:
@@ -9425,6 +9427,17 @@ class ESPOverlay(QOpenGLWidget):
                             tr['shooter_aiming_me'] = shooter_aiming_me
 
                             is_guided_to_me = bool(is_exact_locked_me or is_sam_guided_me)
+                            # Some ground-launched guided weapons expose a live guidance
+                            # struct and lock state but use an unrecognized launcher name
+                            # and no target ID. Treat a confirmed lock heading toward us as
+                            # guided threat evidence instead of suppressing it as unguided.
+                            is_unknown_guided_heading_me = bool(
+                                has_guidance and m.guidance_ptr and is_valid_ptr(m.guidance_ptr)
+                                and (m.is_tracking or m.is_locked)
+                                and not is_guided_to_other and is_heading_to_me
+                            )
+                            if is_unknown_guided_heading_me:
+                                is_guided_to_me = True
 
                             # 🎯 ประเมินว่าเป็นภัยคุกคามต่อตัวเราหรือไม่ (Alert Trigger):
                             threat_to_me = False
@@ -9432,6 +9445,8 @@ class ESPOverlay(QOpenGLWidget):
                                 threat_to_me = True
                             elif is_sam_guided_me or is_sam_midcourse_me:
                                 # SAM / SACLOS / Beam-Rider / Midcourse SAM พุ่งตรงเข้าหาเครื่องเรา
+                                threat_to_me = True
+                            elif is_unknown_guided_heading_me:
                                 threat_to_me = True
                             elif not MISSILE_ALERT_ONLY_GUIDED and is_heading_to_me:
                                 if not is_guided_to_other or dist <= AUTO_CM_STAGE1_MAX_RANGE or time_to_impact <= AUTO_CM_STAGE1_TIME_LEFT:
@@ -9475,6 +9490,7 @@ class ESPOverlay(QOpenGLWidget):
                                 "is_exact_locked_me": is_exact_locked_me,
                                 "is_sam_guided_me": is_sam_guided_me,
                                 "is_sam_midcourse_me": is_sam_midcourse_me,
+                                "is_unknown_guided_heading_me": is_unknown_guided_heading_me,
                                 "shooter_aiming_me": shooter_aiming_me,
                                 "threat_to_me": threat_to_me,
                             }

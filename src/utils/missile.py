@@ -344,6 +344,7 @@ class MissileScanner:
         self._props_name_cache = {}
         self._entity_name_cache = {}
         self._entity_id_cache = {}
+        self._phase_invalid_motion_cache = {}
         self._active_entries = {}  # sl -> last_seen_t (auto-decay after 120s)
         self._node_sig_cache = {}  # sl -> (storage, count) for differential sweep
         self._scan_counter = 0
@@ -363,6 +364,7 @@ class MissileScanner:
         self._props_name_cache.clear()
         self._entity_name_cache.clear()
         self._entity_id_cache.clear()
+        self._phase_invalid_motion_cache.clear()
         self._active_entries.clear()
         self._node_sig_cache.clear()
         self._node_table = 0
@@ -879,18 +881,62 @@ class MissileScanner:
                         phase = p_lo
                         self._sync_discovered_offsets(phase_off=ph_cand)
                         break
-        if phase == 6 or phase_alt == 6 or (phase > 32 and (phase_alt == 0 or phase_alt > 32)):
-            if reject_log is not None and phase != 6 and phase_alt != 6:
+        phase_invalid = phase > 32 and (phase_alt == 0 or phase_alt > 32)
+        phase_terminated = phase == 6 or phase_alt == 6
+        if phase_terminated or phase_invalid:
+            # Some projectile classes (including the Type 79 ATGM in the flight
+            # logs) have valid weapon props and live kinematics but do not expose
+            # either phase field at the offsets used by this scanner. Confirm
+            # movement across scans before allowing such a projectile through.
+            allow_invalid_phase = False
+            if phase_invalid and not phase_terminated:
                 props_cands_dbg = self._ordered_offsets(self._learned_props_off, "OFF_RKT_PROPS", 0x740, PROPS_PTR_CANDIDATES)
-                w_name, w_props = self._probe_any_weapon_name(scanner, header, props_cands_dbg[:6])
-                self._record_reject(
-                    reject_log, ptr, source_label, entry_idx, "phase_out_of_range",
-                    pos=pos, vel=vel, speed=speed, phase=phase, phase_alt=phase_alt,
-                    props_ptr=w_props, name=w_name, header=header,
+                w_name, w_props = self._probe_any_weapon_name(scanner, header, props_cands_dbg[:12])
+                name_l = (w_name or "").lower()
+                specific_projectile_name = bool(
+                    w_name and name_l.endswith(".blk")
+                    and not name_l.startswith(("global.", "dio.", "ai_common_"))
+                    and any(k in name_l for k in WEAPON_NAME_KEYWORDS + ("launcher_user_cannon",))
                 )
-            self._entity_name_cache.pop(ptr, None)
-            self._entity_id_cache.pop(ptr, None)
-            return None
+                detonated_now = struct.unpack_from("<I", header, OFF_RKT_DETONATED)[0] if len(header) >= OFF_RKT_DETONATED + 4 else 0
+                state_now = header[OFF_RKT_STATE] if len(header) > OFF_RKT_STATE else 0
+                if specific_projectile_name and not detonated_now and state_now <= 32:
+                    now_motion = time.monotonic()
+                    prev_motion = self._phase_invalid_motion_cache.get(ptr)
+                    if prev_motion and prev_motion.get("name") == w_name:
+                        dt = now_motion - prev_motion.get("t", now_motion)
+                        delta = tuple(pos[i] - prev_motion["pos"][i] for i in range(3))
+                        displacement = math.sqrt(sum(v * v for v in delta))
+                        along_velocity = sum(delta[i] * vel[i] for i in range(3))
+                        min_displacement = max(0.5, speed * max(0.0, dt) * 0.15)
+                        allow_invalid_phase = 0.02 <= dt <= 0.75 and displacement >= min_displacement and along_velocity > 0.0
+                    self._phase_invalid_motion_cache[ptr] = {"name": w_name, "pos": pos, "t": now_motion}
+                    if len(self._phase_invalid_motion_cache) > 2048:
+                        cutoff = now_motion - 1.0
+                        self._phase_invalid_motion_cache = {
+                            p: item for p, item in self._phase_invalid_motion_cache.items()
+                            if item.get("t", 0.0) >= cutoff
+                        }
+                else:
+                    self._phase_invalid_motion_cache.pop(ptr, None)
+
+            if allow_invalid_phase:
+                pass
+            else:
+                if reject_log is not None and not phase_terminated:
+                    props_cands_dbg = self._ordered_offsets(self._learned_props_off, "OFF_RKT_PROPS", 0x740, PROPS_PTR_CANDIDATES)
+                    w_name, w_props = self._probe_any_weapon_name(scanner, header, props_cands_dbg[:6])
+                    self._record_reject(
+                        reject_log, ptr, source_label, entry_idx, "phase_out_of_range",
+                        pos=pos, vel=vel, speed=speed, phase=phase, phase_alt=phase_alt,
+                        props_ptr=w_props, name=w_name, header=header,
+                    )
+                if phase_terminated or phase_invalid:
+                    self._entity_name_cache.pop(ptr, None)
+                    self._entity_id_cache.pop(ptr, None)
+                return None
+        else:
+            self._phase_invalid_motion_cache.pop(ptr, None)
         detonated = struct.unpack_from("<I", header, OFF_RKT_DETONATED)[0] if len(header) >= OFF_RKT_DETONATED + 4 else 0
         
         # Header metadata with fallback support
