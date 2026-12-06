@@ -108,7 +108,7 @@ class RawECSScanner:
     def __init__(self):
         self._props_cache: Dict[int, str] = {}
 
-    def scan_all_raw_entities(self, sc, base: int, max_entries: int = 500) -> List[Dict[str, Any]]:
+    def scan_all_raw_entities(self, sc, base: int, max_entries: int = 2048) -> List[Dict[str, Any]]:
         raw_candidates = []
         seen_ptrs = set()
 
@@ -282,7 +282,7 @@ class RawECSScanner:
 
         # 6. Diagnostic Filter Verdict (เทียบกับเกณฑ์มาตรฐานของ ESP)
         verdict, reject_reason = self._evaluate_esp_verdict(
-            pos, vel, spd, state, phase, detonated, eid, found_wep, is_cm, owner, g_tracking
+            pos, vel, spd, state, phase, detonated, eid, found_wep, is_cm, owner, g_tracking, guid
         )
 
         heading, pitch = calculate_heading_pitch(vel)
@@ -321,16 +321,12 @@ class RawECSScanner:
         }
 
     @staticmethod
-    def _evaluate_esp_verdict(pos, vel, spd, state, phase, detonated, eid, name, is_cm, owner=0, tracking=0) -> Tuple[str, str]:
+    def _evaluate_esp_verdict(pos, vel, spd, state, phase, detonated, eid, name, is_cm, owner=0, tracking=0, guid=0) -> Tuple[str, str]:
         """ประเมินว่า Entity นี้จะผ่านตัวกรองของ ESP หรือถูกคัดทิ้งด้วยสาเหตุใด"""
         if is_cm:
             return "REJECTED", "COUNTERMEASURE_FLARE_OR_CHAFF"
-        if tracking == 255:
-            return "REJECTED", "TRACKING_255_INVALID_GUIDANCE"
-        if owner in (1, 0x1):
-            return "REJECTED", "OWNER_0X1_INVALID_OR_BOMB"
-        if (owner == 0 or owner is None) and tracking == 255:
-            return "REJECTED", "OWNER_NONE_TRACKING_255"
+        if (owner in (0, 1, None)) and tracking == 255 and (name in ("", "guided_missile.blk", "missile.blk", "rocket.blk") and not guid):
+            return "REJECTED", "OWNER_NONE_TRACKING_255_GENERIC"
         if not all(math.isfinite(x) for x in pos) or not all(math.isfinite(x) for x in vel):
             return "REJECTED", "NON_FINITE_COORDS"
         if (pos[0]*pos[0] + pos[1]*pos[1] + pos[2]*pos[2]) < 2500.0:
@@ -341,12 +337,10 @@ class RawECSScanner:
             return "REJECTED", "SPEED_EXCESSIVE_OVER_4500MS"
         if phase == 6:
             return "REJECTED", "PHASE_TERMINATED_6"
-        # Note: 0x420 is flight timer/component pointer and 0x4c0 is projectile phase (6 = terminated).
-        # Valid flight motion is already checked by speed >= 10.0 and coordinates.
         if state > 32:
             return "REJECTED", "STATE_OVER_32"
-        if eid == 0 or eid > 1_000_000_000:
-            return "REJECTED", "EID_OUT_OF_RANGE"
+        if eid != 0 and eid < 32:
+            return "REJECTED", "EID_BELOW_32"
         if not name:
             return "REJECTED", "NO_BLK_WEAPON_NAME"
 

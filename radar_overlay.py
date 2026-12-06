@@ -4374,6 +4374,11 @@ class ESPOverlay(QOpenGLWidget):
         # 🚀 MISSILE TELEMETRY BRIDGE (Live Sync with Dumper & Analyzer)
         self.telemetry_bridge = MissileTelemetryBridge(is_publisher=True)
         self._last_telemetry_publish_t = 0.0
+        self._last_seen_sam_log_seq = 0
+        self._sam_log_toast_until = 0.0
+        self._sam_log_toast_text = ""
+        self.f7_pressed_last = False
+        self._last_f7_trigger_t = 0.0
 
         # 🛡️ AUTO COUNTERMEASURE (FLARE / CHAFF) STATE
         self.auto_cm_last_trigger_t = 0.0
@@ -5068,8 +5073,8 @@ class ESPOverlay(QOpenGLWidget):
         Toggleable via F10 key.
         """
         try:
-            box_w = 320
-            box_h = 168
+            box_w = 340
+            box_h = 188
             box_x = max(20, self.screen_width - box_w - 20)
             box_y = 30
 
@@ -5117,6 +5122,12 @@ class ESPOverlay(QOpenGLWidget):
                 extra_str = f" {extra}" if extra else ""
                 painter.drawText(box_x + 16, curr_y, f"• {label:<9}: {dt_ms:5.2f} ms{extra_str}")
                 curr_y += 19
+
+            sam_dumps = int(getattr(snapshot, 'sam_log_total_dumps', 0) or 0) if snapshot else 0
+            sam_last = (getattr(snapshot, 'sam_log_last_reason', '') or '') if snapshot else ''
+            sam_extra = f" | Last:{sam_last}" if sam_last else ""
+            painter.setPen(_get_cached_color((150, 215, 255)))
+            painter.drawText(box_x + 16, curr_y, f"• SAM Log  : ARMED ({sam_dumps} dumps{sam_extra} | [F7] Mark)")
 
         except Exception:
             pass
@@ -5516,6 +5527,19 @@ class ESPOverlay(QOpenGLWidget):
             self.show_debug_raw_leadmark = not getattr(self, 'show_debug_raw_leadmark', ENABLE_DEBUG_RAW_LEADMARK)
             print(f"[*] Debug RAW Vel Leadmark toggled: {'ON' if self.show_debug_raw_leadmark else 'OFF'}")
         self.f9_pressed_last = f9_now
+
+        # 📝 Manual SAM Undetected Mark & Deep Raw Log with F7
+        f7_now = self._keyboard_down("f7")
+        if f7_now and not getattr(self, 'f7_pressed_last', False):
+            now_f7 = time.time()
+            if (now_f7 - getattr(self, '_last_f7_trigger_t', 0.0)) >= 0.8:
+                self._last_f7_trigger_t = now_f7
+                if hasattr(self, '_data_pump') and self._data_pump and hasattr(self._data_pump, 'request_manual_sam_dump'):
+                    self._data_pump.request_manual_sam_dump("manual_f7")
+                self._sam_log_toast_text = "📝 SAM LOG MARKED [F7] (Flushing...)"
+                self._sam_log_toast_until = now_f7 + 2.5
+                print("[*] SAM Flight-Recorder manual flush requested via F7")
+        self.f7_pressed_last = f7_now
 
         self._update_screen_metrics()
         if self.width() != self.screen_width or self.height() != self.screen_height:
@@ -9415,6 +9439,45 @@ class ESPOverlay(QOpenGLWidget):
 
                             if threat_to_me:
                                 incoming.append((m, smooth_pos, dist, time_to_impact, tr, is_guided_to_me, is_exact_locked_me))
+                            elif (
+                                not is_guided_to_other
+                                and dist <= 3500.0
+                                and closing_speed > 50.0
+                                and cos_angle > 0.75
+                                and hasattr(self, '_data_pump') and self._data_pump
+                                and hasattr(self._data_pump, 'report_unalerted_threat')
+                            ):
+                                self._data_pump.report_unalerted_threat({
+                                    "ptr": hex(m.ptr),
+                                    "name": m.name or "",
+                                    "profile": m_profile,
+                                    "dist": round(dist, 1),
+                                    "speed": round(speed, 1),
+                                    "closing_speed": round(closing_speed, 1),
+                                    "cos_angle": round(cos_angle, 3),
+                                    "tracking": m_trk,
+                                    "target_id": m.target_id,
+                                    "is_sam": is_sam_wep,
+                                    "is_saclos": is_saclos,
+                                    "has_guidance": has_guidance,
+                                })
+
+                            tr['_eval_decision'] = {
+                                "ptr": hex(m.ptr),
+                                "name": m.name or "",
+                                "profile": m_profile,
+                                "speed": round(speed, 1),
+                                "dist": round(dist, 1),
+                                "target_id": m.target_id,
+                                "is_sam": is_sam_wep,
+                                "is_saclos": is_saclos,
+                                "has_guidance": has_guidance,
+                                "is_exact_locked_me": is_exact_locked_me,
+                                "is_sam_guided_me": is_sam_guided_me,
+                                "is_sam_midcourse_me": is_sam_midcourse_me,
+                                "shooter_aiming_me": shooter_aiming_me,
+                                "threat_to_me": threat_to_me,
+                            }
 
                         # Sort incoming: ให้ความสำคัญกับ 100% Exact Lock มาอันดับ 1, ตามด้วย SAM Guided อันดับ 2, ตามด้วยเวลาที่จะชน (TTI)
                         incoming.sort(key=lambda x: (0 if x[6] else (1 if x[5] else 2), x[3]))
@@ -9875,7 +9938,19 @@ class ESPOverlay(QOpenGLWidget):
                             self.auto_cm_trigger_count = 0
                             self.auto_cm_next_trigger_t = max(self.auto_cm_next_trigger_t, curr_t)
 
-                    # 🚀 Publish Real-Time Missile Telemetry to IPC Bridge (/dev/shm)
+                    # 🚀 Publish Real-Time Missile Telemetry to IPC Bridge (/dev/shm) & Flight Logger
+                    overlay_decisions_out = []
+                    if active_missile_entries:
+                        auto_cm_stage_cur = getattr(self, 'auto_cm_active_stage', 0)
+                        for m, _, _, _, _, tr in active_missile_entries:
+                            dec = tr.get('_eval_decision')
+                            if dec:
+                                dec_copy = dict(dec)
+                                dec_copy["auto_cm_stage"] = auto_cm_stage_cur if dec_copy.get("threat_to_me") else 0
+                                overlay_decisions_out.append(dec_copy)
+                    if hasattr(self, '_data_pump') and self._data_pump and hasattr(self._data_pump, 'submit_overlay_decisions'):
+                        self._data_pump.submit_overlay_decisions(overlay_decisions_out)
+
                     if hasattr(self, 'telemetry_bridge'):
                         tracks_payload = []
                         if active_missile_entries:
@@ -9945,14 +10020,33 @@ class ESPOverlay(QOpenGLWidget):
                     self.missile_tracks.clear()
                 if hasattr(self, 'missile_cache'):
                     self.missile_cache = []
+                if hasattr(self, '_data_pump') and self._data_pump and hasattr(self._data_pump, 'submit_overlay_decisions'):
+                    self._data_pump.submit_overlay_decisions([])
                 self.missile_warning_active = False
 
             if hasattr(self, 'profiler'):
                 self.profiler.mark("missiles")
 
+            # 📝 Toast notification for completed SAM Flight-Recorder dumps
+            snap_obj = snapshot or getattr(self, '_latest_snapshot', None)
+            if snap_obj and getattr(snap_obj, 'sam_log_seq', 0) > self._last_seen_sam_log_seq:
+                self._last_seen_sam_log_seq = snap_obj.sam_log_seq
+                reason_s = getattr(snap_obj, 'sam_log_last_reason', '') or 'saved'
+                dumps_n = getattr(snap_obj, 'sam_log_total_dumps', 0)
+                self._sam_log_toast_text = f"📝 SAM LOG SAVED [{reason_s}] (#{dumps_n})"
+                self._sam_log_toast_until = curr_t + 2.5
+            if curr_t < getattr(self, '_sam_log_toast_until', 0.0) and getattr(self, '_sam_log_toast_text', ''):
+                painter.setFont(self._font_osd_10)
+                fm_t = painter.fontMetrics()
+                tw_t = fm_t.horizontalAdvance(self._sam_log_toast_text) + 20
+                painter.setPen(_get_cached_pen((80, 180, 255, 220), 1.2))
+                painter.setBrush(_get_cached_brush((12, 18, 28, 215)))
+                painter.drawRoundedRect(20, 24, tw_t, 26, 5, 5)
+                painter.setPen(_get_cached_color((140, 230, 255)))
+                painter.drawText(30, 41, self._sam_log_toast_text)
+
             # ⚡ Draw Real-Time Performance Profiler & Pipeline Debugger HUD
             if hasattr(self, 'profiler') and self.profiler.show_osd:
-                snap_obj = snapshot or getattr(self, '_latest_snapshot', None)
                 n_targets = len(valid_targets) if valid_targets else 0
                 n_missiles = len(self.missile_tracks) if hasattr(self, 'missile_tracks') and self.missile_tracks else 0
                 self._draw_profiler_osd(painter, snap_obj, n_targets, n_missiles)

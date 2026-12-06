@@ -64,7 +64,24 @@ from src.utils.mul import (
 )
 from src.utils.debug import dprint
 from src.utils.missile import MissileScanner
+from src.utils.sam_flight_logger import SamFlightLogger
 from src.utils.ammo_family import get_unarmed_ballistic_profile
+
+_SAM_UNIT_NAME_HINTS = (
+    "sam", "pantsir", "roland", "adats", "flarak", "ito", "crotale", "tor",
+    "tunguska", "2s6", "strela", "osa", "buk", "kub", "iris", "spyder",
+    "nasams", "claws", "aster", "type 81", "type 93", "tan-sam", "tan_sam",
+    "stormer", "rapier", "asrad", "lvrbv", "elde", "chaparral", "ozelot",
+    "lav-ad", "cs/sa", "hq-17", "hq17", "fb-10", "antelope", "pgz04", "sant",
+)
+_NON_TRIVIAL_REJECT_REASONS = frozenset((
+    "no_weapon_name",
+    "motion_invalid_with_weapon_name",
+    "phase_out_of_range",
+    "state_over_32",
+    "eid_invalid_range_or_ascii",
+    "owner0_tracking255_generic",
+))
 
 
 # ---------------------------------------------------------------------------
@@ -163,6 +180,13 @@ class FrameSnapshot:
     ecs_select_state: str = ""
     ecs_working: bool = False
 
+    # SAM Flight-Recorder status
+    sam_log_seq: int = 0
+    sam_log_last_reason: str = ""
+    sam_log_last_path: str = ""
+    sam_log_total_dumps: int = 0
+    sam_log_ring_len: int = 0
+
     # Active target selection
     active_target_ptr: int = 0
 
@@ -255,9 +279,110 @@ class DataPumpWorker(QThread):
         self.missile_scan_interval: float = 0.08
         self.missile_scan_seq: int = 0
 
+        # Asynchronous SAM Flight-Recorder (0ms GUI impact)
+        self.sam_logger = SamFlightLogger()
+        self._sam_overlay_lock = threading.Lock()
+        self._latest_overlay_decisions: List[Dict[str, Any]] = []
+        self._pending_sam_triggers: List[Tuple[str, Dict[str, Any], bool]] = []
+        self._was_my_air_alive: bool = False
+        self._last_alive_air_ctx: Dict[str, Any] = {}
+        self._sam_aim_streak_start: float = 0.0
+
         # Thread-safe snapshot buffer
         self._latest_snapshot = FrameSnapshot()
         self._snapshot_lock = threading.Lock()
+
+    def submit_overlay_decisions(self, decisions: List[Dict[str, Any]]) -> None:
+        """Called by GUI thread to attach overlay threat decisions into ring buffer."""
+        with self._sam_overlay_lock:
+            self._latest_overlay_decisions = list(decisions or [])
+
+    def request_manual_sam_dump(self, reason: str = "manual_f7", meta: Optional[Dict[str, Any]] = None) -> None:
+        """Called by GUI thread (F7 hotkey) to trigger an async deep raw + ring flush."""
+        with self._sam_overlay_lock:
+            if len(self._pending_sam_triggers) < 8:
+                self._pending_sam_triggers.append((reason, dict(meta or {}), True))
+
+    def report_unalerted_threat(self, info: Dict[str, Any]) -> None:
+        """Called by GUI thread when a fast closing enemy missile had threat_to_me == False."""
+        with self._sam_overlay_lock:
+            if len(self._pending_sam_triggers) < 8:
+                self._pending_sam_triggers.append(("unalerted_close_missile", dict(info or {}), False))
+
+    @staticmethod
+    def _collect_near_sam_units(valid_targets: List[TargetSnapshot], my_pos: Optional[Tuple[float, float, float]]) -> List[Dict[str, Any]]:
+        if not my_pos:
+            return []
+        sam_units = []
+        for t_snap in valid_targets:
+            if t_snap.is_air or t_snap.dist > 18000.0:
+                continue
+            name_s = (t_snap.short_name or t_snap.raw_name or "").lower()
+            sub_s = (t_snap.subclass or "").lower()
+            is_spaa_or_sam = ("spaa" in sub_s) or any(h in name_s for h in _SAM_UNIT_NAME_HINTS)
+            if not is_spaa_or_sam:
+                continue
+            aim_deg = None
+            is_aiming = False
+            if t_snap.barrel_data:
+                b_base, b_tip = t_snap.barrel_data
+                bx, by, bz = b_tip[0] - b_base[0], b_tip[1] - b_base[1], b_tip[2] - b_base[2]
+                tx, ty, tz = my_pos[0] - b_base[0], my_pos[1] - b_base[1], my_pos[2] - b_base[2]
+                b_len = math.sqrt(bx * bx + by * by + bz * bz)
+                t_len = math.sqrt(tx * tx + ty * ty + tz * tz)
+                if b_len > 0.001 and t_len > 0.001:
+                    cos_v = max(-1.0, min(1.0, (bx * tx + by * ty + bz * tz) / (b_len * t_len)))
+                    aim_deg = round(math.degrees(math.acos(cos_v)), 2)
+                    is_aiming = aim_deg <= 15.0
+            sam_units.append({
+                "ptr": hex(t_snap.u_ptr),
+                "name": t_snap.short_name or t_snap.raw_name,
+                "dist": round(float(t_snap.dist), 1),
+                "aim_angle_deg": aim_deg,
+                "is_aiming_me": is_aiming,
+            })
+        return sam_units
+
+    def _flush_sam_log(self, reason: str, meta: Optional[Dict[str, Any]] = None, capture_deep: bool = True, force: bool = False) -> bool:
+        if not hasattr(self, "sam_logger") or not self.sam_logger.can_flush(reason, force=force):
+            return False
+        deep_raw = None
+        if capture_deep and self.scanner and self.base_address:
+            try:
+                deep_raw = self.missile_scanner.capture_deep_raw_snapshot(self.scanner, self.base_address)
+            except Exception:
+                deep_raw = None
+        return self.sam_logger.request_flush(reason, meta=meta, deep_raw=deep_raw, force=force)
+
+    @staticmethod
+    def _serialize_accepted_missile(m: Any) -> Dict[str, Any]:
+        return {
+            "ptr": hex(m.ptr),
+            "name": m.name,
+            "profile": getattr(m, "profile", ""),
+            "pos": [round(float(x), 2) for x in m.pos],
+            "vel": [round(float(x), 2) for x in m.vel],
+            "speed": round(float(m.speed), 2),
+            "phase": int(getattr(m, "phase", 0)),
+            "state": int(getattr(m, "state", 0)),
+            "eid": int(getattr(m, "entity_id", 0)),
+            "owner": hex(m.owner) if getattr(m, "owner", 0) else "0x0",
+            "guid": hex(m.guidance_ptr) if getattr(m, "guidance_ptr", 0) else "0x0",
+            "is_locked": bool(getattr(m, "is_locked", False)),
+            "is_tracking": bool(getattr(m, "is_tracking", False)),
+            "tracking": int(getattr(m, "tracking", 0)),
+            "target_id": int(getattr(m, "target_id", 0)),
+            "entry_idx": int(getattr(m, "entry_idx", -1)),
+        }
+
+    def _apply_sam_logger_status(self, snap: FrameSnapshot) -> None:
+        if hasattr(self, "sam_logger"):
+            st = self.sam_logger.get_status()
+            snap.sam_log_seq = st["seq"]
+            snap.sam_log_last_reason = st["last_reason"]
+            snap.sam_log_last_path = st["last_path"]
+            snap.sam_log_total_dumps = st["total_dumps"]
+            snap.sam_log_ring_len = st["ring_len"]
 
     def get_latest_snapshot(self) -> FrameSnapshot:
         with self._snapshot_lock:
@@ -300,12 +425,16 @@ class DataPumpWorker(QThread):
             if remaining > 0.001:
                 time.sleep(remaining)
 
+        if hasattr(self, "sam_logger"):
+            self.sam_logger.close()
         dprint("DataPumpWorker stopped.", force=True)
 
     def stop(self):
         """Signals the worker thread to stop and waits for it to finish."""
         self._stop_flag = True
         self.wait(1000)
+        if hasattr(self, "sam_logger"):
+            self.sam_logger.close()
 
     # ------------------------------------------------------------------
     # Core data gathering (was previously inside paintGL L3150-L3650)
@@ -385,6 +514,12 @@ class DataPumpWorker(QThread):
         # 🛡️ Match / Vehicle Gate: หากไม่มีตัวรถของตนเอง หรือไม่มีเป้าหมายในฉาก หรือตัวเราตายแล้ว (Dead/Spectator)
         # ให้ล้างแคชเป้าหมายและขีปนาวุธทิ้งทันที และไม่ส่งเป้าหมายหลอกที่ค้างอยู่เด็ดขาด
         if (not my_unit) or (not my_pos) or (len(all_units_data) == 0) or snap.my_is_dead:
+            if snap.my_is_dead and self._was_my_air_alive:
+                death_meta = dict(self._last_alive_air_ctx)
+                death_meta["my_state"] = my_state
+                self._flush_sam_log("player_died", meta=death_meta, capture_deep=True, force=True)
+            self._was_my_air_alive = False
+            self._sam_aim_streak_start = 0.0
             self.profile_cache.clear()
             self.unit_id_cache.clear()
             self.active_targets.clear()
@@ -397,6 +532,7 @@ class DataPumpWorker(QThread):
             snap.valid_targets = []
             snap.missiles = []
             snap.ballistic_profile = get_unarmed_ballistic_profile()
+            self._apply_sam_logger_status(snap)
             snap.is_valid = False
             return snap
 
@@ -850,16 +986,88 @@ class DataPumpWorker(QThread):
                 active_ptrs.add(snap.my_unit)
             cleanup_weapon_barrel_cache(self.scanner, active_ptrs)
 
+        # Track alive air state for player_died trigger
+        if snap.my_is_air and not snap.my_is_dead:
+            self._was_my_air_alive = True
+            self._last_alive_air_ctx = {
+                "aircraft_name": snap.my_name,
+                "my_unit": hex(my_unit) if my_unit else "0x0",
+                "my_is_air": True,
+                "my_pos": [round(float(x), 2) for x in my_pos] if my_pos else None,
+            }
+        else:
+            self._was_my_air_alive = False
+
         # Scan for missiles periodically in background thread (0ms in paintGL)
         if (now - self.last_missile_scan_t) >= self.missile_scan_interval:
             self.last_missile_scan_t = now
+            reject_log: List[Dict[str, Any]] = []
             try:
-                m_res = self.missile_scanner.scan(self.scanner, self.base_address)
+                m_res = self.missile_scanner.scan(self.scanner, self.base_address, reject_log=reject_log)
                 if m_res is not None:
                     self.latest_missiles = m_res
                     self.missile_scan_seq += 1
             except Exception:
-                pass
+                m_res = None
+
+            if hasattr(self, "sam_logger"):
+                with self._sam_overlay_lock:
+                    overlay_decisions = list(self._latest_overlay_decisions)
+                    pending_triggers = list(self._pending_sam_triggers)
+                    self._pending_sam_triggers.clear()
+
+                near_sam_units = self._collect_near_sam_units(valid_targets, my_pos) if snap.my_is_air else []
+                self.sam_logger.record_tick({
+                    "t": now,
+                    "my_name": snap.my_name,
+                    "my_unit": hex(my_unit) if my_unit else "0x0",
+                    "my_unit_id": snap.my_unit_id,
+                    "my_is_air": snap.my_is_air,
+                    "my_is_dead": snap.my_is_dead,
+                    "my_pos": [round(float(x), 2) for x in my_pos] if my_pos else None,
+                    "my_vel": [round(float(x), 2) for x in snap.my_vel] if snap.my_vel else None,
+                    "ecs_state": getattr(self.missile_scanner, "ecs_state", ""),
+                    "proj_cnt": getattr(self.missile_scanner, "_last_proj_cnt", 0),
+                    "proj_cap": getattr(self.missile_scanner, "_last_proj_cap", 0),
+                    "accepted_missiles": [self._serialize_accepted_missile(m) for m in (self.latest_missiles or [])],
+                    "rejected_candidates": reject_log[:40],
+                    "near_sam_units": near_sam_units,
+                    "overlay_decisions": overlay_decisions,
+                })
+
+                base_meta = {"aircraft_name": snap.my_name, "my_is_air": snap.my_is_air}
+                # Pending GUI triggers (F7 manual mark or unalerted close missile)
+                for trig_reason, trig_meta, trig_force in pending_triggers:
+                    merged = dict(base_meta, **trig_meta)
+                    self._flush_sam_log(trig_reason, meta=merged, capture_deep=True, force=trig_force)
+
+                # Auto-trigger: non-trivial rejected projectile candidate while flying
+                if snap.my_is_air and reject_log:
+                    interesting = [r for r in reject_log if r.get("reason") in _NON_TRIVIAL_REJECT_REASONS]
+                    if interesting:
+                        self._flush_sam_log(
+                            "rejected_candidate",
+                            meta=dict(base_meta, first_reject=interesting[0].get("reason"), count=len(interesting)),
+                            capture_deep=True,
+                            force=False,
+                        )
+
+                # Auto-trigger: enemy SAM/SPAA aiming directly at player continuously for >= 1.2s with 0 missiles detected
+                any_aiming = any(su.get("is_aiming_me") for su in near_sam_units)
+                if snap.my_is_air and any_aiming and not (self.latest_missiles or []):
+                    if self._sam_aim_streak_start <= 0.0:
+                        self._sam_aim_streak_start = now
+                    elif (now - self._sam_aim_streak_start) >= 1.2:
+                        aiming_names = [su.get("name") for su in near_sam_units if su.get("is_aiming_me")]
+                        self._flush_sam_log(
+                            "sam_aiming_no_missile",
+                            meta=dict(base_meta, aiming_units=aiming_names),
+                            capture_deep=True,
+                            force=False,
+                        )
+                        self._sam_aim_streak_start = now
+                else:
+                    self._sam_aim_streak_start = 0.0
 
         # Build unit_id mapping and unit_ptr mapping (All units: YOU, friendlies, enemies)
         unit_name_by_id = {}
@@ -923,5 +1131,6 @@ class DataPumpWorker(QThread):
         snap.ecs_select_state = getattr(self.missile_scanner, 'ecs_state', "")
         snap.ecs_working = getattr(self.missile_scanner, 'ecs_working', False)
         snap.valid_targets = valid_targets
+        self._apply_sam_logger_status(snap)
         snap.is_valid = True
         return snap

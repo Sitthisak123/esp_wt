@@ -13,6 +13,7 @@ import struct
 import math
 import time
 import re
+from typing import Any, Dict, List, Optional
 
 import src.utils.mul as mul
 
@@ -353,6 +354,8 @@ class MissileScanner:
         self.ecs_state = "INITIALIZING"
         self.ecs_working = False
         self.ecs_matched_selector = None
+        self._last_proj_cnt = 0
+        self._last_proj_cap = 0
     
     def clear_cache(self):
         """Reset weapon name and props caches (called on match change)"""
@@ -375,6 +378,8 @@ class MissileScanner:
         self.ecs_state = "INITIALIZING"
         self.ecs_working = False
         self.ecs_matched_selector = None
+        self._last_proj_cnt = 0
+        self._last_proj_cap = 0
 
     @staticmethod
     def _ordered_offsets(learned_off, mul_attr, mul_default, candidates):
@@ -524,7 +529,7 @@ class MissileScanner:
         self._initialized = True
         return True
     
-    def scan(self, scanner, base):
+    def scan(self, scanner, base, reject_log=None):
         """
         Scan active missiles using Projectile List (primary) + ECS Node Table (complement).
         Both paths merge via seen_ptrs deduplication for complete coverage.
@@ -552,10 +557,14 @@ class MissileScanner:
                         proj_list_off = alt_proj_off
                         mul.OFF_PROJ_LIST = alt_proj_off
                         break
+        self._last_proj_cnt = 0
+        self._last_proj_cap = 0
         if _is_valid_ptr(table_ptr):
             cnt_cap = scanner.read_mem(base + proj_list_off + 8, 8)
             if cnt_cap and len(cnt_cap) == 8:
                 count, cap = struct.unpack("<II", cnt_cap)
+                self._last_proj_cnt = int(count)
+                self._last_proj_cap = int(cap)
                 # Read a wide slot window (up to 1024 slots) to catch missiles in busy multiplayer matches
                 scan_slots = min(max(cap, count, 128), 1024)
                 raw_entries = scanner.read_mem(table_ptr + 0x20, scan_slots * 0x20)
@@ -565,7 +574,7 @@ class MissileScanner:
                         chunk = raw_entries[i * 0x20 : (i + 1) * 0x20]
                         ent_ptr = struct.unpack_from("<Q", chunk, 0x10)[0]
                         if _is_valid_ptr(ent_ptr) and (ent_ptr & 7 == 0) and ent_ptr not in seen_ptrs:
-                            m = self._check_rocket(scanner, ent_ptr, i)
+                            m = self._check_rocket(scanner, ent_ptr, i, reject_log=reject_log, source_label="proj_list")
                             if m and m.name != "":
                                 seen_ptrs.add(m.ptr)
                                 found_missiles.append(m)
@@ -656,7 +665,7 @@ class MissileScanner:
                 for idx in range(len(bulk) // 8):
                     ptr = struct.unpack_from("<Q", bulk, idx * 8)[0]
                     if _is_valid_ptr(ptr) and (ptr & 0x7 == 0) and ptr not in seen_ptrs:
-                        m = self._check_rocket(scanner, ptr, sl)
+                        m = self._check_rocket(scanner, ptr, sl, reject_log=reject_log, source_label="ecs_fast")
                         if m and m.name != "":
                             seen_ptrs.add(m.ptr)
                             found_missiles.append(m)
@@ -705,7 +714,7 @@ class MissileScanner:
                         for (ptr,) in struct.iter_unpack("<Q", bulk[: (len(bulk) // 8) * 8]):
                             if _is_valid_ptr(ptr) and (ptr & 0x7 == 0) and ptr not in seen_ptrs:
                                 try:
-                                    m = self._check_rocket(scanner, ptr, entry_idx)
+                                    m = self._check_rocket(scanner, ptr, entry_idx, reject_log=reject_log, source_label="ecs_sweep")
                                     if m and m.name != "":
                                         seen_ptrs.add(m.ptr)
                                         found_missiles.append(m)
@@ -737,7 +746,74 @@ class MissileScanner:
 
         return [m for m in found_missiles if m.name != ""]
     
-    def _check_rocket(self, scanner, ptr, entry_idx):
+    @staticmethod
+    def _record_reject(
+        reject_log,
+        ptr: int,
+        source_label: str,
+        entry_idx: int,
+        reason: str,
+        pos=(0.0, 0.0, 0.0),
+        vel=(0.0, 0.0, 0.0),
+        speed: float = 0.0,
+        phase: int = 0,
+        phase_alt: int = 0,
+        state: int = 0,
+        eid: int = 0,
+        owner: int = 0,
+        guid: int = 0,
+        g_locked: int = 0,
+        g_tracking: int = 0,
+        g_target_id: int = 0,
+        props_ptr: int = 0,
+        name: str = "",
+        header: bytes = b"",
+    ) -> None:
+        """Append compact structured rejection telemetry when diagnostic logging is enabled."""
+        if reject_log is None:
+            return
+        hex_snip = ""
+        if header:
+            hex_snip = "|".join([
+                header[:0x60].hex(),
+                header[0x220:0x270].hex() if len(header) >= 0x270 else "",
+                header[0x4c0:0x520].hex() if len(header) >= 0x520 else "",
+                header[0x690:0x770].hex() if len(header) >= 0x770 else "",
+            ])
+        reject_log.append({
+            "ptr": hex(ptr),
+            "source": source_label,
+            "entry_idx": entry_idx,
+            "reason": reason,
+            "pos": [round(float(x), 2) if math.isfinite(x) else 0.0 for x in pos],
+            "vel": [round(float(x), 2) if math.isfinite(x) else 0.0 for x in vel],
+            "speed": round(float(speed), 2) if math.isfinite(speed) else 0.0,
+            "phase": int(phase),
+            "phase_alt": int(phase_alt),
+            "state": int(state),
+            "eid": int(eid),
+            "owner": hex(owner) if owner else "0x0",
+            "guid": hex(guid) if guid else "0x0",
+            "g_locked": int(g_locked),
+            "g_tracking": int(g_tracking),
+            "g_target_id": int(g_target_id),
+            "props_ptr": hex(props_ptr) if props_ptr else "0x0",
+            "name": name or "",
+            "header_hex": hex_snip,
+        })
+
+    def _probe_any_weapon_name(self, scanner, header, props_cands):
+        """Lightweight weapon-name probe used only on diagnostic reject/deep-raw paths."""
+        for poff in props_cands:
+            if len(header) >= poff + 8:
+                p_cand = struct.unpack_from("<Q", header, poff)[0]
+                if _is_valid_ptr(p_cand) and (p_cand & 7 == 0):
+                    cand_name, _ = self._extract_name_from_props(scanner, p_cand)
+                    if cand_name:
+                        return cand_name, p_cand
+        return "", 0
+
+    def _check_rocket(self, scanner, ptr, entry_idx, reject_log=None, source_label="ecs"):
         """
         Check if pointer is a valid rocket using 1 SINGLE block memory read (0x820 bytes).
         Pure starned layout (0x23c / 0x258) with dual-layout fallback (0x2c0 / 0x2dc),
@@ -772,6 +848,16 @@ class MissileScanner:
                     speed = alt_spd
                     is_ok = True
         if not is_ok:
+            if reject_log is not None:
+                # Only log motion failures for objects that actually carry a weapon/props name
+                props_cands_dbg = self._ordered_offsets(self._learned_props_off, "OFF_RKT_PROPS", 0x740, PROPS_PTR_CANDIDATES)
+                w_name, w_props = self._probe_any_weapon_name(scanner, header, props_cands_dbg[:6])
+                if w_name:
+                    self._record_reject(
+                        reject_log, ptr, source_label, entry_idx, "motion_invalid_with_weapon_name",
+                        pos=pos, vel=vel, speed=_vlen(vel) if _is_valid_vec3(vel) else 0.0,
+                        props_ptr=w_props, name=w_name, header=header,
+                    )
             self._entity_name_cache.pop(ptr, None)
             self._entity_id_cache.pop(ptr, None)
             return None
@@ -794,6 +880,14 @@ class MissileScanner:
                         self._sync_discovered_offsets(phase_off=ph_cand)
                         break
         if phase == 6 or phase_alt == 6 or (phase > 32 and (phase_alt == 0 or phase_alt > 32)):
+            if reject_log is not None and phase != 6 and phase_alt != 6:
+                props_cands_dbg = self._ordered_offsets(self._learned_props_off, "OFF_RKT_PROPS", 0x740, PROPS_PTR_CANDIDATES)
+                w_name, w_props = self._probe_any_weapon_name(scanner, header, props_cands_dbg[:6])
+                self._record_reject(
+                    reject_log, ptr, source_label, entry_idx, "phase_out_of_range",
+                    pos=pos, vel=vel, speed=speed, phase=phase, phase_alt=phase_alt,
+                    props_ptr=w_props, name=w_name, header=header,
+                )
             self._entity_name_cache.pop(ptr, None)
             self._entity_id_cache.pop(ptr, None)
             return None
@@ -832,12 +926,22 @@ class MissileScanner:
         # 1. Entity ID: Reject internal root/low IDs (<32) and 4-byte ASCII text garbage (e.g. "tblk").
         # Allow high-generation DaECS EntityIds (> 1_000_000_000) seen in long multiplayer matches.
         if eid != 0 and (eid < 32 or _is_ascii_fourcc(eid)):
+            self._record_reject(
+                reject_log, ptr, source_label, entry_idx, "eid_invalid_range_or_ascii",
+                pos=pos, vel=vel, speed=speed, phase=phase, phase_alt=phase_alt,
+                state=state, eid=eid, owner=owner, guid=guid, header=header,
+            )
             return None
 
         # 2. State: In-flight missiles typically have states 0..11.
         # Reject ASCII string garbage (e.g. 95 = '_').
         # Allows active flight through motor burnout / coasting / terminal guidance phases.
         if state > 32:
+            self._record_reject(
+                reject_log, ptr, source_label, entry_idx, "state_over_32",
+                pos=pos, vel=vel, speed=speed, phase=phase, phase_alt=phase_alt,
+                state=state, eid=eid, owner=owner, guid=guid, header=header,
+            )
             return None
 
         # 3. Owner: If present, extract owner unit pointer (u_ptr | 1).
@@ -872,6 +976,11 @@ class MissileScanner:
             if has_valid_props:
                 name = cached_entity_name
             else:
+                self._record_reject(
+                    reject_log, ptr, source_label, entry_idx, "props_invalid_cached_evict",
+                    pos=pos, vel=vel, speed=speed, phase=phase, phase_alt=phase_alt,
+                    state=state, eid=eid, owner=owner, guid=guid, name=cached_entity_name, header=header,
+                )
                 self._entity_name_cache.pop(ptr, None)
                 self._entity_name_cache.pop((ptr, eid), None)
                 self._entity_id_cache.pop(ptr, None)
@@ -950,6 +1059,14 @@ class MissileScanner:
 
         # 🛡️ STRICT ANTI-GHOSTING: Reject dummy nodes/debris/particles that have NO weapon string
         if not name:
+            self._record_reject(
+                reject_log, ptr, source_label, entry_idx, "no_weapon_name",
+                pos=pos, vel=vel, speed=speed, phase=phase, phase_alt=phase_alt,
+                state=state, eid=eid, owner=owner, guid=guid,
+                g_locked=1 if (guid_info and guid_info.get("is_locked")) else 0,
+                g_tracking=guid_info.get("raw_tracking", 0) if guid_info else 0,
+                header=header,
+            )
             return None
         
         # 🚫 FINAL SAFETY FILTER: Ensure no countermeasure name ever passes through
@@ -1053,6 +1170,13 @@ class MissileScanner:
         # Keep real-match server-replicated enemy SAMs/missiles with confirmed specific weapon names.
         if (owner in (0, 1) or owner is None) and raw_tracking == 255:
             if name in ("", "guided_missile.blk", "missile.blk", "rocket.blk") and not _is_valid_ptr(guid):
+                self._record_reject(
+                    reject_log, ptr, source_label, entry_idx, "owner0_tracking255_generic",
+                    pos=pos, vel=vel, speed=speed, phase=phase, phase_alt=phase_alt,
+                    state=state, eid=eid, owner=owner, guid=guid,
+                    g_locked=1 if is_locked else 0, g_tracking=raw_tracking, g_target_id=tgt,
+                    name=name, header=header,
+                )
                 return None
 
         m.is_locked = is_locked
@@ -1061,6 +1185,95 @@ class MissileScanner:
         m.target_id = tgt
         
         return m
+
+    def capture_deep_raw_snapshot(self, scanner, base) -> Dict[str, Any]:
+        """Trigger-time deep capture of OFF_PROJ_LIST + active ECS nodes for forensic analysis."""
+        snap: Dict[str, Any] = {
+            "timestamp": time.time(),
+            "proj_list_off": hex(int(getattr(mul, "OFF_PROJ_LIST", OFF_PROJ_LIST) or OFF_PROJ_LIST)),
+            "ecs_mgr_off": hex(int(getattr(mul, "OFF_ECS_MANAGER", OFF_ECS_MANAGER) or OFF_ECS_MANAGER)),
+            "ecs_node_off": hex(int(getattr(mul, "OFF_ECS_NODE_TABLE", OFF_ECS_NODE_TABLE) or OFF_ECS_NODE_TABLE)),
+            "ecs_state": self.ecs_state,
+            "proj_cnt": 0,
+            "proj_cap": 0,
+            "proj_ptrs": [],
+            "active_ecs_nodes": 0,
+            "suspicious_structs": [],
+        }
+        seen = set()
+        suspects = snap["suspicious_structs"]
+
+        # 1. PROJ_LIST raw capture
+        proj_off = int(getattr(mul, "OFF_PROJ_LIST", OFF_PROJ_LIST) or OFF_PROJ_LIST)
+        table_ptr = _rp(scanner, base + proj_off)
+        if _is_valid_ptr(table_ptr):
+            cnt_cap = scanner.read_mem(base + proj_off + 8, 8)
+            if cnt_cap and len(cnt_cap) == 8:
+                count, cap = struct.unpack("<II", cnt_cap)
+                snap["proj_cnt"] = int(count)
+                snap["proj_cap"] = int(cap)
+                scan_slots = min(max(cap, count, 64), 512)
+                raw_entries = scanner.read_mem(table_ptr + 0x20, scan_slots * 0x20)
+                if raw_entries and len(raw_entries) >= 0x20:
+                    for i in range(len(raw_entries) // 0x20):
+                        chunk = raw_entries[i * 0x20 : (i + 1) * 0x20]
+                        ent_ptr = struct.unpack_from("<Q", chunk, 0x10)[0]
+                        if _is_valid_ptr(ent_ptr) and (ent_ptr & 7 == 0):
+                            snap["proj_ptrs"].append(hex(ent_ptr))
+                            if ent_ptr not in seen:
+                                seen.add(ent_ptr)
+                                tmp_rej: List[Dict[str, Any]] = []
+                                m = self._check_rocket(scanner, ent_ptr, i, reject_log=tmp_rej, source_label="deep_proj_list")
+                                if tmp_rej:
+                                    suspects.extend(tmp_rej)
+                                elif m is not None:
+                                    suspects.append({
+                                        "ptr": hex(m.ptr),
+                                        "source": "deep_proj_list_accepted",
+                                        "entry_idx": i,
+                                        "reason": "ACCEPTED",
+                                        "name": m.name,
+                                        "speed": round(m.speed, 2),
+                                        "phase": m.phase,
+                                        "state": m.state,
+                                        "eid": m.entity_id,
+                                        "owner": hex(m.owner) if m.owner else "0x0",
+                                        "guid": hex(m.guidance_ptr) if m.guidance_ptr else "0x0",
+                                        "g_tracking": m.tracking,
+                                        "g_target_id": m.target_id,
+                                    })
+
+        # 2. ECS Node Table raw capture
+        ecs_mgr_off = int(getattr(mul, "OFF_ECS_MANAGER", OFF_ECS_MANAGER) or OFF_ECS_MANAGER)
+        ecs_node_off = int(getattr(mul, "OFF_ECS_NODE_TABLE", OFF_ECS_NODE_TABLE) or OFF_ECS_NODE_TABLE)
+        mgr = _rp(scanner, base + ecs_mgr_off)
+        node_t = _rp(scanner, mgr + ecs_node_off) if _is_valid_ptr(mgr) else 0
+        if _is_valid_ptr(node_t):
+            table_bytes = scanner.read_mem(node_t, NODE_ENTRY_WINDOW * 0x20)
+            if table_bytes and len(table_bytes) >= 0x20:
+                aligned_len = (len(table_bytes) // 0x20) * 0x20
+                for entry_idx, (storage, count, capacity) in enumerate(
+                    struct.iter_unpack("<QI8xI8x", table_bytes[:aligned_len])
+                ):
+                    if count == 0 or capacity == 0 or count > capacity or capacity > 8192:
+                        continue
+                    if not _is_valid_ptr(storage) or (storage & 0x7 != 0):
+                        continue
+                    if (storage >> 32) != 0 and (storage & 0xFFFFFFFF) < 0x10000:
+                        continue
+                    snap["active_ecs_nodes"] += 1
+                    read_bytes = min(max(capacity * 64, 2048), 65536)
+                    bulk = scanner.read_mem(storage, read_bytes)
+                    if not bulk or len(bulk) < 8:
+                        continue
+                    for (ptr,) in struct.iter_unpack("<Q", bulk[: (len(bulk) // 8) * 8]):
+                        if _is_valid_ptr(ptr) and (ptr & 0x7 == 0) and ptr not in seen:
+                            seen.add(ptr)
+                            tmp_rej = []
+                            self._check_rocket(scanner, ptr, entry_idx, reject_log=tmp_rej, source_label="deep_ecs")
+                            if tmp_rej and len(suspects) < 120:
+                                suspects.extend(tmp_rej)
+        return snap
 
 
 # ====================================================================
