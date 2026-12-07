@@ -894,7 +894,7 @@ class MissileScanner:
                 w_name, w_props = self._probe_any_weapon_name(scanner, header, props_cands_dbg[:12])
                 name_l = (w_name or "").lower()
                 specific_projectile_name = bool(
-                    w_name and name_l.endswith(".blk")
+                    w_name
                     and not name_l.startswith(("global.", "dio.", "ai_common_"))
                     and any(k in name_l for k in WEAPON_NAME_KEYWORDS + ("launcher_user_cannon",))
                 )
