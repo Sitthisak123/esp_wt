@@ -59,6 +59,9 @@ OFF_GUID_TARGET_ID = getattr(mul, 'OFF_GUID_TARGET_ID', 0x84)
 
 # Active ECS node entries scan window (real matches reach 450..1500+ archetypes)
 NODE_ENTRY_WINDOW = 2048
+ECS_FULL_SWEEP_INTERVAL_S = 1.2
+ECS_FULL_SWEEP_CHUNK_NODES = 128
+ECS_FULL_SWEEP_BUDGET_S = 0.006
 
 # ====================================================================
 # Helpers
@@ -339,6 +342,12 @@ class MissileScanner:
         self._last_scan_time = 0.0
         self._last_diff_sweep_time = 0.0
         self._last_sweep_time = 0.0
+        self._full_sweep_active = False
+        self._full_sweep_cursor = 0
+        self._full_sweep_node_table = 0
+        self._full_sweep_pending_ptrs = []
+        self._full_sweep_pending_cursor = 0
+        self._full_sweep_pending_entry = 0
         self._initialized = False
         self._name_cache = {}
         self._props_name_cache = {}
@@ -374,6 +383,12 @@ class MissileScanner:
         self._scan_counter = 0
         self._last_diff_sweep_time = 0.0
         self._last_sweep_time = 0.0
+        self._full_sweep_active = False
+        self._full_sweep_cursor = 0
+        self._full_sweep_node_table = 0
+        self._full_sweep_pending_ptrs = []
+        self._full_sweep_pending_cursor = 0
+        self._full_sweep_pending_entry = 0
         self._learned_phase_off = 0
         self._learned_guid_off = 0
         self._learned_props_off = 0
@@ -530,6 +545,23 @@ class MissileScanner:
         self._node_table = node_t
         self._initialized = True
         return True
+
+    def _scan_ecs_storage(self, scanner, storage, capacity, entry_idx, seen_ptrs, found_missiles, new_active_entries, reject_log):
+        read_bytes = min(max(capacity * 64, 2048), 65536)
+        bulk = scanner.read_mem(storage, read_bytes)
+        if not bulk or len(bulk) < 8:
+            return
+        for (ptr,) in struct.iter_unpack("<Q", bulk[: (len(bulk) // 8) * 8]):
+            if not _is_valid_ptr(ptr) or (ptr & 0x7 != 0) or ptr in seen_ptrs:
+                continue
+            try:
+                m = self._check_rocket(scanner, ptr, entry_idx, reject_log=reject_log, source_label="ecs_sweep")
+                if m and m.name != "":
+                    seen_ptrs.add(m.ptr)
+                    found_missiles.append(m)
+                    new_active_entries.add(entry_idx)
+            except Exception:
+                continue
     
     def scan(self, scanner, base, reject_log=None):
         """
@@ -673,18 +705,26 @@ class MissileScanner:
                             found_missiles.append(m)
                             new_active_entries.add(sl)
 
-            # 2b. Differential & Periodic Full Sweep across ECS nodes 0..NODE_ENTRY_WINDOW (2048).
-            # Fast differential sweep runs every 0.20s checking ONLY nodes whose (storage, count) changed
-            # (eliminates the 1.5s blind spot on high-speed SAM launches for nodes >= 350 too!).
-            # Full sweep runs every 1.2s to catch same-count slot reuse (1 -> 0 -> 1 between sweeps).
-            time_since_full = now - self._last_sweep_time
-            time_since_diff = now - self._last_diff_sweep_time
-            run_full_sweep = (time_since_full >= 1.2)
-            run_sweep = run_full_sweep or (time_since_diff >= 0.20)
+            # 2b. Differential sweep checks changed nodes every 0.20s. The full
+            # 2048-node sweep is spread over multiple scan calls so it cannot
+            # stall snapshot publication for hundreds of milliseconds.
+            if self._full_sweep_node_table != node_t:
+                self._full_sweep_node_table = node_t
+                self._full_sweep_active = True
+                self._full_sweep_cursor = 0
+                self._full_sweep_pending_ptrs = []
+                self._full_sweep_pending_cursor = 0
+                self._last_sweep_time = now
+            elif not self._full_sweep_active and (now - self._last_sweep_time) >= ECS_FULL_SWEEP_INTERVAL_S:
+                self._full_sweep_active = True
+                self._full_sweep_cursor = 0
+                self._full_sweep_pending_ptrs = []
+                self._full_sweep_pending_cursor = 0
+                self._last_sweep_time = now
 
-            if run_sweep:
-                if run_full_sweep:
-                    self._last_sweep_time = now
+            run_diff_sweep = (now - self._last_diff_sweep_time) >= 0.20
+            run_sweep = run_diff_sweep or self._full_sweep_active
+            if run_diff_sweep:
                 self._last_diff_sweep_time = now
                 table_bytes = scanner.read_mem(node_t, NODE_ENTRY_WINDOW * 0x20)
                 if table_bytes and len(table_bytes) >= 0x20:
@@ -704,25 +744,111 @@ class MissileScanner:
                         prev_sig = self._node_sig_cache.get(entry_idx)
                         self._node_sig_cache[entry_idx] = sig
 
+                        # First-seen nodes are covered by the incremental full
+                        # sweep. Later signature changes are handled immediately.
+                        if entry_idx in fast_sublists or prev_sig is None or prev_sig == sig:
+                            continue
+                        self._scan_ecs_storage(
+                            scanner, storage, capacity, entry_idx,
+                            seen_ptrs, found_missiles, new_active_entries, reject_log,
+                        )
+
+            if self._full_sweep_active:
+                sweep_started = time.perf_counter()
+                entries_processed = 0
+                work_done = 0
+                pending = self._full_sweep_pending_ptrs
+                while (
+                    self._full_sweep_cursor < NODE_ENTRY_WINDOW
+                    or self._full_sweep_pending_cursor < len(pending)
+                ):
+                    # Finish a node's candidate list before moving to the next
+                    # node, while keeping each call within a small work budget.
+                    if self._full_sweep_pending_cursor < len(pending):
+                        while self._full_sweep_pending_cursor < len(pending):
+                            if work_done and (time.perf_counter() - sweep_started) >= ECS_FULL_SWEEP_BUDGET_S:
+                                break
+                            ptr = pending[self._full_sweep_pending_cursor]
+                            self._full_sweep_pending_cursor += 1
+                            work_done += 1
+                            if ptr in seen_ptrs:
+                                continue
+                            try:
+                                m = self._check_rocket(
+                                    scanner, ptr, self._full_sweep_pending_entry,
+                                    reject_log=reject_log, source_label="ecs_sweep",
+                                )
+                                if m and m.name != "":
+                                    seen_ptrs.add(m.ptr)
+                                    found_missiles.append(m)
+                                    new_active_entries.add(self._full_sweep_pending_entry)
+                            except Exception:
+                                continue
+                        if self._full_sweep_pending_cursor < len(pending):
+                            break
+                        self._full_sweep_pending_ptrs = []
+                        self._full_sweep_pending_cursor = 0
+                        pending = self._full_sweep_pending_ptrs
+                        continue
+
+                    if entries_processed >= ECS_FULL_SWEEP_CHUNK_NODES:
+                        break
+                    if work_done and (time.perf_counter() - sweep_started) >= ECS_FULL_SWEEP_BUDGET_S:
+                        break
+
+                    chunk_start = self._full_sweep_cursor
+                    chunk_count = min(
+                        ECS_FULL_SWEEP_CHUNK_NODES - entries_processed,
+                        NODE_ENTRY_WINDOW - chunk_start,
+                    )
+                    chunk = scanner.read_mem(node_t + chunk_start * 0x20, chunk_count * 0x20)
+                    available = min(chunk_count, len(chunk) // 0x20) if chunk else 0
+                    if available <= 0:
+                        break
+
+                    for row in range(available):
+                        if work_done and (time.perf_counter() - sweep_started) >= ECS_FULL_SWEEP_BUDGET_S:
+                            break
+                        entry_idx = chunk_start + row
+                        self._full_sweep_cursor = entry_idx + 1
+                        entries_processed += 1
+                        work_done += 1
+                        storage, count, capacity = struct.unpack_from("<QI8xI8x", chunk, row * 0x20)
+
+                        if count == 0 or capacity == 0 or count > capacity or capacity > 8192:
+                            self._node_sig_cache.pop(entry_idx, None)
+                            continue
+                        if not _is_valid_ptr(storage) or (storage & 0x7 != 0):
+                            continue
+                        if (storage >> 32) != 0 and (storage & 0xFFFFFFFF) < 0x10000:
+                            continue
+
+                        self._node_sig_cache[entry_idx] = (storage, count)
                         if entry_idx in fast_sublists:
-                            continue  # Already scanned in 2a above
-                        if (not run_full_sweep) and (prev_sig == sig):
                             continue
 
                         read_bytes = min(max(capacity * 64, 2048), 65536)
                         bulk = scanner.read_mem(storage, read_bytes)
                         if not bulk or len(bulk) < 8:
                             continue
-                        for (ptr,) in struct.iter_unpack("<Q", bulk[: (len(bulk) // 8) * 8]):
-                            if _is_valid_ptr(ptr) and (ptr & 0x7 == 0) and ptr not in seen_ptrs:
-                                try:
-                                    m = self._check_rocket(scanner, ptr, entry_idx, reject_log=reject_log, source_label="ecs_sweep")
-                                    if m and m.name != "":
-                                        seen_ptrs.add(m.ptr)
-                                        found_missiles.append(m)
-                                        new_active_entries.add(entry_idx)
-                                except Exception:
-                                    continue
+                        self._full_sweep_pending_entry = entry_idx
+                        self._full_sweep_pending_ptrs = [
+                            ptr for (ptr,) in struct.iter_unpack("<Q", bulk[: (len(bulk) // 8) * 8])
+                            if _is_valid_ptr(ptr) and (ptr & 0x7 == 0)
+                        ]
+                        self._full_sweep_pending_cursor = 0
+                        pending = self._full_sweep_pending_ptrs
+                        if pending:
+                            break
+
+                    if self._full_sweep_cursor >= NODE_ENTRY_WINDOW:
+                        break
+
+                if self._full_sweep_cursor >= NODE_ENTRY_WINDOW and self._full_sweep_pending_cursor >= len(self._full_sweep_pending_ptrs):
+                    self._full_sweep_active = False
+                    self._full_sweep_cursor = 0
+                    self._full_sweep_pending_ptrs = []
+                    self._full_sweep_pending_cursor = 0
 
             if new_active_entries:
                 for sl in new_active_entries:

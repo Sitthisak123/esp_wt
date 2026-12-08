@@ -479,7 +479,7 @@ AUTO_CM_STAGE1_COUNTDOWN        = 0.80          # ระยะห่างกา
 # 🔴 STAGE 2: ระยะประชิด / ภาวะวิกฤต (Panic / Close Range)
 AUTO_CM_STAGE2_MAX_RANGE        = 1700.0        # ระยะทางประชิด (เมตร)
 AUTO_CM_STAGE2_TIME_LEFT        = 3.5           # เวลาบินถึงตัวระยะวิกฤต (วินาที)
-AUTO_CM_STAGE2_COUNTDOWN        = 0.25          # ระยะห่างการกดปล่อยซ้ำแบบเร่งด่วน (วินาที)
+AUTO_CM_STAGE2_COUNTDOWN        = 0.333          # ระยะห่างการกดปล่อยซ้ำแบบเร่งด่วน (วินาที)
 
 BULLET_GRAVITY       = 9.80665   
 BOMB_CCIP_DRAG_K     = 0.0000175  # Calibrated ballistic drag k (m^-1) for aerial bombs
@@ -4379,6 +4379,8 @@ class ESPOverlay(QOpenGLWidget):
         self._sam_log_toast_text = ""
         self.f7_pressed_last = False
         self._last_f7_trigger_t = 0.0
+        self._missile_marker_trace = deque(maxlen=1200)
+        self._missile_marker_trace_dump_requested = False
 
         # 🛡️ AUTO COUNTERMEASURE (FLARE / CHAFF) STATE
         self.auto_cm_last_trigger_t = 0.0
@@ -4469,6 +4471,37 @@ class ESPOverlay(QOpenGLWidget):
         self.ecs_work_start_time = None
         self.ecs_status_display_duration = 3.0  # seconds
         self._saclos_shooter_barrel_cache = {}
+
+
+    def _dump_missile_marker_trace(self):
+        """Write the recent per-frame marker/render trace after a manual F7 request."""
+        frames = list(getattr(self, "_missile_marker_trace", ()) or ())
+        if not frames:
+            return None, 0
+        try:
+            root_dir = os.path.dirname(os.path.abspath(__file__))
+            out_dir = os.path.join(root_dir, "logs", "missile_marker_debug")
+            os.makedirs(out_dir, exist_ok=True)
+            now = time.time()
+            stamp = time.strftime("%Y%m%d_%H%M%S", time.localtime(now))
+            stamp += f"_{int((now % 1.0) * 1000):03d}"
+            out_path = os.path.join(out_dir, f"{stamp}_marker_trace.json")
+            payload = {
+                "schema_version": 2,
+                "recorded_at": now,
+                "trigger": "manual_f7",
+                "frame_count": len(frames),
+                "frames": frames,
+            }
+            tmp_path = out_path + ".tmp"
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
+            os.replace(tmp_path, out_path)
+            self._missile_marker_trace.clear()
+            return out_path, len(frames)
+        except Exception as e:
+            dprint(f"Missile marker trace save failed: {e}", force=True)
+            return None, len(frames)
 
 
     def _clear_match_state(self):
@@ -5127,7 +5160,13 @@ class ESPOverlay(QOpenGLWidget):
             sam_last = (getattr(snapshot, 'sam_log_last_reason', '') or '') if snapshot else ''
             sam_extra = f" | Last:{sam_last}" if sam_last else ""
             painter.setPen(_get_cached_color((150, 215, 255)))
-            painter.drawText(box_x + 16, curr_y, f"• SAM Log  : ARMED ({sam_dumps} dumps{sam_extra} | [F7] Mark)")
+            sam_logging_enabled = bool(
+                getattr(getattr(self, '_data_pump', None), 'sam_logger', None)
+            )
+            if sam_logging_enabled:
+                painter.drawText(box_x + 16, curr_y, f"• SAM Log  : ARMED ({sam_dumps} dumps{sam_extra} | [F7] Mark)")
+            else:
+                painter.drawText(box_x + 16, curr_y, "• SAM Log  : OFF")
 
         except Exception:
             pass
@@ -5528,17 +5567,22 @@ class ESPOverlay(QOpenGLWidget):
             print(f"[*] Debug RAW Vel Leadmark toggled: {'ON' if self.show_debug_raw_leadmark else 'OFF'}")
         self.f9_pressed_last = f9_now
 
-        # 📝 Manual SAM Undetected Mark & Deep Raw Log with F7
+        # 📝 F7 saves both the missile marker trace and the SAM flight recorder dump.
         f7_now = self._keyboard_down("f7")
         if f7_now and not getattr(self, 'f7_pressed_last', False):
             now_f7 = time.time()
             if (now_f7 - getattr(self, '_last_f7_trigger_t', 0.0)) >= 0.8:
                 self._last_f7_trigger_t = now_f7
-                if hasattr(self, '_data_pump') and self._data_pump and hasattr(self._data_pump, 'request_manual_sam_dump'):
+                self._missile_marker_trace_dump_requested = True
+                sam_logger = getattr(getattr(self, '_data_pump', None), 'sam_logger', None)
+                if sam_logger is not None and hasattr(self._data_pump, 'request_manual_sam_dump'):
                     self._data_pump.request_manual_sam_dump("manual_f7")
-                self._sam_log_toast_text = "📝 SAM LOG MARKED [F7] (Flushing...)"
+                    self._sam_log_toast_text = "SAM + MISSILE TRACE SAVING..."
+                    print("[*] SAM dump and missile marker trace requested via F7")
+                else:
+                    self._sam_log_toast_text = "MISSILE MARKER TRACE SAVING..."
+                    print("[*] Missile marker trace requested via F7")
                 self._sam_log_toast_until = now_f7 + 2.5
-                print("[*] SAM Flight-Recorder manual flush requested via F7")
         self.f7_pressed_last = f7_now
 
         self._update_screen_metrics()
@@ -5585,9 +5629,35 @@ class ESPOverlay(QOpenGLWidget):
         active_missile_entries = []
         incoming_ptrs = set()
         incoming_guided_ptrs = set()
+        marker_trace_frame = {
+            "t": curr_t,
+            "snapshot_valid": False,
+            "view_matrix_valid": False,
+            "my_pos_valid": False,
+            "player_dead": None,
+            "scan_source": "not_started",
+            "scan_seq": -1,
+            "scan_time": 0.0,
+            "scan_age_ms": None,
+            "scan_duration_ms": None,
+            "ecs_full_sweep_active": None,
+            "ecs_full_sweep_cursor": None,
+            "scan_advanced": False,
+            "scan_result_count": None,
+            "scan_entities": [],
+            "accepted": [],
+            "track_drops": [],
+            "track_filters": [],
+            "track_states": [],
+            "track_count": 0,
+            "active_count": 0,
+            "rendered_markers": [],
+            "skip_reason": "",
+        }
         
         try:
             if not self.scanner.is_alive():
+                marker_trace_frame["skip_reason"] = "scanner_not_alive"
                 self._fatal_shutdown(
                     "game_process_closed_or_memory_unavailable",
                     f"Scanner error: {getattr(self.scanner, 'last_error', 'unknown')}",
@@ -5596,12 +5666,17 @@ class ESPOverlay(QOpenGLWidget):
 
             painter.setFont(self._font_hud_12)
             snapshot = self._data_pump.get_latest_snapshot() if hasattr(self, '_data_pump') and self._data_pump else self._latest_snapshot
+            marker_trace_frame["snapshot_valid"] = bool(snapshot and snapshot.is_valid)
+            if snapshot:
+                marker_trace_frame["scan_seq"] = int(getattr(snapshot, "missile_scan_seq", -1))
+                marker_trace_frame["scan_time"] = float(getattr(snapshot, "missile_scan_t", 0.0) or 0.0)
             snap_cgame = snapshot.cgame_base if (snapshot and snapshot.is_valid and snapshot.cgame_base) else self.last_cgame_base
             cgame_base = get_cgame_base_fast(self.scanner, self.base_address, hint_cgame=snap_cgame)
             self.cgame_base = cgame_base
             
             # 🔄 ตรวจสอบการเปลี่ยนแมตช์ (CGame Base กลายเป็น 0 หรือเปลี่ยน Address)
             if cgame_base == 0: 
+                marker_trace_frame["skip_reason"] = "no_cgame"
                 self.ecs_work_start_time = None
                 if self.last_cgame_base != 0:
                     dprint(f"🔄 แมตช์สิ้นสุด / รอเข้าห้องใหม่ (CGame กลายเป็น 0x0 จาก {hex(self.last_cgame_base)})", force=True)
@@ -5618,9 +5693,11 @@ class ESPOverlay(QOpenGLWidget):
                 self.last_cgame_base = cgame_base
                 
             view_matrix = get_view_matrix(self.scanner, cgame_base)
+            marker_trace_frame["view_matrix_valid"] = bool(view_matrix)
             
             # 🐞 เช็ค View Matrix ขณะกำลังโหลดฉากหรือยังไม่พร้อมเรนเดอร์
             if not view_matrix: 
+                marker_trace_frame["skip_reason"] = "no_view_matrix"
                 self.ecs_work_start_time = None
                 dprint("อ่าน View Matrix ไม่ได้! กำลังโหลดฉาก/กล้องยังไม่พร้อม", force=False)
                 painter.setPen(_get_cached_color((255, 200, 50, 220)))
@@ -5672,6 +5749,8 @@ class ESPOverlay(QOpenGLWidget):
                         my_is_air = False
                 my_unit_id = get_unit_id(self.scanner, my_unit) if my_unit else -1
 
+            marker_trace_frame["my_pos_valid"] = bool(my_pos)
+
             if my_unit and (my_unit_id == -1 or my_unit_id is None):
                 my_unit_id = get_unit_id(self.scanner, my_unit)
 
@@ -5687,7 +5766,6 @@ class ESPOverlay(QOpenGLWidget):
                 self.unit_is_air_by_ptr[my_unit] = my_is_air
 
             my_is_recon = _is_recon_drone_like(f"{my_name} {my_name_key}")
-            my_can_auto_cm = bool(my_is_air and not my_is_recon)
 
             my_state = getattr(snapshot, 'my_state', 0) if (snapshot and snapshot.is_valid) else 0
             if not my_state and my_unit:
@@ -5696,19 +5774,25 @@ class ESPOverlay(QOpenGLWidget):
                     my_state = struct.unpack("<H", st_raw)[0]
             my_is_dead = bool(my_state >= 2)
             self.my_is_dead = my_is_dead
+            marker_trace_frame["player_dead"] = my_is_dead
 
-            # Cache reset on my_unit change or when no my_unit or unit is destroyed
+            my_can_auto_cm = bool(my_is_air and not my_is_recon and not my_is_dead)
+
+            # Clear player/target caches when the player unit is unavailable or destroyed,
+            # but keep projectile tracks after death so the ESP can follow missiles already
+            # in flight (including the player's own ATGM).
             if not my_unit or my_is_dead:
                 if self.last_my_unit != 0:
                     reset_ballistic_cache()
                     if hasattr(self, 'ballistic_zero_cache'):
                         self.ballistic_zero_cache.clear()
                     self.last_my_unit = 0
-                if hasattr(self, "missile_tracks") and self.missile_tracks:
-                    self.missile_tracks.clear()
-                self.missile_cache = []
-                if hasattr(self, "missile_scanner"): self.missile_scanner.clear_cache()
-                if hasattr(self, "_data_pump") and self._data_pump: self._data_pump.clear_missile_cache()
+                if not my_unit:
+                    if hasattr(self, "missile_tracks") and self.missile_tracks:
+                        self.missile_tracks.clear()
+                    self.missile_cache = []
+                    if hasattr(self, "missile_scanner"): self.missile_scanner.clear_cache()
+                    if hasattr(self, "_data_pump") and self._data_pump: self._data_pump.clear_missile_cache()
             elif self.last_my_unit and my_unit != self.last_my_unit:
                 reset_runtime_caches(clear_view=True)
                 reset_ballistic_cache()
@@ -8979,55 +9063,100 @@ class ESPOverlay(QOpenGLWidget):
             # ============================================================
             # 🚀 MISSILE WARNING SYSTEM (Kinematic Dead Reckoning & Anti-Blink)
             # ============================================================
-            if my_pos and view_matrix and not getattr(self, 'my_is_dead', False):
+            if my_pos and view_matrix:
+                marker_trace_frame["skip_reason"] = ""
                 try:
                     # Scan for missiles (retrieved from background worker snapshot, 0ms in paintGL!)
                     is_new_missile_scan = False
                     if snapshot and snapshot.is_valid and hasattr(snapshot, 'missiles'):
                         result = snapshot.missiles
                         snap_seq = getattr(snapshot, 'missile_scan_seq', -1)
+                        marker_trace_frame["scan_source"] = "snapshot"
+                        marker_trace_frame["scan_seq"] = int(snap_seq)
+                        marker_trace_frame["scan_time"] = float(getattr(snapshot, 'missile_scan_t', 0.0) or 0.0)
+                        marker_trace_frame["scan_duration_ms"] = round(float(getattr(snapshot, 'missile_scan_duration_ms', 0.0) or 0.0), 2)
+                        marker_trace_frame["ecs_full_sweep_active"] = bool(getattr(snapshot, 'ecs_full_sweep_active', False))
+                        marker_trace_frame["ecs_full_sweep_cursor"] = int(getattr(snapshot, 'ecs_full_sweep_cursor', 0) or 0)
+                        if marker_trace_frame["scan_time"] > 0.0:
+                            marker_trace_frame["scan_age_ms"] = round(max(0.0, curr_t - marker_trace_frame["scan_time"]) * 1000.0, 1)
                         if snap_seq != self.missile_last_scan_seq:
                             is_new_missile_scan = True
                             self.missile_last_scan_seq = snap_seq
                     elif curr_t - self.missile_last_scan >= MISSILE_SCAN_INTERVAL_S:
                         self.missile_last_scan = curr_t
+                        scan_started = time.perf_counter()
                         result = self.missile_scanner.scan(self.scanner, self.base_address)
+                        marker_trace_frame["scan_duration_ms"] = round((time.perf_counter() - scan_started) * 1000.0, 2)
+                        marker_trace_frame["scan_source"] = "direct_scanner"
+                        marker_trace_frame["scan_time"] = curr_t
+                        marker_trace_frame["scan_age_ms"] = 0.0
                         is_new_missile_scan = True
                     else:
                         result = None
+                        marker_trace_frame["scan_source"] = "waiting_for_scan"
+
+                    marker_trace_frame["scan_advanced"] = bool(is_new_missile_scan)
+                    marker_trace_frame["scan_result_count"] = len(result) if result is not None else None
 
                     if is_new_missile_scan and result is not None:
                         self.missile_cache = result
                         current_scan_ptrs = set()
                         # Update missile tracks with new scan result
                         for m in result:
+                            trace_entity = {
+                                "ptr": int(getattr(m, "ptr", 0) or 0),
+                                "eid": int(getattr(m, "entity_id", 0) or 0),
+                                "name": str(getattr(m, "name", "") or ""),
+                                "speed": round(float(getattr(m, "speed", 0.0) or 0.0), 1),
+                                "phase": int(getattr(m, "phase", 0) or 0),
+                                "tracking": int(getattr(m, "tracking", 0) or 0),
+                                "is_tracking": bool(getattr(m, "is_tracking", False)),
+                                "is_locked": bool(getattr(m, "is_locked", False)),
+                                "target_id": int(getattr(m, "target_id", 0) or 0),
+                                "owner": int(getattr(m, "owner", 0) or 0),
+                                "guidance_ptr": int(getattr(m, "guidance_ptr", 0) or 0),
+                                "pos": [round(float(v), 1) for v in (getattr(m, "pos", ()) or ())[:3]],
+                                "decision": "checking",
+                            }
+                            marker_trace_frame["scan_entities"].append(trace_entity)
+
                             if not m.name or m.name == "":
                                 if m.ptr in self.missile_tracks and self.missile_tracks[m.ptr].get('weapon_name'):
                                     m.name = self.missile_tracks[m.ptr]['weapon_name']
+                                    trace_entity["name"] = str(m.name)
                                 else:
+                                    trace_entity["decision"] = "rejected_missing_name"
                                     continue
 
                             # 🚫 กรองข้าม entity ความเร็วผิดปกติ หรือระเบิด/กระทบพื้นแล้ว (Phase 6 หรือความเร็วต่ำกว่า 10 m/s)
                             if m.speed > 4500.0 or m.speed < 10.0 or getattr(m, 'phase', 0) == 6:
+                                trace_entity["decision"] = "rejected_speed_or_phase"
                                 if m.ptr in self.missile_tracks:
                                     del self.missile_tracks[m.ptr]
                                 continue
 
                             # 🚫 กรองข้าม Entity ID ผิดปกติ (EntityID < 32 เป็น engine internal dummy/anchor)
                             if getattr(m, 'entity_id', 0) < 32:
+                                trace_entity["decision"] = "rejected_entity_id"
                                 continue
 
                             # 🚫 กรองข้ามเฉพาะ ghost dummy ที่ไม่มี Owner, tracking=255 และไม่มีชื่อ/guidance จริง
                             m_guid = getattr(m, 'guidance_ptr', 0)
 
                             if _is_dummy_untracked_missile(m):
+                                trace_entity["decision"] = "rejected_dummy_untracked"
                                 continue
 
                             # 🚫 กรองข้าม fallback ghost missiles ("guided_missile.blk") ที่ไม่มีชื่อจริงและไม่มี guidance struct
                             if (m.name in ("guided_missile.blk", "missile.blk") or not m.name) and not m_guid:
+                                trace_entity["decision"] = "rejected_fallback_without_guidance"
                                 continue
 
                             current_scan_ptrs.add(m.ptr)
+                            trace_entity["decision"] = "accepted"
+                            marker_trace_frame["accepted"].append({
+                                "ptr": int(m.ptr), "eid": int(m.entity_id), "name": str(m.name or "")
+                            })
 
                             cur_dist = 99999.0
                             closing_speed = 0.0
@@ -9214,8 +9343,17 @@ class ESPOverlay(QOpenGLWidget):
                         for ptr, tr in list(self.missile_tracks.items()):
                             if ptr not in current_scan_ptrs:
                                 tr['missed_scans'] = tr.get('missed_scans', 0) + 1
-                                # หายไป 2 รอบสแกนติดกัน (~160ms) หรือเกิน Timeout -> ลบทันที ป้องกัน Ghosting เมื่อจรวดกระทบพื้น
-                                if tr['missed_scans'] >= 2 or (curr_t - tr.get('last_meas_t', tr.get('last_seen', curr_t))) > 0.20:
+                                # Two missing scans (~160ms) or timeout means the projectile likely despawned.
+                                age_s = curr_t - tr.get('last_meas_t', tr.get('last_seen', curr_t))
+                                if tr['missed_scans'] >= 2 or age_s > 0.20:
+                                    marker_trace_frame["track_drops"].append({
+                                        "ptr": int(ptr),
+                                        "eid": int(tr.get("entity_id", 0) or 0),
+                                        "name": str(tr.get("weapon_name", "") or ""),
+                                        "reason": "missed_scans" if tr['missed_scans'] >= 2 else "measurement_timeout",
+                                        "missed_scans": int(tr["missed_scans"]),
+                                        "age_ms": round(max(0.0, age_s) * 1000.0, 1),
+                                    })
                                     del self.missile_tracks[ptr]
                             else:
                                 tr['missed_scans'] = 0
@@ -9227,6 +9365,16 @@ class ESPOverlay(QOpenGLWidget):
                         or tr.get('missed_scans', 0) >= 2
                     ]
                     for ptr in stale_ptrs:
+                        tr = self.missile_tracks[ptr]
+                        age_s = curr_t - tr.get('last_meas_t', tr.get('last_seen', 0.0))
+                        marker_trace_frame["track_drops"].append({
+                            "ptr": int(ptr),
+                            "eid": int(tr.get("entity_id", 0) or 0),
+                            "name": str(tr.get("weapon_name", "") or ""),
+                            "reason": "stale_measurement" if age_s > 0.20 else "missed_scans",
+                            "missed_scans": int(tr.get("missed_scans", 0) or 0),
+                            "age_ms": round(max(0.0, age_s) * 1000.0, 1),
+                        })
                         del self.missile_tracks[ptr]
 
                     # 🚀 Extrapolate active missile positions at 60 FPS via Continuous Dead Reckoning
@@ -9236,6 +9384,10 @@ class ESPOverlay(QOpenGLWidget):
 
                         # 🚫 กรองข้าม entity ความเร็วผิดปกติ หรือระเบิดแล้ว หรือ EntityID ผิดปกติ
                         if m.speed > 4500.0 or m.speed < 10.0 or getattr(m, 'phase', 0) == 6 or getattr(m, 'entity_id', 0) < 32:
+                            marker_trace_frame["track_drops"].append({
+                                "ptr": int(ptr), "eid": int(getattr(m, "entity_id", 0) or 0),
+                                "name": str(getattr(m, "name", "") or ""), "reason": "active_speed_phase_or_eid_filter",
+                            })
                             del self.missile_tracks[ptr]
                             continue
 
@@ -9244,22 +9396,32 @@ class ESPOverlay(QOpenGLWidget):
                         m_guid = getattr(m, 'guidance_ptr', 0)
 
                         if _is_dummy_untracked_missile(m):
+                            marker_trace_frame["track_drops"].append({
+                                "ptr": int(ptr), "eid": int(getattr(m, "entity_id", 0) or 0),
+                                "name": str(getattr(m, "name", "") or ""), "reason": "active_dummy_untracked_filter",
+                            })
                             del self.missile_tracks[ptr]
                             continue
 
                         # 🚫 กรองข้าม fallback ghost missiles ("guided_missile.blk") ที่ไม่มีชื่อจริงและไม่มี guidance struct
                         if (m.name in ("guided_missile.blk", "missile.blk") or not m.name) and not m_guid:
+                            marker_trace_frame["track_drops"].append({
+                                "ptr": int(ptr), "eid": int(getattr(m, "entity_id", 0) or 0),
+                                "name": str(getattr(m, "name", "") or ""), "reason": "active_missing_guidance_filter",
+                            })
                             del self.missile_tracks[ptr]
                             continue
 
                         # ตรวจสอบขีดจำกัดเวลา Timeout และ Missed Scans
                         time_since_meas = curr_t - tr.get('last_meas_t', curr_t)
                         if time_since_meas > 0.20 or tr.get('missed_scans', 0) >= 2:
-                            del self.missile_tracks[ptr]
-                            continue
-
-                        # ลบขีปนาวุธของเครื่องเราทันทีหากเครื่องเราตาย/ตกกระแทกพื้นแล้ว
-                        if getattr(self, 'my_is_dead', False) and (tr.get('is_my_missile') or tr.get('owner_unit') == my_unit):
+                            marker_trace_frame["track_drops"].append({
+                                "ptr": int(ptr), "eid": int(getattr(m, "entity_id", 0) or 0),
+                                "name": str(getattr(m, "name", "") or ""),
+                                "reason": "measurement_timeout" if time_since_meas > 0.20 else "missed_scans",
+                                "missed_scans": int(tr.get("missed_scans", 0) or 0),
+                                "age_ms": round(max(0.0, time_since_meas) * 1000.0, 1),
+                            })
                             del self.missile_tracks[ptr]
                             continue
 
@@ -9268,8 +9430,7 @@ class ESPOverlay(QOpenGLWidget):
                         frame_dt = max(0.001, min(curr_t - last_r, 0.050))
                         tr['last_render_t'] = curr_t
 
-                        # อนุญาตให้คำนวณ Dead Reckoning เฉพาะช่วงเวลาที่ยังไม่เกินขีดจำกัด (0.15s)
-                        # เพื่อไม่ให้ขีปนาวุธที่ระเบิดแล้วบินหลอนต่อไปในอากาศ (Fix EMA ghosting)
+                        # Permit dead reckoning extrapolation only through short scan gaps.
                         if time_since_meas <= MISSILE_EXTRAPOLATION_MAX_S:
                             sv = tr.get('smooth_vel', tr.get('vel', (0.0, 0.0, 0.0)))
                             sp = tr.get('smooth_pos', tr.get('base_pos', (0.0, 0.0, 0.0)))
@@ -9297,6 +9458,10 @@ class ESPOverlay(QOpenGLWidget):
                                     (m.guidance_ptr and is_valid_ptr(m.guidance_ptr) and (m.is_tracking or m.is_locked))
                                 )
                                 if not has_guid:
+                                    marker_trace_frame.setdefault("track_filters", []).append({
+                                        "ptr": int(ptr), "eid": int(getattr(m, "entity_id", 0) or 0),
+                                        "name": str(getattr(m, "name", "") or ""), "reason": "esp_guidance_filter",
+                                    })
                                     continue
 
                             active_missile_entries.append((
@@ -9307,6 +9472,8 @@ class ESPOverlay(QOpenGLWidget):
                                 dist,
                                 tr,
                             ))
+
+                    marker_trace_frame["active_count"] = len(active_missile_entries)
 
                     if active_missile_entries:
                         # Check if any missile is tracking ME
@@ -9674,7 +9841,40 @@ class ESPOverlay(QOpenGLWidget):
                                 label = f"{short_name}{by_str} ({dist_label})"
                                 t_str = f"{short_name} {dist_label}"
 
-                            if w2s and (0 <= w2s[0] <= self.screen_width and 0 <= w2s[1] <= self.screen_height):
+                            screen_pos = None
+                            if w2s:
+                                try:
+                                    candidate_screen_pos = [float(w2s[0]), float(w2s[1]), float(w2s[2])]
+                                    if all(math.isfinite(v) for v in candidate_screen_pos):
+                                        screen_pos = [round(v, 2) for v in candidate_screen_pos]
+                                except (TypeError, ValueError, OverflowError, IndexError):
+                                    screen_pos = None
+                            on_screen = bool(
+                                w2s and 0 <= w2s[0] <= self.screen_width and 0 <= w2s[1] <= self.screen_height
+                            )
+                            marker_observation = {
+                                "ptr": int(m.ptr),
+                                "eid": int(getattr(m, "entity_id", 0) or 0),
+                                "name": str(getattr(m, "name", "") or ""),
+                                "world_pos": [round(float(v), 1) for v in smooth_pos[:3]],
+                                "screen_pos": screen_pos,
+                                "projection": "on_screen" if on_screen else ("off_screen" if screen_pos else "invalid"),
+                                "age_ms": round(max(0.0, curr_t - tr.get("last_meas_t", curr_t)) * 1000.0, 1),
+                                "missed_scans": int(tr.get("missed_scans", 0) or 0),
+                                "tracking": int(getattr(m, "tracking", 0) or 0),
+                                "is_tracking": bool(getattr(m, "is_tracking", False)),
+                                "is_locked": bool(getattr(m, "is_locked", False)),
+                                "target_id": int(getattr(m, "target_id", 0) or 0),
+                                "is_my": bool(is_my),
+                                "is_friendly": bool(is_friendly),
+                                "is_incoming": bool(is_incoming),
+                                "is_guided_me": bool(is_guided_me),
+                                "draw_path": "not_reached",
+                            }
+                            marker_trace_frame["rendered_markers"].append(marker_observation)
+
+                            if on_screen:
+                                marker_observation["draw_path"] = "on_screen"
                                 tr['was_offscreen'] = False
                                 tr['smooth_angle'] = None
                                 sx, sy, sw = w2s
@@ -9733,6 +9933,7 @@ class ESPOverlay(QOpenGLWidget):
                                     QColor(0, 0, 0, 180), 1
                                 )
                             else:
+                                marker_observation["draw_path"] = "offscreen_edge" if screen_pos else "invalid_projection_edge"
                                 # Offscreen / Behind Camera edge indicator
                                 if view_matrix and len(view_matrix) >= 16:
                                     target_angle = _compute_screen_direction_angle(view_matrix, smooth_pos, self.screen_width, self.screen_height)
@@ -10032,6 +10233,7 @@ class ESPOverlay(QOpenGLWidget):
                 except Exception as e:
                     dprint(f"Missile warning error: {e}", force=True)
             else:
+                marker_trace_frame["skip_reason"] = "missing_player_position" if not my_pos else "missing_view_matrix"
                 if hasattr(self, 'missile_tracks') and self.missile_tracks:
                     self.missile_tracks.clear()
                 if hasattr(self, 'missile_cache'):
@@ -10072,12 +10274,46 @@ class ESPOverlay(QOpenGLWidget):
                 self.profiler.end_frame()
 
         except Exception as e: 
+            marker_trace_frame["skip_reason"] = f"exception:{e.__class__.__name__}"
             self._fatal_shutdown(
                 f"main_loop_exception: {e.__class__.__name__}",
                 traceback.format_exc(),
             )
         finally: 
-            painter.end()
+            try:
+                painter.end()
+            finally:
+                tracks_now = getattr(self, "missile_tracks", {}) or {}
+                marker_trace_frame["track_count"] = len(tracks_now)
+                marker_trace_frame["track_states"] = []
+                for ptr, tr in tracks_now.items():
+                    m = tr.get("missile")
+                    age_s = curr_t - tr.get("last_meas_t", tr.get("last_seen", curr_t))
+                    marker_trace_frame["track_states"].append({
+                        "ptr": int(ptr),
+                        "eid": int(tr.get("entity_id", getattr(m, "entity_id", 0)) or 0),
+                        "name": str(tr.get("weapon_name", getattr(m, "name", "")) or ""),
+                        "age_ms": round(max(0.0, age_s) * 1000.0, 1),
+                        "missed_scans": int(tr.get("missed_scans", 0) or 0),
+                        "tracking": int(getattr(m, "tracking", 0) or 0),
+                        "is_tracking": bool(getattr(m, "is_tracking", False)),
+                        "is_locked": bool(getattr(m, "is_locked", False)),
+                        "target_id": int(getattr(m, "target_id", 0) or 0),
+                    })
+
+                trace_ring = getattr(self, "_missile_marker_trace", None)
+                if trace_ring is not None:
+                    trace_ring.append(marker_trace_frame)
+                if getattr(self, "_missile_marker_trace_dump_requested", False):
+                    self._missile_marker_trace_dump_requested = False
+                    trace_path, trace_count = self._dump_missile_marker_trace()
+                    if trace_path:
+                        self._sam_log_toast_text = f"MISSILE TRACE SAVED ({trace_count} frames)"
+                        print(f"[*] Missile marker trace saved: {trace_path} ({trace_count} frames)")
+                    else:
+                        self._sam_log_toast_text = "MISSILE TRACE SAVE FAILED"
+                        print("[!] Missile marker trace could not be saved")
+                    self._sam_log_toast_until = time.time() + 3.0
 
 if __name__ == '__main__':
     try:

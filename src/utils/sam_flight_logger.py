@@ -324,7 +324,14 @@ class SamFlightLogger:
                 if os.path.isdir(os.path.join(self.output_dir, d))
             )
             excess = len(entries) - self.max_events
-            for old_name in entries[: max(0, excess)]:
+            # Keep the most useful forensic captures even when routine
+            # rejected-candidate events fill the rotation limit.
+            protected_reasons = ("manual_f7", "player_died", "unalerted_close_missile")
+            rotatable = [
+                name for name in entries
+                if not any(name.endswith(f"_{reason}") for reason in protected_reasons)
+            ]
+            for old_name in rotatable[: max(0, excess)]:
                 shutil.rmtree(os.path.join(self.output_dir, old_name), ignore_errors=True)
         except Exception:
             pass

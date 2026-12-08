@@ -83,6 +83,9 @@ _NON_TRIVIAL_REJECT_REASONS = frozenset((
     "owner0_tracking255_generic",
 ))
 
+# Enable SAM flight logging, including automatic captures and F7 manual dumps.
+ENABLE_SAM_FLIGHT_LOGGING = True
+
 
 # ---------------------------------------------------------------------------
 # Data Transfer Objects (snapshot)
@@ -177,6 +180,9 @@ class FrameSnapshot:
     missiles: List[Any] = field(default_factory=list)
     missile_scan_seq: int = 0
     missile_scan_t: float = 0.0
+    missile_scan_duration_ms: float = 0.0
+    ecs_full_sweep_active: bool = False
+    ecs_full_sweep_cursor: int = 0
     ecs_select_state: str = ""
     ecs_working: bool = False
 
@@ -276,11 +282,12 @@ class DataPumpWorker(QThread):
         self.missile_scanner = MissileScanner()
         self.latest_missiles: List[Any] = []
         self.last_missile_scan_t: float = 0.0
+        self.last_missile_scan_duration_ms: float = 0.0
         self.missile_scan_interval: float = 0.08
         self.missile_scan_seq: int = 0
 
         # Asynchronous SAM Flight-Recorder (0ms GUI impact)
-        self.sam_logger = SamFlightLogger()
+        self.sam_logger = SamFlightLogger() if ENABLE_SAM_FLIGHT_LOGGING else None
         self._sam_overlay_lock = threading.Lock()
         self._latest_overlay_decisions: List[Dict[str, Any]] = []
         self._pending_sam_triggers: List[Tuple[str, Dict[str, Any], bool]] = []
@@ -294,17 +301,23 @@ class DataPumpWorker(QThread):
 
     def submit_overlay_decisions(self, decisions: List[Dict[str, Any]]) -> None:
         """Called by GUI thread to attach overlay threat decisions into ring buffer."""
+        if self.sam_logger is None:
+            return
         with self._sam_overlay_lock:
             self._latest_overlay_decisions = list(decisions or [])
 
     def request_manual_sam_dump(self, reason: str = "manual_f7", meta: Optional[Dict[str, Any]] = None) -> None:
         """Called by GUI thread (F7 hotkey) to trigger an async deep raw + ring flush."""
+        if self.sam_logger is None:
+            return
         with self._sam_overlay_lock:
             if len(self._pending_sam_triggers) < 8:
                 self._pending_sam_triggers.append((reason, dict(meta or {}), True))
 
     def report_unalerted_threat(self, info: Dict[str, Any]) -> None:
         """Called by GUI thread when a fast closing enemy missile had threat_to_me == False."""
+        if self.sam_logger is None:
+            return
         with self._sam_overlay_lock:
             if len(self._pending_sam_triggers) < 8:
                 self._pending_sam_triggers.append(("unalerted_close_missile", dict(info or {}), False))
@@ -344,7 +357,7 @@ class DataPumpWorker(QThread):
         return sam_units
 
     def _flush_sam_log(self, reason: str, meta: Optional[Dict[str, Any]] = None, capture_deep: bool = True, force: bool = False) -> bool:
-        if not hasattr(self, "sam_logger") or not self.sam_logger.can_flush(reason, force=force):
+        if self.sam_logger is None or not self.sam_logger.can_flush(reason, force=force):
             return False
         deep_raw = None
         if capture_deep and self.scanner and self.base_address:
@@ -376,7 +389,7 @@ class DataPumpWorker(QThread):
         }
 
     def _apply_sam_logger_status(self, snap: FrameSnapshot) -> None:
-        if hasattr(self, "sam_logger"):
+        if self.sam_logger is not None:
             st = self.sam_logger.get_status()
             snap.sam_log_seq = st["seq"]
             snap.sam_log_last_reason = st["last_reason"]
@@ -425,7 +438,7 @@ class DataPumpWorker(QThread):
             if remaining > 0.001:
                 time.sleep(remaining)
 
-        if hasattr(self, "sam_logger"):
+        if self.sam_logger is not None:
             self.sam_logger.close()
         dprint("DataPumpWorker stopped.", force=True)
 
@@ -433,7 +446,7 @@ class DataPumpWorker(QThread):
         """Signals the worker thread to stop and waits for it to finish."""
         self._stop_flag = True
         self.wait(1000)
-        if hasattr(self, "sam_logger"):
+        if self.sam_logger is not None:
             self.sam_logger.close()
 
     # ------------------------------------------------------------------
@@ -1002,6 +1015,7 @@ class DataPumpWorker(QThread):
         if (now - self.last_missile_scan_t) >= self.missile_scan_interval:
             self.last_missile_scan_t = now
             reject_log: List[Dict[str, Any]] = []
+            scan_started = time.perf_counter()
             try:
                 m_res = self.missile_scanner.scan(self.scanner, self.base_address, reject_log=reject_log)
                 if m_res is not None:
@@ -1009,8 +1023,10 @@ class DataPumpWorker(QThread):
                     self.missile_scan_seq += 1
             except Exception:
                 m_res = None
+            finally:
+                self.last_missile_scan_duration_ms = (time.perf_counter() - scan_started) * 1000.0
 
-            if hasattr(self, "sam_logger"):
+            if self.sam_logger is not None:
                 with self._sam_overlay_lock:
                     overlay_decisions = list(self._latest_overlay_decisions)
                     pending_triggers = list(self._pending_sam_triggers)
@@ -1128,6 +1144,9 @@ class DataPumpWorker(QThread):
         snap.missiles = list(self.latest_missiles)
         snap.missile_scan_seq = self.missile_scan_seq
         snap.missile_scan_t = self.last_missile_scan_t
+        snap.missile_scan_duration_ms = self.last_missile_scan_duration_ms
+        snap.ecs_full_sweep_active = bool(getattr(self.missile_scanner, "_full_sweep_active", False))
+        snap.ecs_full_sweep_cursor = int(getattr(self.missile_scanner, "_full_sweep_cursor", 0) or 0)
         snap.ecs_select_state = getattr(self.missile_scanner, 'ecs_state', "")
         snap.ecs_working = getattr(self.missile_scanner, 'ecs_working', False)
         snap.valid_targets = valid_targets
