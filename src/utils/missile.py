@@ -1029,14 +1029,27 @@ class MissileScanner:
                 if specific_projectile_name and not detonated_now and state_now <= 32:
                     now_motion = time.monotonic()
                     prev_motion = self._phase_invalid_motion_cache.get(ptr)
+                    update_motion_sample = True
                     if prev_motion and prev_motion.get("name") == w_name:
                         dt = now_motion - prev_motion.get("t", now_motion)
-                        delta = tuple(pos[i] - prev_motion["pos"][i] for i in range(3))
-                        displacement = math.sqrt(sum(v * v for v in delta))
-                        along_velocity = sum(delta[i] * vel[i] for i in range(3))
-                        min_displacement = max(0.5, speed * max(0.0, dt) * 0.15)
-                        allow_invalid_phase = 0.02 <= dt <= 0.75 and displacement >= min_displacement and along_velocity > 0.0
-                    self._phase_invalid_motion_cache[ptr] = {"name": w_name, "pos": pos, "t": now_motion}
+                        if dt < 0.02:
+                            # The same pointer can be read through PROJ_LIST, ecs_fast,
+                            # and ECS sweep in one scan. Keep the previous independent
+                            # sample so these near-duplicate reads do not erase the
+                            # movement evidence before the next scan arrives.
+                            update_motion_sample = False
+                        else:
+                            delta = tuple(pos[i] - prev_motion["pos"][i] for i in range(3))
+                            displacement = math.sqrt(sum(v * v for v in delta))
+                            along_velocity = sum(delta[i] * vel[i] for i in range(3))
+                            min_displacement = max(0.5, speed * max(0.0, dt) * 0.15)
+                            allow_invalid_phase = (
+                                dt <= 0.75
+                                and displacement >= min_displacement
+                                and along_velocity > 0.0
+                            )
+                    if update_motion_sample:
+                        self._phase_invalid_motion_cache[ptr] = {"name": w_name, "pos": pos, "t": now_motion}
                     if len(self._phase_invalid_motion_cache) > 2048:
                         cutoff = now_motion - 1.0
                         self._phase_invalid_motion_cache = {
