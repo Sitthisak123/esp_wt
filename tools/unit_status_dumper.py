@@ -52,7 +52,7 @@ def write_persistence(offsets_dict, confidence=0.95, source="unit_status_dumper"
         "source": source,
         "updated_by_tool": "unit_status_dumper",
         "confidence": float(confidence),
-        "notes": "Verified Linux memory struct offsets for Unit status, invulnerability, player info, and classification",
+        "notes": "Verified unit status offsets; player_info_identity_candidate_off is a runtime candidate inside PlayerInfo, not a verified MemberId",
         "build_fingerprint": _get_binary_fingerprint(),
         "offsets": {k: int(v) for k, v in offsets_dict.items()},
         "offsets_hex": {k: hex(int(v)) for k, v in offsets_dict.items()},
@@ -85,6 +85,8 @@ def dump_and_verify(scanner, base_address, write_to_disk=True, confidence=0.95):
         "invulnerable_off": mul.OFF_INVULNERABLE,
         "unit_state_off": mul.OFF_UNIT_STATE or 0x0F70,
         "player_info_off": mul.OFF_PLAYER_INFO,
+        # Runtime-observed candidate inside PlayerInfo; not confirmed as MemberId.
+        "player_info_identity_candidate_off": getattr(mul, "OFF_PLAYER_INFO_IDENTITY_CANDIDATE", 0x00B0),
         "unit_team_off": mul.OFF_UNIT_TEAM or 0x0FF0,
         "unit_info_off": mul.OFF_UNIT_INFO or 0x1000,
         "unit_type_off": 0x0080,

@@ -376,15 +376,20 @@ def _write_unit_status_persistence(offsets_dict, source, updated_by_tool, confid
             print("  [*] Skip auto-save unit status persistence: existing confidence is higher")
             return None
         os.makedirs(os.path.dirname(UNIT_STATUS_PERSISTENCE_PATH), exist_ok=True)
+        persisted_offsets = {k: int(v) for k, v in offsets_dict.items()}
+        persisted_offsets.setdefault(
+            "player_info_identity_candidate_off",
+            int(getattr(mul, "OFF_PLAYER_INFO_IDENTITY_CANDIDATE", 0x00B0)),
+        )
         payload = {
             "updated_at": __import__("datetime").datetime.now().isoformat(),
             "source": source,
             "updated_by_tool": updated_by_tool,
             "confidence": float(confidence),
-            "notes": "Verified Linux memory struct offsets for Unit status, invulnerability, player info, and classification",
+            "notes": "Verified unit status offsets; player_info_identity_candidate_off is a runtime candidate inside PlayerInfo, not a verified MemberId",
             "build_fingerprint": _get_binary_fingerprint(),
-            "offsets": {k: int(v) for k, v in offsets_dict.items()},
-            "offsets_hex": {k: hex(int(v)) for k, v in offsets_dict.items()},
+            "offsets": persisted_offsets,
+            "offsets_hex": {k: hex(int(v)) for k, v in persisted_offsets.items()},
         }
         with open(UNIT_STATUS_PERSISTENCE_PATH, "w", encoding="utf-8") as f:
             json.dump(payload, f, indent=2, ensure_ascii=False)
@@ -1530,6 +1535,9 @@ def init_dynamic_offsets(scanner, base_address):
             mul.OFF_INVULNERABLE = offs["invulnerable_off"]
             mul.OFF_UNIT_INVUL = offs["invulnerable_off"]
         if "player_info_off" in offs: mul.OFF_PLAYER_INFO = offs["player_info_off"]
+        identity_candidate_off = offs.get("player_info_identity_candidate_off")
+        if identity_candidate_off is not None and 0 <= int(identity_candidate_off) <= 0x1000:
+            mul.OFF_PLAYER_INFO_IDENTITY_CANDIDATE = int(identity_candidate_off)
         if "unit_state_off" in offs: mul.OFF_UNIT_STATE = offs["unit_state_off"]
         if "unit_team_off" in offs: mul.OFF_UNIT_TEAM = offs["unit_team_off"]
         if "unit_info_off" in offs: mul.OFF_UNIT_INFO = offs["unit_info_off"]

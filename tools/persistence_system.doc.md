@@ -42,7 +42,7 @@
 |---|---|---|
 | `unit_bbox_persistence.json` | `bbmin=0x260, bbmax=0x26c` | `_write_unit_bbox_persistence` (scanner/overlay) |
 | `ground_subclass_persistence.json` | `off=0xf68, mask=0x1f00` | `_write_ground_subclass_persistence` (overlay) |
-| `unit_status_persistence.json` | `invul=0xe90, player=0xf98, state=0xf90, team=0x1010, info=0x1020` | `_write_unit_status_persistence` (scanner Phase 4) |
+| `unit_status_persistence.json` | Unit status offsets plus `player_info_identity_candidate_off=0xb0` (PlayerInfo-relative candidate; not verified as MemberId) | `_write_unit_status_persistence` (scanner Phase 4) |
 | `view_matrix_persistence.json` | `camera=0x660, matrix=0x1d8` | `_write_view_matrix_persistence` (scanner Phase 8) |
 | `ballistic_layout_persistence.json` | Dynamic memory layout จาก `w_ptr` | `_write_ballistic_persistence` (overlay/scanner) |
 

@@ -46,6 +46,7 @@ OFF_UNIT_TEAM       = 0x1008    # ทีม (มิตร/ศัตรู: 1=fri
 OFF_UNIT_INFO       = 0x1018    # 🎯 ฐานข้อมูล Unit Info (Linux verified: ref5.txt Win 0x1020 - 8 = 0x1018)
 OFF_UNIT_DM         = 0x1090    # 🦴 DamageModelContainer pointer (+0x78 from UNIT_INFO)
 OFF_PLAYER_INFO     = 0x0F90    # 👤 Pointer ไปยัง PlayerInfo (Human Player)
+OFF_PLAYER_INFO_IDENTITY_CANDIDATE = 0x00B0  # Candidate per-player field inside PlayerInfo; not verified as MemberId
 OFF_INFO_NAME_KEY   = 0x40      # 📛 Key สำหรับชื่อจริง (Localized)
 OFF_INFO_SHORT_NAME = 0x20      # 🏷️ ชื่อย่อยูนิต (เช่น T-34-85, Pz.II C) (Linux verified: ref5.txt 0x20)
 OFF_INFO_SUBCLASS   = 0x30      # 🎯 Subclass/Category String (เช่น Light tank, SPAA, SAM, MBT, Vehicle)

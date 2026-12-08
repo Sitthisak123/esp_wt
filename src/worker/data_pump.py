@@ -66,6 +66,7 @@ from src.utils.debug import dprint
 from src.utils.missile import MissileScanner
 from src.utils.sam_flight_logger import SamFlightLogger
 from src.utils.ammo_family import get_unarmed_ballistic_profile
+from src.utils.duplicate_target_tracker import UnitIdentityObservation, read_player_identity_value
 
 _SAM_UNIT_NAME_HINTS = (
     "sam", "pantsir", "roland", "adats", "flarak", "ito", "crotale", "tor",
@@ -111,6 +112,10 @@ class TargetSnapshot:
     is_invul: bool = False
     invul_timer: float = 0.0
     is_real_player: bool = True
+    unit_id: int = -1
+    player_id: Optional[int] = None
+    team: int = 0
+    state: int = 0
 
     # Pre-fetched per-target heavy data (avoids re-reading in paintGL)
     box_data: Any = None              # (pos, bmin, bmax, rot) or None
@@ -175,6 +180,8 @@ class FrameSnapshot:
 
     # All valid enemy targets (pre-filtered, pre-fetched)
     valid_targets: List[TargetSnapshot] = field(default_factory=list)
+    # Dead enemy unit samples used to recognize a same-player duplicate at its wreck.
+    dead_unit_observations: List[UnitIdentityObservation] = field(default_factory=list)
 
     # Active missiles pre-scanned in background thread (0ms overhead in paintGL!)
     missiles: List[Any] = field(default_factory=list)
@@ -266,6 +273,7 @@ class DataPumpWorker(QThread):
         # ----- Worker-owned caches -----
         self.profile_cache: Dict[int, dict] = {}
         self.unit_id_cache: Dict[int, Tuple[int, str, float]] = {}  # u_ptr -> (unit_id, name, last_seen)
+        self.player_identity_cache: Dict[int, dict] = {}  # unit_id -> recently observed PlayerInfo identity
         self.active_targets: Dict[int, dict] = {}  # u_ptr -> {"snapshot": t_snap, "last_seen": now}
         self.air_spawn_watch = AirUnitWatchTracker()
 
@@ -472,6 +480,7 @@ class DataPumpWorker(QThread):
         cgame_base = get_cgame_base_fast(self.scanner, self.base_address, hint_cgame=self.last_cgame_base)
         if cgame_base == 0:
             self.profile_cache.clear()
+            self.player_identity_cache.clear()
             self.active_targets.clear()
             self.air_spawn_watch.clear()
             self.last_cgame_base = 0
@@ -486,6 +495,7 @@ class DataPumpWorker(QThread):
         if cgame_base != self.last_cgame_base:
             self.last_cgame_base = cgame_base
             self.profile_cache.clear()
+            self.player_identity_cache.clear()
             self.active_targets.clear()
             self.air_spawn_watch.clear()
             mul.reset_runtime_caches(clear_view=False, scanner=self.scanner)
@@ -535,6 +545,7 @@ class DataPumpWorker(QThread):
             self._sam_aim_streak_start = 0.0
             self.profile_cache.clear()
             self.unit_id_cache.clear()
+            self.player_identity_cache.clear()
             self.active_targets.clear()
             self.air_spawn_watch.clear()
             self.clear_missile_cache()
@@ -553,6 +564,7 @@ class DataPumpWorker(QThread):
         if my_unit and self.last_my_unit and my_unit != self.last_my_unit:
             self.profile_cache.clear()
             self.unit_id_cache.clear()
+            self.player_identity_cache.clear()
             self.active_targets.clear()
             self.air_spawn_watch.clear()
             self.clear_missile_cache()
@@ -659,6 +671,7 @@ class DataPumpWorker(QThread):
             )
             buf_len = max_end - start_off
             status_chunk = self.scanner.read_mem(u_ptr + start_off, buf_len)
+            p_info = 0
             if status_chunk and len(status_chunk) >= buf_len:
                 invul_timer_raw = struct.unpack_from("<f", status_chunk, mul.OFF_INVUL_TIMER - start_off)[0] if mul.OFF_INVUL_TIMER else -1.0
                 invul_byte = status_chunk[mul.OFF_INVULNERABLE - start_off] if mul.OFF_INVULNERABLE else 0
@@ -675,8 +688,12 @@ class DataPumpWorker(QThread):
                 is_real_player = get_unit_is_real_player(self.scanner, u_ptr)
                 info_ptr_raw = self.scanner.read_mem(u_ptr + mul.OFF_UNIT_INFO, 8) if mul.OFF_UNIT_INFO else None
                 info_ptr_now = struct.unpack("<Q", info_ptr_raw)[0] if (info_ptr_raw and len(info_ptr_raw) == 8) else 0
+                player_info_raw = self.scanner.read_mem(u_ptr + OFF_PLAYER_INFO, 8) if OFF_PLAYER_INFO else None
+                p_info = struct.unpack("<Q", player_info_raw)[0] if (player_info_raw and len(player_info_raw) == 8) else 0
                 status_raw = get_unit_status(self.scanner, u_ptr, read_name=False)
                 u_team, u_state, _, _ = status_raw if status_raw else (0, 0, "", 0)
+            is_enemy_team = u_team != 0 and (effective_my_team == 0 or u_team != effective_my_team)
+            player_id = read_player_identity_value(self.scanner, p_info) if is_enemy_team else None
 
             # Pre-cache unit metadata (name, team, info_ptr) for ALL units (both friendlies and enemies) for missile tracking
             cached_id_entry = self.unit_id_cache.get(u_ptr)
@@ -713,9 +730,115 @@ class DataPumpWorker(QThread):
                 cached_id_entry["last_seen"] = now
                 cached_id_entry["team"] = u_team
 
+            cached_id_entry = self.unit_id_cache.get(u_ptr)
+            try:
+                observed_unit_id = int(
+                    cached_id_entry.get("uid", -1)
+                    if isinstance(cached_id_entry, dict)
+                    else cached_id_entry[0]
+                    if isinstance(cached_id_entry, (tuple, list)) and cached_id_entry
+                    else -1
+                )
+            except (TypeError, ValueError, OverflowError):
+                observed_unit_id = -1
+            if observed_unit_id <= 0:
+                try:
+                    observed_unit_id = int(get_unit_id(self.scanner, u_ptr))
+                except Exception:
+                    observed_unit_id = -1
+
+            cached_player_identity = self.player_identity_cache.get(observed_unit_id)
+            if observed_unit_id > 0 and player_id is not None:
+                self.player_identity_cache[observed_unit_id] = {
+                    "player_id": int(player_id),
+                    "player_info_ptr": int(p_info or 0),
+                    "last_seen": now,
+                }
+            elif (
+                observed_unit_id > 0
+                and p_info
+                and cached_player_identity
+                and cached_player_identity.get("player_info_ptr") != p_info
+                and u_state < 2
+            ):
+                # A live unit now points at a different PlayerInfo object; do
+                # not carry the previous owner's cached identity across reuse.
+                self.player_identity_cache.pop(observed_unit_id, None)
+                cached_player_identity = None
+            elif (
+                u_state >= 2
+                and cached_player_identity
+                and now - cached_player_identity.get("last_seen", 0.0) <= 30.0
+                and (not p_info or cached_player_identity.get("player_info_ptr") == p_info)
+            ):
+                # The game can clear PlayerInfo from a wreck after death. Use
+                # only the identity recorded for this exact session unit ID.
+                player_id = cached_player_identity.get("player_id")
+
             # 💀 Dead wreckage filter (state >= 2 means burnt-out wreck; state == 1 is burning/critical)
             if u_state >= 2:
                 self.active_targets.pop(u_ptr, None)
+                if is_enemy_team:
+                    try:
+                        dead_prof = cached_prof
+                        if not dead_prof or dead_prof.get("info_ptr") != info_ptr_now:
+                            profile = get_unit_filter_profile(self.scanner, u_ptr)
+                            dna = get_unit_detailed_dna(self.scanner, u_ptr) or {}
+                            unit_id = get_unit_id(self.scanner, u_ptr)
+                            dead_prof = {
+                                "profile": profile,
+                                "dna": dna,
+                                "info_ptr": info_ptr_now,
+                                "unit_id": unit_id,
+                                "last_seen": now,
+                            }
+                            if is_valid_ptr(info_ptr_now):
+                                self.profile_cache[u_ptr] = dead_prof
+                        else:
+                            profile = dead_prof.get("profile") or {}
+                            dna = dead_prof.get("dna") or {}
+                            unit_id = dead_prof.get("unit_id", -1)
+
+                        if observed_unit_id > 0:
+                            unit_id = observed_unit_id
+                        try:
+                            unit_id = int(unit_id or 0)
+                        except (TypeError, ValueError, OverflowError):
+                            unit_id = 0
+                        if unit_id <= 0:
+                            unit_id = get_unit_id(self.scanner, u_ptr)
+
+                        profile = dead_prof.get("profile") or {}
+                        dna = dead_prof.get("dna") or {}
+                        profile_tag = (profile.get("tag") or "").lower()
+                        profile_path = (profile.get("path") or "").lower()
+                        if (
+                            unit_id <= 0
+                            or profile.get("skip")
+                            or profile_tag in ("exp_aaa", "exp_fortification", "exp_structure", "exp_zero")
+                            or "air_defence/" in profile_path
+                            or "structures/" in profile_path
+                            or "dummy_plane" in profile_path
+                        ):
+                            continue
+
+                        dead_type_key = (
+                            profile.get("unit_key")
+                            or dna.get("name_key")
+                            or profile.get("path")
+                            or ""
+                        )
+                        dead_pos = get_unit_pos(self.scanner, u_ptr)
+                        if dead_type_key and dead_pos:
+                            snap.dead_unit_observations.append(UnitIdentityObservation(
+                                unit_id=int(unit_id),
+                                player_id=player_id,
+                                team=int(u_team),
+                                pos=tuple(float(v) for v in dead_pos),
+                                type_key=str(dead_type_key),
+                            ))
+                    except Exception:
+                        pass
                 continue
 
             # Team filter
@@ -899,6 +1022,10 @@ class DataPumpWorker(QThread):
                 is_invul=is_invul,
                 invul_timer=invul_timer,
                 is_real_player=is_real_player,
+                unit_id=observed_unit_id,
+                player_id=player_id,
+                team=int(u_team),
+                state=int(u_state),
             )
 
             # Pre-fetch box data (heavy memory read optimized with bbox cache)
@@ -957,6 +1084,10 @@ class DataPumpWorker(QThread):
                     pass
 
             valid_targets.append(t_snap)
+
+        for unit_id, cached_identity in list(self.player_identity_cache.items()):
+            if now - cached_identity.get("last_seen", 0.0) > 30.0:
+                del self.player_identity_cache[unit_id]
 
         # Anti-blink tracking: preserve targets across momentary frame dropouts (80ms grace)
         now_valid_ptrs = {t.u_ptr for t in valid_targets}

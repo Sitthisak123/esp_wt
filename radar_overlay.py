@@ -47,6 +47,11 @@ from src.utils.ammo_family import (
 from src.utils.missile import MissileScanner, get_all_missiles
 from src.utils.missile_telemetry import MissileTelemetryBridge
 from src.worker.data_pump import DataPumpWorker, FrameSnapshot, TargetSnapshot
+from src.utils.duplicate_target_tracker import (
+    DuplicateTargetTracker,
+    UnitIdentityObservation,
+    read_player_identity_value,
+)
 
 
 def _console_supports_sticky_dashboard():
@@ -4298,6 +4303,9 @@ class ESPOverlay(QOpenGLWidget):
         self.f10_pressed_last = False
         self.max_reload_cache = {}
         self.profile_cache = {} # 🛡️ New Profile Cache
+        self._duplicate_target_tracker = DuplicateTargetTracker()
+        self._duplicate_frame_sequence = 0
+        self._unit_player_identity_cache = {}
         self.gui_unit_family_cache = {} # 🎯 Fast GUI Unit Family Cache (Zero-Syscall)
         self.gui_dna_cache = {}         # 🧬 Fast GUI DNA Cache (Zero-Syscall)
         self.unit_name_by_ptr = {}
@@ -4528,6 +4536,12 @@ class ESPOverlay(QOpenGLWidget):
             self.vel_window.clear()
         if hasattr(self, 'profile_cache'):
             self.profile_cache.clear()
+        if hasattr(self, '_duplicate_target_tracker'):
+            self._duplicate_target_tracker.reset()
+        if hasattr(self, '_duplicate_frame_sequence'):
+            self._duplicate_frame_sequence = 0
+        if hasattr(self, '_unit_player_identity_cache'):
+            self._unit_player_identity_cache.clear()
         if hasattr(self, 'gui_unit_family_cache'):
             self.gui_unit_family_cache.clear()
         if hasattr(self, 'gui_dna_cache'):
@@ -5626,6 +5640,8 @@ class ESPOverlay(QOpenGLWidget):
         active_target_ptr = 0
         snapshot = None
         valid_targets = []
+        fallback_identity_by_ptr = {}
+        fallback_dead_observations = []
         active_missile_entries = []
         incoming_ptrs = set()
         incoming_guided_ptrs = set()
@@ -6208,7 +6224,58 @@ class ESPOverlay(QOpenGLWidget):
                     
                     u_team, u_state, unit_name, reload_val = cached_prof['status']
 
+                    is_enemy_team = u_team != 0 and (effective_my_team == 0 or u_team != effective_my_team)
+                    player_info_ptr = _read_ptr_fast(self.scanner, u_ptr + OFF_PLAYER_INFO) if is_enemy_team and OFF_PLAYER_INFO else 0
+                    player_id = read_player_identity_value(self.scanner, player_info_ptr) if player_info_ptr else None
+                    cached_owner = self._unit_player_identity_cache.get(int(unit_id)) if unit_id > 0 else None
+                    if unit_id > 0 and player_id is not None:
+                        self._unit_player_identity_cache[int(unit_id)] = {
+                            "player_id": int(player_id),
+                            "player_info_ptr": int(player_info_ptr or 0),
+                            "last_seen": curr_t,
+                        }
+                    elif (
+                        cached_owner
+                        and player_info_ptr
+                        and cached_owner.get("player_info_ptr") != player_info_ptr
+                        and u_state < 2
+                    ):
+                        self._unit_player_identity_cache.pop(int(unit_id), None)
+                        cached_owner = None
+                    elif (
+                        u_state >= 2
+                        and cached_owner
+                        and curr_t - cached_owner.get("last_seen", 0.0) <= 30.0
+                        and (not player_info_ptr or cached_owner.get("player_info_ptr") == player_info_ptr)
+                    ):
+                        player_id = cached_owner.get("player_id")
+
                     if u_state >= 2:
+                        dead_profile_tag = (profile.get("tag") or "").lower()
+                        dead_profile_path = (profile.get("path") or "").lower()
+                        if (
+                            is_enemy_team
+                            and not profile.get("skip")
+                            and dead_profile_tag not in ("exp_aaa", "exp_fortification", "exp_structure", "exp_zero")
+                            and "air_defence/" not in dead_profile_path
+                            and "structures/" not in dead_profile_path
+                            and "dummy_plane" not in dead_profile_path
+                        ):
+                            dead_type_key = (
+                                profile.get("unit_key")
+                                or dna.get("name_key")
+                                or profile.get("path")
+                                or ""
+                            )
+                            dead_pos = get_unit_pos(self.scanner, u_ptr)
+                            if unit_id > 0 and dead_type_key and dead_pos:
+                                fallback_dead_observations.append(UnitIdentityObservation(
+                                    unit_id=int(unit_id),
+                                    player_id=player_id,
+                                    team=int(u_team),
+                                    pos=tuple(float(v) for v in dead_pos),
+                                    type_key=str(dead_type_key),
+                                ))
                         continue
                     if u_team == 0 or (effective_my_team != 0 and u_team == effective_my_team): continue
 
@@ -6310,6 +6377,18 @@ class ESPOverlay(QOpenGLWidget):
                         pre_vel,
                         is_recon_drone,
                     ))
+                    fallback_identity_by_ptr[u_ptr] = UnitIdentityObservation(
+                        unit_id=int(unit_id),
+                        player_id=player_id,
+                        team=int(u_team),
+                        pos=tuple(float(v) for v in pos),
+                        type_key=str(
+                            profile.get("unit_key")
+                            or name_key
+                            or profile_path
+                            or ""
+                        ),
+                    )
             
             # 🧹 Clean up Profile Cache for missing units
             for ptr in list(self.profile_cache.keys()):
@@ -6332,6 +6411,115 @@ class ESPOverlay(QOpenGLWidget):
             for ptr in list(self.offscreen_indicator_state.keys()):
                 if ptr not in current_seen_ptrs:
                     del self.offscreen_indicator_state[ptr]
+            for unit_id, owner in list(self._unit_player_identity_cache.items()):
+                if curr_t - owner.get("last_seen", 0.0) > 30.0:
+                    del self._unit_player_identity_cache[unit_id]
+
+            # Match fresh targets against observed wreck positions. Verified
+            # identity is preferred; missing identity falls back to team/type/
+            # position and movement. Names and UnitInfo pointers are never used
+            # as owner identity.
+            if snapshot and snapshot.is_valid:
+                duplicate_observations = []
+                for target in valid_targets:
+                    type_key = (
+                        getattr(target, "profile_unit_key", "")
+                        or getattr(target, "name_key", "")
+                        or getattr(target, "profile_path", "")
+                    )
+                    duplicate_observations.append(UnitIdentityObservation(
+                        unit_id=int(getattr(target, "unit_id", -1)),
+                        player_id=getattr(target, "player_id", None),
+                        team=int(getattr(target, "team", 0)),
+                        pos=tuple(float(v) for v in target.pos),
+                        type_key=str(type_key or ""),
+                    ))
+                dead_observations = getattr(snapshot, "dead_unit_observations", ())
+            else:
+                duplicate_observations = list(fallback_identity_by_ptr.values())
+                dead_observations = fallback_dead_observations
+
+            self._duplicate_frame_sequence += 1
+            suppressed_unit_ids = self._duplicate_target_tracker.filter_targets(
+                duplicate_observations,
+                dead_observations,
+                self._duplicate_frame_sequence,
+                time.monotonic(),
+            )
+
+            # F7's existing marker trace also captures M42 duplicate inputs and
+            # decisions, so a post-death marker can be diagnosed from one dump.
+            def _m42_observation_trace(observation):
+                type_key = str(getattr(observation, "type_key", "") or "")
+                if "m42" not in type_key.lower():
+                    return None
+                try:
+                    return {
+                        "unit_id": int(observation.unit_id),
+                        "team": int(observation.team),
+                        "pos": [round(float(v), 3) for v in observation.pos],
+                        "identity_available": getattr(observation, "player_id", None) is not None,
+                        "type_key": type_key,
+                    }
+                except (AttributeError, TypeError, ValueError, OverflowError):
+                    return None
+
+            m42_live_trace = [
+                item for item in (_m42_observation_trace(obs) for obs in duplicate_observations)
+                if item is not None
+            ]
+            m42_dead_trace = [
+                item for item in (_m42_observation_trace(obs) for obs in dead_observations)
+                if item is not None
+            ]
+            m42_near_pairs = []
+            for live_item in m42_live_trace:
+                for dead_item in m42_dead_trace:
+                    if live_item["team"] != dead_item["team"] or live_item["type_key"].lower() != dead_item["type_key"].lower():
+                        continue
+                    dx = live_item["pos"][0] - dead_item["pos"][0]
+                    dy = live_item["pos"][1] - dead_item["pos"][1]
+                    dz = live_item["pos"][2] - dead_item["pos"][2]
+                    distance = math.sqrt(dx * dx + dy * dy + dz * dz)
+                    if distance <= DuplicateTargetTracker.DEAD_POSITION_RADIUS:
+                        m42_near_pairs.append({
+                            "live_unit_id": live_item["unit_id"],
+                            "dead_unit_id": dead_item["unit_id"],
+                            "distance_m": round(distance, 3),
+                        })
+            marker_trace_frame["m42_duplicate_check"] = {
+                "source": "snapshot" if snapshot and snapshot.is_valid else "direct_scan",
+                "live": m42_live_trace,
+                "dead": m42_dead_trace,
+                "near_pairs": m42_near_pairs,
+                "suppressed_unit_ids": sorted(int(unit_id) for unit_id in suppressed_unit_ids),
+            }
+            if suppressed_unit_ids:
+                if snapshot and snapshot.is_valid:
+                    suppressed_ptrs = {
+                        int(target.u_ptr)
+                        for target in valid_targets
+                        if int(getattr(target, "unit_id", -1)) in suppressed_unit_ids
+                    }
+                else:
+                    suppressed_ptrs = {
+                        ptr for ptr, observation in fallback_identity_by_ptr.items()
+                        if observation.unit_id in suppressed_unit_ids
+                    }
+                valid_targets = [
+                    target for target in valid_targets
+                    if int(getattr(target, "unit_id", -1)) not in suppressed_unit_ids
+                ] if snapshot and snapshot.is_valid else [
+                    target for target in valid_targets
+                    if int(target[0]) not in suppressed_ptrs
+                ]
+                for ptr in suppressed_ptrs:
+                    target_snapshot_map.pop(ptr, None)
+            marker_trace_frame["m42_duplicate_check"]["remaining_live_unit_ids"] = [
+                item["unit_id"]
+                for item in (_m42_observation_trace(obs) for obs in duplicate_observations)
+                if item is not None and item["unit_id"] not in suppressed_unit_ids
+            ]
 
             dprint_frame_stats(
                 self.current_fps, 
