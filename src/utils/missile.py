@@ -1089,6 +1089,21 @@ class MissileScanner:
         elif ptr in self._entity_id_cache:
             eid = self._entity_id_cache[ptr]
 
+        # The detonation flag can become set before phase changes to 6. Do not
+        # publish impacted projectiles as active missiles during ECS full sweeps.
+        if detonated:
+            cached_name = self._entity_name_cache.get((ptr, eid)) or self._entity_name_cache.get(ptr, "")
+            self._record_reject(
+                reject_log, ptr, source_label, entry_idx, "detonated_or_impacted",
+                pos=pos, vel=vel, speed=speed, phase=phase, phase_alt=phase_alt,
+                state=state, eid=eid, owner=owner, name=cached_name, header=header,
+            )
+            self._entity_name_cache.pop(ptr, None)
+            self._entity_name_cache.pop((ptr, eid), None)
+            self._entity_id_cache.pop(ptr, None)
+            self._phase_invalid_motion_cache.pop(ptr, None)
+            return None
+
         # Check guidance pointer candidates (dynamic mul + 0x6b0, prioritizing active lock/tracking over passive (0,0))
         guid_cands = self._ordered_offsets(self._learned_guid_off, "OFF_RKT_GUIDANCE", 0x6b0, GUIDANCE_PTR_CANDIDATES)
         _, guid_info = self._select_best_guidance(scanner, header, guid_cands, require_active=False)

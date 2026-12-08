@@ -290,6 +290,7 @@ class DataPumpWorker(QThread):
         self.missile_scanner = MissileScanner()
         self.latest_missiles: List[Any] = []
         self.last_missile_scan_t: float = 0.0
+        self.last_missile_scan_attempt_t: float = 0.0
         self.last_missile_scan_duration_ms: float = 0.0
         self.missile_scan_interval: float = 0.08
         self.missile_scan_seq: int = 0
@@ -416,6 +417,7 @@ class DataPumpWorker(QThread):
         self.latest_missiles.clear()
         self.missile_scan_seq = 0
         self.last_missile_scan_t = 0.0
+        self.last_missile_scan_attempt_t = 0.0
 
     def request_stop(self):
         self._stop_flag = True
@@ -1143,10 +1145,12 @@ class DataPumpWorker(QThread):
             self._was_my_air_alive = False
 
         # Scan for missiles periodically in background thread (0ms in paintGL)
-        if (now - self.last_missile_scan_t) >= self.missile_scan_interval:
-            self.last_missile_scan_t = now
+        if (now - self.last_missile_scan_attempt_t) >= self.missile_scan_interval:
+            scan_wall_started = time.time()
+            self.last_missile_scan_attempt_t = scan_wall_started
             reject_log: List[Dict[str, Any]] = []
             scan_started = time.perf_counter()
+            m_res = None
             try:
                 m_res = self.missile_scanner.scan(self.scanner, self.base_address, reject_log=reject_log)
                 if m_res is not None:
@@ -1156,6 +1160,11 @@ class DataPumpWorker(QThread):
                 m_res = None
             finally:
                 self.last_missile_scan_duration_ms = (time.perf_counter() - scan_started) * 1000.0
+                if m_res is not None:
+                    # Timestamp the middle of the actual missile scan, not the worker-cycle start.
+                    self.last_missile_scan_t = scan_wall_started + (
+                        self.last_missile_scan_duration_ms / 2000.0
+                    )
 
             if self.sam_logger is not None:
                 with self._sam_overlay_lock:

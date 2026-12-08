@@ -365,13 +365,13 @@ COLOR_MISSILE_MARKER_UNGUIDED   = (255, 160, 40, 200)    # Orange for unguided
 COLOR_MISSILE_WARNING_BORDER    = (255, 0, 0, 180)       # Flashing red border
 COLOR_MISSILE_WARNING_TEXT      = (255, 60, 60, 255)     # Warning text
 COLOR_MISSILE_INFO_TEXT         = (255, 200, 80, 230)    # Missile info text
-MISSILE_SCAN_INTERVAL_S         = 0.10                   # Scan every 100ms
+MISSILE_SCAN_INTERVAL_S         = 0.08                   # Matches the background missile scan cadence
 MISSILE_WARNING_FLASH_HZ        = 3.0                    # Flash frequency
 OFFSCREEN_MISSILE_INDICATOR_MARGIN = 95.0               # Screen edge margin (avoids overlap with air indicator at 28px)
-MISSILE_TRACK_TIMEOUT_S         = 0.50                   # Persistence grace period to prevent blinking (~5 scan cycles: 0.50s)
-MISSILE_EXTRAPOLATION_MAX_S     = 0.35                   # Dead reckoning extrapolation max duration (0.35s bridges dropped scans)
+MISSILE_TRACK_TIMEOUT_S         = 1.25                   # Covers the >1.1s ECS snapshot lag observed in F7
+MISSILE_MISSED_SCAN_LIMIT       = max(2, int(math.ceil(MISSILE_TRACK_TIMEOUT_S / MISSILE_SCAN_INTERVAL_S)))
+MISSILE_EXTRAPOLATION_MAX_S     = MISSILE_TRACK_TIMEOUT_S # Predict through the measured ECS lag window
 MISSILE_SMOOTH_LERP             = 0.45                   # Angular smoothing factor for edge indicator
-MISSILE_POS_EMA_ALPHA           = 0.35                   # EMA smoothing factor for missile position correction (0.35 = buttery smooth)
 MISSILE_VEL_EMA_ALPHA           = 0.45                   # EMA smoothing factor for missile velocity vector
 
 # 🚨 MISSILE DETECTION & ALERT CONFIG
@@ -9272,12 +9272,16 @@ class ESPOverlay(QOpenGLWidget):
                             self.missile_last_scan_seq = snap_seq
                     elif curr_t - self.missile_last_scan >= MISSILE_SCAN_INTERVAL_S:
                         self.missile_last_scan = curr_t
+                        scan_wall_started = time.time()
                         scan_started = time.perf_counter()
                         result = self.missile_scanner.scan(self.scanner, self.base_address)
-                        marker_trace_frame["scan_duration_ms"] = round((time.perf_counter() - scan_started) * 1000.0, 2)
+                        scan_duration_s = time.perf_counter() - scan_started
+                        marker_trace_frame["scan_duration_ms"] = round(scan_duration_s * 1000.0, 2)
                         marker_trace_frame["scan_source"] = "direct_scanner"
-                        marker_trace_frame["scan_time"] = curr_t
-                        marker_trace_frame["scan_age_ms"] = 0.0
+                        marker_trace_frame["scan_time"] = scan_wall_started + (scan_duration_s * 0.5)
+                        marker_trace_frame["scan_age_ms"] = round(
+                            max(0.0, curr_t - marker_trace_frame["scan_time"]) * 1000.0, 1
+                        )
                         is_new_missile_scan = True
                     else:
                         result = None
@@ -9287,6 +9291,16 @@ class ESPOverlay(QOpenGLWidget):
                     marker_trace_frame["scan_result_count"] = len(result) if result is not None else None
 
                     if is_new_missile_scan and result is not None:
+                        try:
+                            scan_sample_t = float(marker_trace_frame.get("scan_time") or curr_t)
+                        except (TypeError, ValueError, OverflowError):
+                            scan_sample_t = curr_t
+                        if not math.isfinite(scan_sample_t) or scan_sample_t <= 0.0 or scan_sample_t > curr_t + 0.05:
+                            scan_sample_t = curr_t
+                        sample_age_s = max(0.0, curr_t - scan_sample_t)
+                        sample_prediction_s = (
+                            sample_age_s if sample_age_s <= MISSILE_EXTRAPOLATION_MAX_S else 0.0
+                        )
                         self.missile_cache = result
                         current_scan_ptrs = set()
                         # Update missile tracks with new scan result
@@ -9425,46 +9439,80 @@ class ESPOverlay(QOpenGLWidget):
                             if m.ptr in self.missile_tracks and not is_new_track:
                                 tr = self.missile_tracks[m.ptr]
                                 
-                                # 🚀 DETECT NEW MEASUREMENT & APPLY EMA FILTERING
+                                # 🚀 INGEST NEW POSITION AND FILTER VELOCITY
                                 # เมื่อได้รับข้อมูลสแกนรอบใหม่จาก Memory (หรือพิกัดดิบขยับ)
                                 if is_new_missile_scan or (m.pos != tr.get('raw_pos')):
                                     meas_pos = m.pos
                                     meas_vel = m.vel
+                                    prev_pos = tr.get('raw_pos')
+                                    prev_vel = tr.get('raw_vel')
+                                    prev_sample_t = tr.get('raw_sample_t')
+                                    sample_dt = scan_sample_t - prev_sample_t if prev_sample_t else 0.0
+                                    stationary_sample = False
+                                    if prev_pos and 0.02 <= sample_dt <= 0.50:
+                                        sample_delta = math.sqrt(sum(
+                                            (meas_pos[i] - prev_pos[i]) ** 2 for i in range(3)
+                                        ))
+                                        stationary_tolerance = max(
+                                            0.1, min(0.5, float(m.speed or 0.0) * sample_dt * 0.02)
+                                        )
+                                        stationary_sample = sample_delta <= stationary_tolerance
+
                                     tr['raw_pos'] = meas_pos
                                     tr['raw_vel'] = meas_vel
+                                    tr['raw_sample_t'] = scan_sample_t
                                     tr['base_pos'] = meas_pos
                                     tr['last_meas_t'] = curr_t
                                     
-                                    # 1. Velocity EMA: กรองทิศทางและความเร็วให้นิ่ง ไม่กระตุก
-                                    sv = tr.get('smooth_vel', meas_vel)
-                                    tr['smooth_vel'] = (
-                                        sv[0] * (1.0 - MISSILE_VEL_EMA_ALPHA) + meas_vel[0] * MISSILE_VEL_EMA_ALPHA,
-                                        sv[1] * (1.0 - MISSILE_VEL_EMA_ALPHA) + meas_vel[1] * MISSILE_VEL_EMA_ALPHA,
-                                        sv[2] * (1.0 - MISSILE_VEL_EMA_ALPHA) + meas_vel[2] * MISSILE_VEL_EMA_ALPHA,
-                                    )
+                                    # Position samples are authoritative. EMA on position made a 0.35 correction
+                                    # leave a visible trail when the memory velocity stayed non-zero after motion stopped.
+                                    # Use measured displacement to suppress that stale velocity for prediction.
+                                    if stationary_sample:
+                                        tr['smooth_vel'] = (0.0, 0.0, 0.0)
+                                        tr['position_vel'] = (0.0, 0.0, 0.0)
+                                        tr['position_accel'] = (0.0, 0.0, 0.0)
+                                        tr['smooth_speed'] = 0.0
+                                    else:
+                                        sv = tr.get('smooth_vel', meas_vel)
+                                        tr['smooth_vel'] = (
+                                            sv[0] * (1.0 - MISSILE_VEL_EMA_ALPHA) + meas_vel[0] * MISSILE_VEL_EMA_ALPHA,
+                                            sv[1] * (1.0 - MISSILE_VEL_EMA_ALPHA) + meas_vel[1] * MISSILE_VEL_EMA_ALPHA,
+                                            sv[2] * (1.0 - MISSILE_VEL_EMA_ALPHA) + meas_vel[2] * MISSILE_VEL_EMA_ALPHA,
+                                        )
+                                        tr['position_vel'] = meas_vel
+                                        tr['smooth_speed'] = math.sqrt(
+                                            tr['smooth_vel'][0]**2 + tr['smooth_vel'][1]**2 + tr['smooth_vel'][2]**2
+                                        )
+                                        position_accel = tr.get('position_accel', (0.0, 0.0, 0.0))
+                                        if prev_vel and 0.02 <= sample_dt <= MISSILE_EXTRAPOLATION_MAX_S:
+                                            measured_accel = tuple(
+                                                (meas_vel[i] - prev_vel[i]) / sample_dt for i in range(3)
+                                            )
+                                            accel_mag = math.sqrt(sum(v * v for v in measured_accel))
+                                            if accel_mag > 1500.0:
+                                                accel_scale = 1500.0 / accel_mag
+                                                measured_accel = tuple(v * accel_scale for v in measured_accel)
+                                            position_accel = tuple(
+                                                position_accel[i] * 0.5 + measured_accel[i] * 0.5
+                                                for i in range(3)
+                                            )
+                                        tr['position_accel'] = position_accel
+                                        tr['position_vel'] = tuple(
+                                            meas_vel[i] + position_accel[i] * sample_prediction_s
+                                            for i in range(3)
+                                        )
+                                    tr['position_stationary'] = stationary_sample
                                     tr['vel'] = tr['smooth_vel']
-                                    tr['smooth_speed'] = math.sqrt(
-                                        tr['smooth_vel'][0]**2 + tr['smooth_vel'][1]**2 + tr['smooth_vel'][2]**2
-                                    )
                                     tr['speed'] = tr['smooth_speed']
                                     
-                                    # 2. Position EMA: ดึงตำแหน่งที่กำลัง Extrapolate เข้าหาพิกัดจริงอย่างนุ่มนวล
-                                    sp = tr.get('smooth_pos', meas_pos)
-                                    err_x = meas_pos[0] - sp[0]
-                                    err_y = meas_pos[1] - sp[1]
-                                    err_z = meas_pos[2] - sp[2]
-                                    err_dist = math.sqrt(err_x*err_x + err_y*err_y + err_z*err_z)
-                                    
-                                    if err_dist > 300.0:
-                                        # ถ้าคลาดเคลื่อนเกิน 300m (เช่นเกิดใหม่/รีไซเคิล Entity) ให้ Snap ตรง
-                                        tr['smooth_pos'] = meas_pos
-                                    else:
-                                        # EMA Position Blending
-                                        tr['smooth_pos'] = (
-                                            sp[0] + err_x * MISSILE_POS_EMA_ALPHA,
-                                            sp[1] + err_y * MISSILE_POS_EMA_ALPHA,
-                                            sp[2] + err_z * MISSILE_POS_EMA_ALPHA,
-                                        )
+                                    position_accel = tr.get('position_accel', (0.0, 0.0, 0.0))
+                                    prediction_vel = (0.0, 0.0, 0.0) if stationary_sample else meas_vel
+                                    tr['smooth_pos'] = tuple(
+                                        meas_pos[i] + prediction_vel[i] * sample_prediction_s
+                                        + 0.5 * position_accel[i] * sample_prediction_s * sample_prediction_s
+                                        for i in range(3)
+                                    )
+                                    tr['last_render_t'] = curr_t
 
                                 tr['last_seen'] = curr_t
                                 tr['missed_scans'] = 0
@@ -9506,7 +9554,6 @@ class ESPOverlay(QOpenGLWidget):
                                     'base_pos': m.pos,
                                     'vel': m.vel,
                                     'speed': m.speed,
-                                    'smooth_pos': m.pos,
                                     'smooth_vel': m.vel,
                                     'smooth_speed': m.speed,
                                     'last_meas_t': curr_t,
@@ -9525,20 +9572,28 @@ class ESPOverlay(QOpenGLWidget):
                                     'shooter_name': owner_name,
                                     'weapon_name': m.name,
                                     'weapon_profile': getattr(m, 'profile', ''),
+                                    'raw_sample_t': scan_sample_t,
+                                    'position_vel': m.vel,
+                                    'position_accel': (0.0, 0.0, 0.0),
+                                    'position_stationary': False,
+                                    'smooth_pos': tuple(
+                                        m.pos[i] + m.vel[i] * sample_prediction_s for i in range(3)
+                                    ),
                                 }
 
                         # ตรวจสอบขีปนาวุธที่หายไปจากการสแกนรอบนี้ (Missed Scans / Detonated / Despawned)
                         for ptr, tr in list(self.missile_tracks.items()):
                             if ptr not in current_scan_ptrs:
                                 tr['missed_scans'] = tr.get('missed_scans', 0) + 1
-                                # Two missing scans (~160ms) or timeout means the projectile likely despawned.
+                                # Keep a track through the configured scan grace window; brief ECS scan gaps
+                                # can otherwise remove every marker at once and make detections blink.
                                 age_s = curr_t - tr.get('last_meas_t', tr.get('last_seen', curr_t))
-                                if tr['missed_scans'] >= 2 or age_s > 0.20:
+                                if tr['missed_scans'] >= MISSILE_MISSED_SCAN_LIMIT or age_s > MISSILE_TRACK_TIMEOUT_S:
                                     marker_trace_frame["track_drops"].append({
                                         "ptr": int(ptr),
                                         "eid": int(tr.get("entity_id", 0) or 0),
                                         "name": str(tr.get("weapon_name", "") or ""),
-                                        "reason": "missed_scans" if tr['missed_scans'] >= 2 else "measurement_timeout",
+                                        "reason": "missed_scans" if tr['missed_scans'] >= MISSILE_MISSED_SCAN_LIMIT else "measurement_timeout",
                                         "missed_scans": int(tr["missed_scans"]),
                                         "age_ms": round(max(0.0, age_s) * 1000.0, 1),
                                     })
@@ -9546,11 +9601,11 @@ class ESPOverlay(QOpenGLWidget):
                             else:
                                 tr['missed_scans'] = 0
 
-                    # Purge stale missile tracks (grace period exceeded or missed scans >= 2)
+                    # Purge stale missile tracks only after the same grace window used above.
                     stale_ptrs = [
                         ptr for ptr, tr in self.missile_tracks.items()
-                        if (curr_t - tr.get('last_meas_t', tr.get('last_seen', 0.0))) > 0.20
-                        or tr.get('missed_scans', 0) >= 2
+                        if (curr_t - tr.get('last_meas_t', tr.get('last_seen', 0.0))) > MISSILE_TRACK_TIMEOUT_S
+                        or tr.get('missed_scans', 0) >= MISSILE_MISSED_SCAN_LIMIT
                     ]
                     for ptr in stale_ptrs:
                         tr = self.missile_tracks[ptr]
@@ -9559,7 +9614,7 @@ class ESPOverlay(QOpenGLWidget):
                             "ptr": int(ptr),
                             "eid": int(tr.get("entity_id", 0) or 0),
                             "name": str(tr.get("weapon_name", "") or ""),
-                            "reason": "stale_measurement" if age_s > 0.20 else "missed_scans",
+                            "reason": "stale_measurement" if age_s > MISSILE_TRACK_TIMEOUT_S else "missed_scans",
                             "missed_scans": int(tr.get("missed_scans", 0) or 0),
                             "age_ms": round(max(0.0, age_s) * 1000.0, 1),
                         })
@@ -9602,11 +9657,11 @@ class ESPOverlay(QOpenGLWidget):
 
                         # ตรวจสอบขีดจำกัดเวลา Timeout และ Missed Scans
                         time_since_meas = curr_t - tr.get('last_meas_t', curr_t)
-                        if time_since_meas > 0.20 or tr.get('missed_scans', 0) >= 2:
+                        if time_since_meas > MISSILE_TRACK_TIMEOUT_S or tr.get('missed_scans', 0) >= MISSILE_MISSED_SCAN_LIMIT:
                             marker_trace_frame["track_drops"].append({
                                 "ptr": int(ptr), "eid": int(getattr(m, "entity_id", 0) or 0),
                                 "name": str(getattr(m, "name", "") or ""),
-                                "reason": "measurement_timeout" if time_since_meas > 0.20 else "missed_scans",
+                                "reason": "measurement_timeout" if time_since_meas > MISSILE_TRACK_TIMEOUT_S else "missed_scans",
                                 "missed_scans": int(tr.get("missed_scans", 0) or 0),
                                 "age_ms": round(max(0.0, time_since_meas) * 1000.0, 1),
                             })
@@ -9618,16 +9673,20 @@ class ESPOverlay(QOpenGLWidget):
                         frame_dt = max(0.001, min(curr_t - last_r, 0.050))
                         tr['last_render_t'] = curr_t
 
-                        # Permit dead reckoning extrapolation only through short scan gaps.
-                        if time_since_meas <= MISSILE_EXTRAPOLATION_MAX_S:
-                            sv = tr.get('smooth_vel', tr.get('vel', (0.0, 0.0, 0.0)))
+                        # Extrapolate only while the source sample is recent. Snapshot receipt time can lag.
+                        sample_time = tr.get('raw_sample_t', tr.get('last_meas_t', curr_t))
+                        sample_age_s = max(0.0, curr_t - sample_time)
+                        if sample_age_s <= MISSILE_EXTRAPOLATION_MAX_S:
+                            sv = tr.get('position_vel', tr.get('smooth_vel', tr.get('vel', (0.0, 0.0, 0.0))))
+                            accel = tr.get('position_accel', (0.0, 0.0, 0.0))
                             sp = tr.get('smooth_pos', tr.get('base_pos', (0.0, 0.0, 0.0)))
                             extrap_pos = (
-                                sp[0] + sv[0] * frame_dt,
-                                sp[1] + sv[1] * frame_dt,
-                                sp[2] + sv[2] * frame_dt,
+                                sp[0] + sv[0] * frame_dt + 0.5 * accel[0] * frame_dt * frame_dt,
+                                sp[1] + sv[1] * frame_dt + 0.5 * accel[1] * frame_dt * frame_dt,
+                                sp[2] + sv[2] * frame_dt + 0.5 * accel[2] * frame_dt * frame_dt,
                             )
                             tr['smooth_pos'] = extrap_pos
+                            tr['position_vel'] = tuple(sv[i] + accel[i] * frame_dt for i in range(3))
 
                         smooth_pos = tr.get('smooth_pos', tr.get('base_pos', (0.0, 0.0, 0.0)))
                         sv = tr.get('smooth_vel', tr.get('vel', (0.0, 0.0, 0.0)))
@@ -9965,6 +10024,32 @@ class ESPOverlay(QOpenGLWidget):
 
                             # 🎯 REAL-TIME WEAPON NAME & PROFILE (per FrameSnapshot)
                             w_profile = getattr(m, 'profile', '') or tr.get('weapon_profile', '')
+                            w_profile_key = str(w_profile or '').strip().upper()
+                            known_guided_profile = w_profile_key in (
+                                'IR', 'ARH', 'SARH', 'SACLOS', 'ARM', 'TV/IIR', 'GUIDED BOMB'
+                            )
+                            guidance_ptr_valid = bool(
+                                getattr(m, 'guidance_ptr', 0)
+                                and is_valid_ptr(getattr(m, 'guidance_ptr', 0))
+                            )
+                            tracking_value = int(getattr(m, 'tracking', 0) or 0)
+                            target_id_value = int(getattr(m, 'target_id', 0) or 0)
+                            has_guidance_evidence = bool(
+                                known_guided_profile
+                                or guidance_ptr_valid
+                                or getattr(m, 'is_tracking', False)
+                                or getattr(m, 'is_locked', False)
+                                or (
+                                    target_id_value > 0
+                                    and target_id_value not in (255, 65280)
+                                    and tracking_value not in (0, 255)
+                                )
+                            )
+                            is_unguided_missile = bool(
+                                w_profile_key in ('ROCKET', 'UNKNOWN')
+                                and not has_guidance_evidence
+                            )
+                            hide_my_missile_info = bool(is_my and is_unguided_missile)
                             prof_badge = f" [{w_profile}]" if w_profile else ""
                             is_bomb = any(k in (m.name or "").lower() for k in ("bomb", "fab", "ofab", "kab", "gbu", "betab", "mk_8", "mk8", "mk7", "mk82", "mk83", "mk84", "mk77", "500lb", "1000lb", "250lb", "2000lb", "750lb", "jdam")) or "bomb" in w_profile.lower()
                             is_rocket = (w_profile == "ROCKET") or any(k in (m.name or "").lower() for k in ("s_8", "s_13", "s_24", "s_25", "hvar", "zuni", "hydra", "ffar", "mighty", "mightymouse", "mighty_mouse", "sneb", "m270", "9k79", "9k58", "uragan")) or ("s_5" in (m.name or "").lower() and "us_5" not in (m.name or "").lower())
@@ -10045,6 +10130,12 @@ class ESPOverlay(QOpenGLWidget):
                                 "eid": int(getattr(m, "entity_id", 0) or 0),
                                 "name": str(getattr(m, "name", "") or ""),
                                 "world_pos": [round(float(v), 1) for v in smooth_pos[:3]],
+                                "source_pos": [round(float(v), 1) for v in (tr.get("raw_pos") or ())[:3]],
+                                "source_age_ms": round(max(0.0, curr_t - tr.get("raw_sample_t", curr_t)) * 1000.0, 1),
+                                "position_stationary": bool(tr.get("position_stationary", False)),
+                                "position_accel_m_s2": round(math.sqrt(sum(
+                                    float(v) * float(v) for v in tr.get("position_accel", (0.0, 0.0, 0.0))
+                                )), 1),
                                 "screen_pos": screen_pos,
                                 "projection": "on_screen" if on_screen else ("off_screen" if screen_pos else "invalid"),
                                 "age_ms": round(max(0.0, curr_t - tr.get("last_meas_t", curr_t)) * 1000.0, 1),
@@ -10057,6 +10148,7 @@ class ESPOverlay(QOpenGLWidget):
                                 "is_friendly": bool(is_friendly),
                                 "is_incoming": bool(is_incoming),
                                 "is_guided_me": bool(is_guided_me),
+                                "hide_info": hide_my_missile_info,
                                 "draw_path": "not_reached",
                             }
                             marker_trace_frame["rendered_markers"].append(marker_observation)
@@ -10115,11 +10207,12 @@ class ESPOverlay(QOpenGLWidget):
                                 else:
                                     text_color = QColor(*COLOR_MISSILE_INFO_TEXT)
 
-                                _draw_outlined_text(
-                                    painter, int(sx + size + 4), int(sy + 4),
-                                    label, text_color,
-                                    QColor(0, 0, 0, 180), 1
-                                )
+                                if not hide_my_missile_info:
+                                    _draw_outlined_text(
+                                        painter, int(sx + size + 4), int(sy + 4),
+                                        label, text_color,
+                                        QColor(0, 0, 0, 180), 1
+                                    )
                             else:
                                 marker_observation["draw_path"] = "offscreen_edge" if screen_pos else "invalid_projection_edge"
                                 # Offscreen / Behind Camera edge indicator
@@ -10214,11 +10307,12 @@ class ESPOverlay(QOpenGLWidget):
                                     tx = arrow_x - tw * 0.5
                                     ty = arrow_y - 8
 
-                                _draw_outlined_text(
-                                    painter, int(tx), int(ty),
-                                    t_str, text_color,
-                                    QColor(0, 0, 0, 180), 1
-                                )
+                                if not hide_my_missile_info:
+                                    _draw_outlined_text(
+                                        painter, int(tx), int(ty),
+                                        t_str, text_color,
+                                        QColor(0, 0, 0, 180), 1
+                                    )
 
                         # 🚨 WARNING HUD - flashing border when missiles incoming
                         if incoming:
