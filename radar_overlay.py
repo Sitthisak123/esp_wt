@@ -9311,6 +9311,7 @@ class ESPOverlay(QOpenGLWidget):
                                 "name": str(getattr(m, "name", "") or ""),
                                 "speed": round(float(getattr(m, "speed", 0.0) or 0.0), 1),
                                 "phase": int(getattr(m, "phase", 0) or 0),
+                                "detonated_flag_raw": int(getattr(m, "detonated_flag_raw", 0) or 0),
                                 "tracking": int(getattr(m, "tracking", 0) or 0),
                                 "is_tracking": bool(getattr(m, "is_tracking", False)),
                                 "is_locked": bool(getattr(m, "is_locked", False)),

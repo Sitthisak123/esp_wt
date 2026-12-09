@@ -386,6 +386,7 @@ class DataPumpWorker(QThread):
             "vel": [round(float(x), 2) for x in m.vel],
             "speed": round(float(m.speed), 2),
             "phase": int(getattr(m, "phase", 0)),
+            "detonated_flag_raw": int(getattr(m, "detonated_flag_raw", 0)),
             "state": int(getattr(m, "state", 0)),
             "eid": int(getattr(m, "entity_id", 0)),
             "owner": hex(m.owner) if getattr(m, "owner", 0) else "0x0",

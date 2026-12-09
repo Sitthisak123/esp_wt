@@ -41,6 +41,9 @@ OFF_RKT_PHASE_ALT  = getattr(mul, 'OFF_RKT_PHASE_ALT', 0x44)        # Alt projec
 OFF_RKT_GUIDANCE   = getattr(mul, 'OFF_RKT_GUIDANCE', 0x6b0)
 OFF_RKT_ALIVE      = getattr(mul, 'OFF_RKT_ALIVE', 0x6f8)       # Entity active/alive flag
 OFF_RKT_PROPS      = getattr(mul, 'OFF_RKT_PROPS', 0x740)
+DETONATION_STATIONARY_CONFIRM_S = 0.20
+DETONATION_SAMPLE_MIN_DT_S = 0.02
+DETONATION_SAMPLE_MAX_DT_S = 0.75
 
 # Guidance & Props offset candidate tables (ordered newest Dec 2026 -> legacy)
 GUIDANCE_PTR_CANDIDATES = tuple(dict.fromkeys((
@@ -297,7 +300,7 @@ class MissileInfo:
         'ptr', 'pos', 'vel', 'speed', 'owner', 'state', 'phase',
         'entity_id', 'guidance_ptr', 'name', 'profile',
         'is_locked', 'is_tracking', 'tracking', 'target_id',
-        'entry_idx', 'launch_pos',
+        'entry_idx', 'launch_pos', 'detonated_flag_raw',
     )
     
     def __init__(self):
@@ -318,6 +321,7 @@ class MissileInfo:
         self.target_id = -1
         self.entry_idx = -1
         self.launch_pos = (0.0, 0.0, 0.0)
+        self.detonated_flag_raw = 0
     
     def __repr__(self):
         prof_str = f" [{self.profile}]" if self.profile else ""
@@ -354,6 +358,7 @@ class MissileScanner:
         self._entity_name_cache = {}
         self._entity_id_cache = {}
         self._phase_invalid_motion_cache = {}
+        self._detonation_motion_cache = {}
         self._active_entries = {}  # sl -> last_seen_t (auto-decay after 120s)
         self._node_sig_cache = {}  # sl -> (storage, count) for differential sweep
         self._scan_counter = 0
@@ -374,6 +379,7 @@ class MissileScanner:
         self._entity_name_cache.clear()
         self._entity_id_cache.clear()
         self._phase_invalid_motion_cache.clear()
+        self._detonation_motion_cache.clear()
         self._active_entries.clear()
         self._node_sig_cache.clear()
         self._node_table = 0
@@ -397,6 +403,53 @@ class MissileScanner:
         self.ecs_matched_selector = None
         self._last_proj_cnt = 0
         self._last_proj_cap = 0
+
+    def _observe_detonation_flag(self, ptr, pos, speed, flag_raw):
+        """Confirm an impact flag only after independent samples show the projectile stopped."""
+        if not flag_raw:
+            self._detonation_motion_cache.pop(ptr, None)
+            return False
+
+        now = time.monotonic()
+        prev = self._detonation_motion_cache.get(ptr)
+        if not prev:
+            self._detonation_motion_cache[ptr] = {
+                "pos": tuple(pos), "t": now, "stationary_since": now,
+            }
+            return False
+
+        dt = now - prev.get("t", now)
+        if dt < DETONATION_SAMPLE_MIN_DT_S:
+            # Multiple scanner paths can read the same pointer within one scan.
+            # Keep the prior independent sample instead of counting duplicates.
+            return False
+        if dt > DETONATION_SAMPLE_MAX_DT_S:
+            self._detonation_motion_cache[ptr] = {
+                "pos": tuple(pos), "t": now, "stationary_since": now,
+            }
+            return False
+
+        displacement = math.sqrt(sum((pos[i] - prev["pos"][i]) ** 2 for i in range(3)))
+        moving_threshold = max(0.5, min(3.0, speed * dt * 0.02))
+        if displacement > moving_threshold:
+            stationary_since = None
+            confirmed_stopped = False
+        else:
+            stationary_since = prev.get("stationary_since")
+            if stationary_since is None:
+                stationary_since = now
+            confirmed_stopped = now - stationary_since >= DETONATION_STATIONARY_CONFIRM_S
+
+        self._detonation_motion_cache[ptr] = {
+            "pos": tuple(pos), "t": now, "stationary_since": stationary_since,
+        }
+        if len(self._detonation_motion_cache) > 2048:
+            cutoff = now - 2.0
+            self._detonation_motion_cache = {
+                p: item for p, item in self._detonation_motion_cache.items()
+                if item.get("t", 0.0) >= cutoff
+            }
+        return confirmed_stopped
 
     @staticmethod
     def _ordered_offsets(learned_off, mul_attr, mul_default, candidates):
@@ -893,6 +946,7 @@ class MissileScanner:
         g_locked: int = 0,
         g_tracking: int = 0,
         g_target_id: int = 0,
+        detonated_flag_raw: int = 0,
         props_ptr: int = 0,
         name: str = "",
         header: bytes = b"",
@@ -925,6 +979,7 @@ class MissileScanner:
             "g_locked": int(g_locked),
             "g_tracking": int(g_tracking),
             "g_target_id": int(g_target_id),
+            "detonated_flag_raw": int(detonated_flag_raw),
             "props_ptr": hex(props_ptr) if props_ptr else "0x0",
             "name": name or "",
             "header_hex": hex_snip,
@@ -1026,7 +1081,7 @@ class MissileScanner:
                 )
                 detonated_now = struct.unpack_from("<I", header, OFF_RKT_DETONATED)[0] if len(header) >= OFF_RKT_DETONATED + 4 else 0
                 state_now = header[OFF_RKT_STATE] if len(header) > OFF_RKT_STATE else 0
-                if specific_projectile_name and not detonated_now and state_now <= 32:
+                if specific_projectile_name and state_now <= 32:
                     now_motion = time.monotonic()
                     prev_motion = self._phase_invalid_motion_cache.get(ptr)
                     update_motion_sample = True
@@ -1068,11 +1123,13 @@ class MissileScanner:
                     self._record_reject(
                         reject_log, ptr, source_label, entry_idx, "phase_out_of_range",
                         pos=pos, vel=vel, speed=speed, phase=phase, phase_alt=phase_alt,
-                        props_ptr=w_props, name=w_name, header=header,
+                        props_ptr=w_props, name=w_name,
+                        detonated_flag_raw=detonated_now, header=header,
                     )
                 if phase_terminated or phase_invalid:
                     self._entity_name_cache.pop(ptr, None)
                     self._entity_id_cache.pop(ptr, None)
+                    self._detonation_motion_cache.pop(ptr, None)
                 return None
         else:
             self._phase_invalid_motion_cache.pop(ptr, None)
@@ -1102,19 +1159,23 @@ class MissileScanner:
         elif ptr in self._entity_id_cache:
             eid = self._entity_id_cache[ptr]
 
-        # The detonation flag can become set before phase changes to 6. Do not
-        # publish impacted projectiles as active missiles during ECS full sweeps.
-        if detonated:
+        # This flag overlaps non-terminal state in some projectile classes.
+        # Require it to persist while independent position samples show the
+        # projectile stopped; phase 6 was already rejected above immediately.
+        detonation_confirmed = self._observe_detonation_flag(ptr, pos, speed, detonated)
+        if detonated and detonation_confirmed:
             cached_name = self._entity_name_cache.get((ptr, eid)) or self._entity_name_cache.get(ptr, "")
             self._record_reject(
                 reject_log, ptr, source_label, entry_idx, "detonated_or_impacted",
                 pos=pos, vel=vel, speed=speed, phase=phase, phase_alt=phase_alt,
-                state=state, eid=eid, owner=owner, name=cached_name, header=header,
+                state=state, eid=eid, owner=owner, name=cached_name,
+                detonated_flag_raw=detonated, header=header,
             )
             self._entity_name_cache.pop(ptr, None)
             self._entity_name_cache.pop((ptr, eid), None)
             self._entity_id_cache.pop(ptr, None)
             self._phase_invalid_motion_cache.pop(ptr, None)
+            self._detonation_motion_cache.pop(ptr, None)
             return None
 
         # Check guidance pointer candidates (dynamic mul + 0x6b0, prioritizing active lock/tracking over passive (0,0))
@@ -1288,6 +1349,7 @@ class MissileScanner:
         m.owner = owner
         m.state = state
         m.phase = phase
+        m.detonated_flag_raw = detonated
         m.entity_id = eid
         m.guidance_ptr = guid
         m.name = name
