@@ -188,6 +188,7 @@ class FrameSnapshot:
     missile_scan_seq: int = 0
     missile_scan_t: float = 0.0
     missile_scan_duration_ms: float = 0.0
+    missile_read_stats: Dict[str, int] = field(default_factory=dict)
     ecs_full_sweep_active: bool = False
     ecs_full_sweep_cursor: int = 0
     ecs_select_state: str = ""
@@ -1186,6 +1187,7 @@ class DataPumpWorker(QThread):
                     "ecs_state": getattr(self.missile_scanner, "ecs_state", ""),
                     "proj_cnt": getattr(self.missile_scanner, "_last_proj_cnt", 0),
                     "proj_cap": getattr(self.missile_scanner, "_last_proj_cap", 0),
+                    "missile_read_stats": dict(getattr(self.missile_scanner, "last_scan_read_stats", {}) or {}),
                     "accepted_missiles": [self._serialize_accepted_missile(m) for m in (self.latest_missiles or [])],
                     "rejected_candidates": reject_log[:40],
                     "near_sam_units": near_sam_units,
@@ -1286,6 +1288,7 @@ class DataPumpWorker(QThread):
         snap.missile_scan_seq = self.missile_scan_seq
         snap.missile_scan_t = self.last_missile_scan_t
         snap.missile_scan_duration_ms = self.last_missile_scan_duration_ms
+        snap.missile_read_stats = dict(getattr(self.missile_scanner, "last_scan_read_stats", {}) or {})
         snap.ecs_full_sweep_active = bool(getattr(self.missile_scanner, "_full_sweep_active", False))
         snap.ecs_full_sweep_cursor = int(getattr(self.missile_scanner, "_full_sweep_cursor", 0) or 0)
         snap.ecs_select_state = getattr(self.missile_scanner, 'ecs_state', "")

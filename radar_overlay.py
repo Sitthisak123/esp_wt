@@ -9263,6 +9263,7 @@ class ESPOverlay(QOpenGLWidget):
                         marker_trace_frame["scan_seq"] = int(snap_seq)
                         marker_trace_frame["scan_time"] = float(getattr(snapshot, 'missile_scan_t', 0.0) or 0.0)
                         marker_trace_frame["scan_duration_ms"] = round(float(getattr(snapshot, 'missile_scan_duration_ms', 0.0) or 0.0), 2)
+                        marker_trace_frame["scan_read_stats"] = dict(getattr(snapshot, "missile_read_stats", {}) or {})
                         marker_trace_frame["ecs_full_sweep_active"] = bool(getattr(snapshot, 'ecs_full_sweep_active', False))
                         marker_trace_frame["ecs_full_sweep_cursor"] = int(getattr(snapshot, 'ecs_full_sweep_cursor', 0) or 0)
                         if marker_trace_frame["scan_time"] > 0.0:
@@ -9277,6 +9278,7 @@ class ESPOverlay(QOpenGLWidget):
                         result = self.missile_scanner.scan(self.scanner, self.base_address)
                         scan_duration_s = time.perf_counter() - scan_started
                         marker_trace_frame["scan_duration_ms"] = round(scan_duration_s * 1000.0, 2)
+                        marker_trace_frame["scan_read_stats"] = dict(getattr(self.missile_scanner, "last_scan_read_stats", {}) or {})
                         marker_trace_frame["scan_source"] = "direct_scanner"
                         marker_trace_frame["scan_time"] = scan_wall_started + (scan_duration_s * 0.5)
                         marker_trace_frame["scan_age_ms"] = round(
@@ -9324,8 +9326,14 @@ class ESPOverlay(QOpenGLWidget):
                             marker_trace_frame["scan_entities"].append(trace_entity)
 
                             if not m.name or m.name == "":
-                                if m.ptr in self.missile_tracks and self.missile_tracks[m.ptr].get('weapon_name'):
-                                    m.name = self.missile_tracks[m.ptr]['weapon_name']
+                                prior_track = self.missile_tracks.get(m.ptr)
+                                same_entity = (
+                                    prior_track is not None
+                                    and int(prior_track.get('entity_id', 0) or 0)
+                                    == int(getattr(m, 'entity_id', 0) or 0)
+                                )
+                                if same_entity and prior_track.get('weapon_name'):
+                                    m.name = prior_track['weapon_name']
                                     trace_entity["name"] = str(m.name)
                                 else:
                                     trace_entity["decision"] = "rejected_missing_name"

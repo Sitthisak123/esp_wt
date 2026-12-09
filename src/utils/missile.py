@@ -357,8 +357,11 @@ class MissileScanner:
         self._props_name_cache = {}
         self._entity_name_cache = {}
         self._entity_id_cache = {}
+        self._entity_id_cache_time = {}
         self._phase_invalid_motion_cache = {}
         self._detonation_motion_cache = {}
+        self.last_scan_read_stats = {}
+        self._scan_read_stats = None
         self._active_entries = {}  # sl -> last_seen_t (auto-decay after 120s)
         self._node_sig_cache = {}  # sl -> (storage, count) for differential sweep
         self._scan_counter = 0
@@ -378,8 +381,11 @@ class MissileScanner:
         self._props_name_cache.clear()
         self._entity_name_cache.clear()
         self._entity_id_cache.clear()
+        self._entity_id_cache_time.clear()
         self._phase_invalid_motion_cache.clear()
         self._detonation_motion_cache.clear()
+        self.last_scan_read_stats = {}
+        self._scan_read_stats = None
         self._active_entries.clear()
         self._node_sig_cache.clear()
         self._node_table = 0
@@ -403,6 +409,16 @@ class MissileScanner:
         self.ecs_matched_selector = None
         self._last_proj_cnt = 0
         self._last_proj_cap = 0
+
+    def _invalidate_entity_pointer(self, ptr):
+        """Drop state tied to an ECS address before it is reused for another entity."""
+        for key in tuple(self._entity_name_cache):
+            if key == ptr or (isinstance(key, tuple) and key and key[0] == ptr):
+                self._entity_name_cache.pop(key, None)
+        self._entity_id_cache.pop(ptr, None)
+        self._entity_id_cache_time.pop(ptr, None)
+        self._phase_invalid_motion_cache.pop(ptr, None)
+        self._detonation_motion_cache.pop(ptr, None)
 
     def _observe_detonation_flag(self, ptr, pos, speed, flag_raw):
         """Confirm an impact flag only after independent samples show the projectile stopped."""
@@ -464,9 +480,23 @@ class MissileScanner:
     def _extract_name_from_props(self, scanner, props):
         """Extract clean weapon .blk/.keyword name from props pointer; return (name, should_reject)."""
         cached_n = self._props_name_cache.get(props)
-        if cached_n and cached_n not in ("guided_missile.blk", "missile.blk", "rocket.blk"):
-            return cached_n, False
+        if isinstance(cached_n, tuple) and len(cached_n) == 3:
+            cached_name, name_off, cached_name_ptr = cached_n
+            # Revalidate the nested string pointer and contents. ECS can reuse a
+            # props allocation, so a props-address-only cache is not identity-safe.
+            if _rp(scanner, props + name_off) == cached_name_ptr:
+                raw_name = _rstr(scanner, cached_name_ptr)
+                clean_name, should_reject = _extract_clean_weapon_name(raw_name)
+                if should_reject:
+                    return "", True
+                if clean_name and clean_name.lower() not in (
+                    "guided_missile.blk", "missile.blk", "rocket.blk"
+                ):
+                    self._props_name_cache[props] = (clean_name, name_off, cached_name_ptr)
+                    return clean_name, False
         cand_name = ""
+        cand_name_off = 0
+        cand_name_ptr = 0
         generic_names = ("guided_missile.blk", "missile.blk", "rocket.blk")
         for noff in (0x10, 0x28, 0x50, 0x58, 0x20, 0x30, 0x38, 0x08, 0x18, 0x40, 0x48, 0x60, 0x940):
             n_ptr = _rp(scanner, props + noff)
@@ -481,13 +511,18 @@ class MissileScanner:
             if clean_n:
                 if clean_n.lower() not in generic_names:
                     cand_name = clean_n
+                    cand_name_off = noff
+                    cand_name_ptr = n_ptr
                     break
                 if not cand_name:
                     cand_name = clean_n
+                    cand_name_off = noff
+                    cand_name_ptr = n_ptr
         if cand_name:
             if len(self._props_name_cache) > 500:
-                self._props_name_cache.clear()
-            self._props_name_cache[props] = cand_name
+                for old_props in list(self._props_name_cache)[:100]:
+                    self._props_name_cache.pop(old_props, None)
+            self._props_name_cache[props] = (cand_name, cand_name_off, cand_name_ptr)
         return cand_name, False
 
     @staticmethod
@@ -602,6 +637,13 @@ class MissileScanner:
     def _scan_ecs_storage(self, scanner, storage, capacity, entry_idx, seen_ptrs, found_missiles, new_active_entries, reject_log):
         read_bytes = min(max(capacity * 64, 2048), 65536)
         bulk = scanner.read_mem(storage, read_bytes)
+        stats = self._scan_read_stats
+        if stats is not None:
+            stats["ecs_storage_reads"] += 1
+            if not bulk:
+                stats["ecs_storage_read_failures"] += 1
+            elif len(bulk) < read_bytes:
+                stats["ecs_storage_short_reads"] += 1
         if not bulk or len(bulk) < 8:
             return
         for (ptr,) in struct.iter_unpack("<Q", bulk[: (len(bulk) // 8) * 8]):
@@ -628,6 +670,16 @@ class MissileScanner:
         if now - self._last_scan_time < 0.03:
             return None
         self._last_scan_time = now
+
+        self._scan_read_stats = {
+            "candidate_header_reads": 0,
+            "candidate_header_read_failures": 0,
+            "candidate_header_short_reads": 0,
+            "candidate_header_partial_reads": 0,
+            "ecs_storage_reads": 0,
+            "ecs_storage_read_failures": 0,
+            "ecs_storage_short_reads": 0,
+        }
         
         found_missiles = []
         seen_ptrs = set()
@@ -925,6 +977,8 @@ class MissileScanner:
             self.ecs_working = False
             self.ecs_state = "SEARCHING ECS MGR"
 
+        self.last_scan_read_stats = dict(self._scan_read_stats)
+        self._scan_read_stats = None
         return [m for m in found_missiles if m.name != ""]
     
     @staticmethod
@@ -1003,6 +1057,15 @@ class MissileScanner:
         plus runtime self-healing offset discovery on patches.
         """
         header = scanner.read_mem(ptr, 0x820)
+        stats = self._scan_read_stats
+        if stats is not None:
+            stats["candidate_header_reads"] += 1
+            if not header:
+                stats["candidate_header_read_failures"] += 1
+            elif len(header) < 0x270:
+                stats["candidate_header_short_reads"] += 1
+            elif len(header) < 0x820:
+                stats["candidate_header_partial_reads"] += 1
         if not header or len(header) < 0x270:
             return None
         
@@ -1041,9 +1104,43 @@ class MissileScanner:
                         pos=pos, vel=vel, speed=_vlen(vel) if _is_valid_vec3(vel) else 0.0,
                         props_ptr=w_props, name=w_name, header=header,
                     )
-            self._entity_name_cache.pop(ptr, None)
-            self._entity_id_cache.pop(ptr, None)
+            self._invalidate_entity_pointer(ptr)
             return None
+
+        # Resolve identity before phase/detonation checks so motion samples from a
+        # previous allocation at the same address cannot affect a reused pointer.
+        state = header[OFF_RKT_STATE] if len(header) > OFF_RKT_STATE else 0
+        eid = struct.unpack_from("<I", header, OFF_RKT_ENTITY_ID)[0] if len(header) >= OFF_RKT_ENTITY_ID + 4 else 0
+        if not eid:
+            for e_off in (0x30, 0x38, 0x34, 0x28, 0x20, 0x48, 0x18, 0x10):
+                if len(header) >= e_off + 4:
+                    cand_eid = struct.unpack_from("<I", header, e_off)[0]
+                    if 32 <= cand_eid <= 1_000_000_000:
+                        eid = cand_eid
+                        break
+
+        identity_now = time.monotonic()
+        cached_eid = self._entity_id_cache.get(ptr, 0)
+        cached_eid_age = identity_now - self._entity_id_cache_time.get(ptr, 0.0)
+        raw_eid_valid = eid >= 32 and not _is_ascii_fourcc(eid)
+        if raw_eid_valid:
+            if cached_eid and cached_eid != eid:
+                self._invalidate_entity_pointer(ptr)
+            if len(self._entity_id_cache) > 1000:
+                cutoff = identity_now - 2.0
+                expired_ptrs = [
+                    p for p, seen_t in self._entity_id_cache_time.items()
+                    if seen_t < cutoff
+                ]
+                for old_ptr in expired_ptrs:
+                    self._invalidate_entity_pointer(old_ptr)
+            self._entity_id_cache[ptr] = eid
+            self._entity_id_cache_time[ptr] = identity_now
+        elif cached_eid and cached_eid_age <= 1.5:
+            # Bridge brief ID read dropouts, but never retain pointer identity forever.
+            eid = cached_eid
+        elif cached_eid:
+            self._invalidate_entity_pointer(ptr)
         
         # Check projectile phase (3 = in-flight, 6 = terminated/impacted/detonated)
         cur_phase_off = self._learned_phase_off or int(getattr(mul, "OFF_RKT_PHASE", OFF_RKT_PHASE) or OFF_RKT_PHASE)
@@ -1127,8 +1224,9 @@ class MissileScanner:
                         detonated_flag_raw=detonated_now, header=header,
                     )
                 if phase_terminated or phase_invalid:
-                    self._entity_name_cache.pop(ptr, None)
-                    self._entity_id_cache.pop(ptr, None)
+                    for key in tuple(self._entity_name_cache):
+                        if key == ptr or (isinstance(key, tuple) and key and key[0] == ptr):
+                            self._entity_name_cache.pop(key, None)
                     self._detonation_motion_cache.pop(ptr, None)
                 return None
         else:
@@ -1141,41 +1239,19 @@ class MissileScanner:
             owner = struct.unpack_from("<Q", header, 0x58)[0]
         if not owner and len(header) >= 0x48:
             owner = struct.unpack_from("<Q", header, 0x40)[0]
-        state = header[OFF_RKT_STATE] if len(header) > OFF_RKT_STATE else 0
-        eid = struct.unpack_from("<I", header, OFF_RKT_ENTITY_ID)[0] if len(header) >= OFF_RKT_ENTITY_ID + 4 else 0
-        if not eid:
-            for e_off in (0x30, 0x38, 0x34, 0x28, 0x20, 0x48, 0x18, 0x10):
-                if len(header) >= e_off + 4:
-                    cand_eid = struct.unpack_from("<I", header, e_off)[0]
-                    if 32 <= cand_eid <= 1_000_000_000:
-                        eid = cand_eid
-                        break
-
-        # Persistent Entity ID cache to bridge transient zero readings
-        if eid >= 32 and not _is_ascii_fourcc(eid):
-            if len(self._entity_id_cache) > 1000:
-                self._entity_id_cache.clear()
-            self._entity_id_cache[ptr] = eid
-        elif ptr in self._entity_id_cache:
-            eid = self._entity_id_cache[ptr]
-
         # This flag overlaps non-terminal state in some projectile classes.
         # Require it to persist while independent position samples show the
         # projectile stopped; phase 6 was already rejected above immediately.
         detonation_confirmed = self._observe_detonation_flag(ptr, pos, speed, detonated)
         if detonated and detonation_confirmed:
-            cached_name = self._entity_name_cache.get((ptr, eid)) or self._entity_name_cache.get(ptr, "")
+            cached_name = self._entity_name_cache.get((ptr, eid), "")
             self._record_reject(
                 reject_log, ptr, source_label, entry_idx, "detonated_or_impacted",
                 pos=pos, vel=vel, speed=speed, phase=phase, phase_alt=phase_alt,
                 state=state, eid=eid, owner=owner, name=cached_name,
                 detonated_flag_raw=detonated, header=header,
             )
-            self._entity_name_cache.pop(ptr, None)
-            self._entity_name_cache.pop((ptr, eid), None)
-            self._entity_id_cache.pop(ptr, None)
-            self._phase_invalid_motion_cache.pop(ptr, None)
-            self._detonation_motion_cache.pop(ptr, None)
+            self._invalidate_entity_pointer(ptr)
             return None
 
         # Check guidance pointer candidates (dynamic mul + 0x6b0, prioritizing active lock/tracking over passive (0,0))
@@ -1218,11 +1294,10 @@ class MissileScanner:
             guid = 0
         
         # Resolve weapon definition name
-        # Caching by (ptr, eid) and ptr ensures that once a flying projectile (bomb/rocket) resolves its name,
-        # it never blinks due to transient memory read dropouts.
+        # Cache names only by the current entity identity; pointers are reused by ECS.
         props_cands = self._ordered_offsets(self._learned_props_off, "OFF_RKT_PROPS", 0x740, PROPS_PTR_CANDIDATES)
         used_props_off = 0
-        cached_entity_name = self._entity_name_cache.get((ptr, eid)) or self._entity_name_cache.get(ptr)
+        cached_entity_name = self._entity_name_cache.get((ptr, eid))
         if cached_entity_name:
             # 🛡️ Verify that entity still has valid weapon props before accepting cached name!
             # If props pointer is null/invalid, the weapon has detonated or been freed by the engine.
@@ -1242,9 +1317,7 @@ class MissileScanner:
                     pos=pos, vel=vel, speed=speed, phase=phase, phase_alt=phase_alt,
                     state=state, eid=eid, owner=owner, guid=guid, name=cached_entity_name, header=header,
                 )
-                self._entity_name_cache.pop(ptr, None)
-                self._entity_name_cache.pop((ptr, eid), None)
-                self._entity_id_cache.pop(ptr, None)
+                self._invalidate_entity_pointer(ptr)
                 return None
         else:
             name = ""
@@ -1314,9 +1387,9 @@ class MissileScanner:
 
             if name:
                 if len(self._entity_name_cache) > 1000:
-                    self._entity_name_cache.clear()
+                    for old_key in list(self._entity_name_cache)[:200]:
+                        self._entity_name_cache.pop(old_key, None)
                 self._entity_name_cache[(ptr, eid)] = name
-                self._entity_name_cache[ptr] = name
 
         # 🛡️ STRICT ANTI-GHOSTING: Reject dummy nodes/debris/particles that have NO weapon string
         if not name:
@@ -1338,7 +1411,6 @@ class MissileScanner:
         # Synthesize stable entity_id for valid confirmed projectiles if eid was unassigned
         if eid == 0:
             eid = 32 + ((ptr >> 4) & 0x00FFFFFF)
-            self._entity_id_cache[ptr] = eid
         
         # Build MissileInfo
         m = MissileInfo()
