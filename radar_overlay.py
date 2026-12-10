@@ -385,8 +385,8 @@ SACLOS_SHOOTER_AIM_THRESHOLD_DEG = 15.0         # กรวยมุมเล็
 # ============================================================
 ENABLE_AUTO_COUNTERMEASURE      = True          # สวิตช์หลักเปิด/ปิดระบบปล่อยเป้าลวงอัตโนมัติ
 AUTO_CM_KEY                     = "num+"        # ปุ่มสำหรับปล่อย Countermeasure (Numpad + หรือ Scancode 78 / KEY_KPPLUS)
-AUTO_CM_HOLD_MS                 = 70            # ระยะเวลาหน่วงกดปุ่มค้าง (ms) เพื่อให้ Dagor Engine ตรวจจับเฟรมอินพุตได้แน่นอน
-AUTO_CM_REQUIRE_EXACT_LOCK      = True          # True = ต้องมีสัญญาณ Guided==myUnit เท่านั้น, False = หรือมุมปะทะตรงเผงระยะประชิด
+AUTO_CM_HOLD_MS                 = 55            # ระยะเวลาหน่วงกดปุ่มค้าง (ms) เพื่อให้ Dagor Engine ตรวจจับเฟรมอินพุตได้แน่นอน
+AUTO_CM_WAVE_FIRE_GAP_MS        = 125           # เว้นช่วงระหว่างการกดแต่ละครั้งภายใน Wave
 
 # แมพ scancode บน Linux เพื่อป้องกันบั๊กของไลบรารี keyboard ที่สลับ Left/Right Alt หรือไม่รู้จัก Numpad
 LINUX_KEY_SCANCODES = {
@@ -477,14 +477,77 @@ def _is_dummy_untracked_missile(m) -> bool:
     return False
 
 # 🟡 STAGE 1: ระยะไกล / เตือนภัยล่วงหน้า (Early Warning - Long Range)
-AUTO_CM_STAGE1_MAX_RANGE        = 3500.0        # ระยะทางไกลสุดที่เริ่มทำงาน (เมตร)
-AUTO_CM_STAGE1_TIME_LEFT        = 5.5           # เวลาบินถึงตัวเครื่อง (วินาที, Time of Flight / TTG)
-AUTO_CM_STAGE1_COUNTDOWN        = 0.80          # ระยะห่างการกดปล่อยซ้ำ (วินาที)
+AUTO_CM_STAGE1_ENABLED          = True          # เปิด/ปิด Auto CM Stage 1 แยกจาก stage อื่น
+AUTO_CM_STAGE1_MAX_RANGE        = 4000.0        # ระยะทางไกลสุดที่เริ่มทำงาน (เมตร)
+AUTO_CM_STAGE1_TIME_LEFT        = 6.0           # เวลาบินถึงตัวเครื่อง (วินาที, Time of Flight / TTG)
+AUTO_CM_STAGE1_COUNTDOWN        = 0.333          # ระยะห่างการกดปล่อยซ้ำ (วินาที)
+AUTO_CM_STAGE1_WAVE_ENABLED     = True          # เปิด/ปิด CM -> ตรวจ tracking -> CM เฉพาะ Stage 1
+AUTO_CM_STAGE1_WAVE_FIRE_AMOUNT = 2             # จำนวนครั้งที่กดปล่อย CM ในแต่ละ Wave ของ Stage 1
+AUTO_CM_STAGE1_WAVE_CHECK_DELAY_S = 0.85        # Stage 1: หน่วงก่อนตรวจ tracking (วินาที)
+AUTO_CM_STAGE1_WAVE_RETRY_DELAY_S = 0.55        # Stage 1: หน่วงก่อนรอบตรวจ/ปล่อยครั้งถัดไป (วินาที)
 
 # 🔴 STAGE 2: ระยะประชิด / ภาวะวิกฤต (Panic / Close Range)
-AUTO_CM_STAGE2_MAX_RANGE        = 1700.0        # ระยะทางประชิด (เมตร)
-AUTO_CM_STAGE2_TIME_LEFT        = 3.5           # เวลาบินถึงตัวระยะวิกฤต (วินาที)
-AUTO_CM_STAGE2_COUNTDOWN        = 0.333          # ระยะห่างการกดปล่อยซ้ำแบบเร่งด่วน (วินาที)
+AUTO_CM_STAGE2_ENABLED          = True          # เปิด/ปิด Auto CM Stage 2 แยกจาก stage อื่น
+AUTO_CM_STAGE2_MAX_RANGE        = 2400.0        # ระยะทางประชิด (เมตร)
+AUTO_CM_STAGE2_TIME_LEFT        = 3.7           # เวลาบินถึงตัวระยะวิกฤต (วินาที)
+AUTO_CM_STAGE2_COUNTDOWN        = 0.222         # ระยะห่างการกดปล่อยซ้ำแบบเร่งด่วน (วินาที)
+AUTO_CM_STAGE2_WAVE_ENABLED     = True          # เปิด/ปิด CM -> ตรวจ tracking -> CM เฉพาะ Stage 2
+AUTO_CM_STAGE2_WAVE_FIRE_AMOUNT = 2             # จำนวนครั้งที่กดปล่อย CM ในแต่ละ Wave ของ Stage 2
+AUTO_CM_STAGE2_WAVE_CHECK_DELAY_S = 0.45        # Stage 2: หน่วงก่อนตรวจ tracking (วินาที)
+AUTO_CM_STAGE2_WAVE_RETRY_DELAY_S = 0.35        # Stage 2: หน่วงก่อนรอบตรวจ/ปล่อยครั้งถัดไป (วินาที)
+
+# 🟥 STAGE 3: ระยะสุดท้าย / โอกาสตอบสนองต่ำ (Last Chance)
+AUTO_CM_STAGE3_ENABLED          = True          # เปิด/ปิด Auto CM Stage 3 แยกจาก stage อื่น
+AUTO_CM_STAGE3_MAX_RANGE        = 1000.0        # ระยะวิกฤตสุดท้าย (เมตร)
+AUTO_CM_STAGE3_TIME_LEFT        = 1.7           # เวลาถึงตัวระดับสุดท้าย (วินาที)
+AUTO_CM_STAGE3_COUNTDOWN        = 0.25          # คูลดาวน์ขั้นต่ำของ Stage 3
+AUTO_CM_STAGE3_WAVE_ENABLED     = False          # เปิด/ปิด CM -> ตรวจ tracking -> CM เฉพาะ Stage 3
+AUTO_CM_STAGE3_WAVE_FIRE_AMOUNT = 1             # จำนวนครั้งที่กดปล่อย CM ในแต่ละ Wave ของ Stage 3
+AUTO_CM_STAGE3_WAVE_CHECK_DELAY_S = 0.20        # Stage 3: หน่วงก่อนตรวจ tracking (วินาที)
+AUTO_CM_STAGE3_WAVE_RETRY_DELAY_S = 0.30        # Stage 3: หน่วงก่อนรอบตรวจ/ปล่อยครั้งถัดไป (วินาที)
+
+# รวมค่าที่แยกตาม stage ไว้สำหรับเลือก config ของ stage ที่กำลังทำงาน
+AUTO_CM_STAGE_CONFIG = {
+    1: {
+        "enabled": AUTO_CM_STAGE1_ENABLED,
+        "max_range": AUTO_CM_STAGE1_MAX_RANGE,
+        "time_left": AUTO_CM_STAGE1_TIME_LEFT,
+        "countdown": AUTO_CM_STAGE1_COUNTDOWN,
+        "wave_enabled": AUTO_CM_STAGE1_WAVE_ENABLED,
+        "wave_fire_amount": AUTO_CM_STAGE1_WAVE_FIRE_AMOUNT,
+        "wave_check_delay": AUTO_CM_STAGE1_WAVE_CHECK_DELAY_S,
+        "wave_retry_delay": AUTO_CM_STAGE1_WAVE_RETRY_DELAY_S,
+    },
+    2: {
+        "enabled": AUTO_CM_STAGE2_ENABLED,
+        "max_range": AUTO_CM_STAGE2_MAX_RANGE,
+        "time_left": AUTO_CM_STAGE2_TIME_LEFT,
+        "countdown": AUTO_CM_STAGE2_COUNTDOWN,
+        "wave_enabled": AUTO_CM_STAGE2_WAVE_ENABLED,
+        "wave_fire_amount": AUTO_CM_STAGE2_WAVE_FIRE_AMOUNT,
+        "wave_check_delay": AUTO_CM_STAGE2_WAVE_CHECK_DELAY_S,
+        "wave_retry_delay": AUTO_CM_STAGE2_WAVE_RETRY_DELAY_S,
+    },
+    3: {
+        "enabled": AUTO_CM_STAGE3_ENABLED,
+        "max_range": AUTO_CM_STAGE3_MAX_RANGE,
+        "time_left": AUTO_CM_STAGE3_TIME_LEFT,
+        "countdown": AUTO_CM_STAGE3_COUNTDOWN,
+        "wave_enabled": AUTO_CM_STAGE3_WAVE_ENABLED,
+        "wave_fire_amount": AUTO_CM_STAGE3_WAVE_FIRE_AMOUNT,
+        "wave_check_delay": AUTO_CM_STAGE3_WAVE_CHECK_DELAY_S,
+        "wave_retry_delay": AUTO_CM_STAGE3_WAVE_RETRY_DELAY_S,
+    },
+}
+
+
+def _auto_cm_missile_key(m):
+    """Identity for a live missile track; entity_id guards against pointer reuse."""
+    return (
+        int(getattr(m, "ptr", 0) or 0),
+        int(getattr(m, "entity_id", 0) or 0),
+    )
+
 
 BULLET_GRAVITY       = 9.80665   
 BOMB_CCIP_DRAG_K     = 0.0000175  # Calibrated ballistic drag k (m^-1) for aerial bombs
@@ -4392,10 +4455,13 @@ class ESPOverlay(QOpenGLWidget):
 
         # 🛡️ AUTO COUNTERMEASURE (FLARE / CHAFF) STATE
         self.auto_cm_last_trigger_t = 0.0
-        self.auto_cm_active_stage = 0     # 0 = none, 1 = stage 1, 2 = stage 2
+        self.auto_cm_active_stage = 0     # 0 = none, 1-3 = current threat stage
         self.auto_cm_next_trigger_t = 0.0
         self.auto_cm_trigger_count = 0
         self.auto_cm_is_pressing = False  # ป้องกันการกดซ้ำซ้อนขณะปุ่มกำลังถูกกดค้างอยู่
+        self.auto_cm_wave_shots_remaining = 0
+        self.auto_cm_wave_next_check_t = 0.0
+        self.auto_cm_wave_target_ids = set()
         self.calibration_offset = [0.0, 0.0]
         self.vertical_correction = 0.0
         self.camera_parallax = -4.5  # 🎯 NEW: ค่าแรงเหวี่ยงกล้องเริ่มต้น (T-80U-E1)
@@ -4524,6 +4590,9 @@ class ESPOverlay(QOpenGLWidget):
         self.auto_cm_next_trigger_t = 0.0
         self.auto_cm_trigger_count = 0
         self.auto_cm_is_pressing = False
+        self.auto_cm_wave_shots_remaining = 0
+        self.auto_cm_wave_next_check_t = 0.0
+        self.auto_cm_wave_target_ids.clear()
         if hasattr(self, 'unit_id_to_name'):
             self.unit_id_to_name.clear()
         if hasattr(self, 'unit_id_to_ptr'):
@@ -4789,23 +4858,49 @@ class ESPOverlay(QOpenGLWidget):
         self.air_alert_seen[u_ptr] = curr_t
         self._play_alert_sound(sound_key, sound_path, curr_t)
 
-    def _trigger_countermeasure(self):
-        """กดปุ่มสำหรับดีดเป้าลวง (Flares/Chaff) โดยส่ง Scancode ตรงและหน่วงเวลาปล่อยตาม AUTO_CM_HOLD_MS เพื่อให้เกมตรวจจับได้ 100%"""
-        if HAS_KEYBOARD:
-            if getattr(self, "auto_cm_is_pressing", False):
-                return  # ป้องกันการกดซ้ำซ้อนขณะปุ่มกำลังถูกกดค้างอยู่
-            self.auto_cm_is_pressing = True
-            key_target = resolve_cm_scancode(AUTO_CM_KEY)
-            hold_time = int(globals().get("AUTO_CM_HOLD_MS", 70))
+    def _trigger_countermeasure(self, fire_amount=1):
+        """เริ่มปล่อย CM ตามจำนวนครั้งที่กำหนด แล้วเว้นช่วงระหว่างการกดแต่ละครั้ง"""
+        if not HAS_KEYBOARD:
+            return True
+        if (
+            getattr(self, "auto_cm_is_pressing", False)
+            or getattr(self, "auto_cm_wave_shots_remaining", 0) > 0
+        ):
+            return False
+        try:
+            fire_amount = max(1, int(fire_amount))
+        except (TypeError, ValueError):
+            fire_amount = 1
+        self.auto_cm_wave_shots_remaining = fire_amount - 1
+        self._press_countermeasure_once()
+        return True
+
+    def _press_countermeasure_once(self):
+        if not HAS_KEYBOARD:
+            self.auto_cm_wave_shots_remaining = 0
+            return
+        if getattr(self, "auto_cm_is_pressing", False):
+            return
+        self.auto_cm_is_pressing = True
+        key_target = resolve_cm_scancode(AUTO_CM_KEY)
+        hold_time = int(globals().get("AUTO_CM_HOLD_MS", 70))
+        try:
+            keyboard.press(key_target)
+            QTimer.singleShot(hold_time, self._release_countermeasure)
+        except Exception:
+            self.auto_cm_is_pressing = False
             try:
-                keyboard.press(key_target)
-                QTimer.singleShot(hold_time, self._release_countermeasure)
+                keyboard.press_and_release(key_target)
             except Exception:
-                self.auto_cm_is_pressing = False
-                try:
-                    keyboard.press_and_release(key_target)
-                except Exception:
-                    pass
+                pass
+            self._schedule_next_countermeasure_shot()
+
+    def _schedule_next_countermeasure_shot(self):
+        if getattr(self, "auto_cm_wave_shots_remaining", 0) <= 0:
+            return
+        self.auto_cm_wave_shots_remaining -= 1
+        gap_ms = max(0, int(globals().get("AUTO_CM_WAVE_FIRE_GAP_MS", 100)))
+        QTimer.singleShot(gap_ms, self._press_countermeasure_once)
 
     def _release_countermeasure(self):
         self.auto_cm_is_pressing = False
@@ -4815,6 +4910,7 @@ class ESPOverlay(QOpenGLWidget):
                 keyboard.release(key_target)
             except Exception:
                 pass
+        self._schedule_next_countermeasure_shot()
 
     def _get_saclos_shooter_barrel(
         self,
@@ -5843,6 +5939,9 @@ class ESPOverlay(QOpenGLWidget):
                 self.auto_cm_last_trigger_t = 0.0
                 self.auto_cm_next_trigger_t = 0.0
                 self.auto_cm_trigger_count = 0
+                self.auto_cm_wave_shots_remaining = 0
+                self.auto_cm_wave_next_check_t = 0.0
+                self.auto_cm_wave_target_ids.clear()
             elif my_unit and not self.last_my_unit:
                 self.last_my_unit = my_unit
 
@@ -9924,6 +10023,7 @@ class ESPOverlay(QOpenGLWidget):
 
                         # 🛡️ Auto Countermeasure Logic (กด R.ALT อัตโนมัติสำหรับเครื่องบินที่ไม่ใช่โดรน)
                         auto_cm_highest_stage = 0
+                        auto_cm_stage_target_ids = {1: set(), 2: set(), 3: set()}
                         if incoming and my_can_auto_cm and ENABLE_AUTO_COUNTERMEASURE:
                             for m_inc, _, d_inc, tti_inc, _, inc_guided, inc_exact_locked in incoming:
                                 m_inc_trk = getattr(m_inc, 'tracking', 0)
@@ -9932,47 +10032,100 @@ class ESPOverlay(QOpenGLWidget):
                                 if m_inc_trk == 0 or not (inc_guided or inc_exact_locked):
                                     continue
 
-                                # ถ้า REQUIRE_EXACT_LOCK เป็น True ต้องเป็น Guided==myUnit หรือ Exact Locked เท่านั้น
-                                if AUTO_CM_REQUIRE_EXACT_LOCK and not (inc_guided or inc_exact_locked):
-                                    continue
-                                
-                                # Stage 2 (ระยะประชิด / ภาวะวิกฤต): ระยะ <= STAGE2_MAX_RANGE หรือ TTI <= STAGE2_TIME_LEFT
-                                if d_inc <= AUTO_CM_STAGE2_MAX_RANGE or tti_inc <= AUTO_CM_STAGE2_TIME_LEFT:
-                                    auto_cm_highest_stage = 2
-                                    break  # Stage 2 คือระดับสูงสุดแล้ว
-                                # Stage 1 (ระยะไกล / เตือนภัยล่วงหน้า): ระยะ <= STAGE1_MAX_RANGE หรือ TTI <= STAGE1_TIME_LEFT
-                                elif d_inc <= AUTO_CM_STAGE1_MAX_RANGE or tti_inc <= AUTO_CM_STAGE1_TIME_LEFT:
-                                    auto_cm_highest_stage = max(auto_cm_highest_stage, 1)
+                                # Stage 3 (ระยะสุดท้าย): ให้ความสำคัญสูงสุดก่อน stage ที่กว้างกว่า
+                                # ตรวจจาก stage วิกฤตสุดไปหา stage ต้น และข้าม stage ที่ปิดไว้
+                                for stage in (3, 2, 1):
+                                    stage_cfg = AUTO_CM_STAGE_CONFIG[stage]
+                                    if not stage_cfg["enabled"]:
+                                        continue
+                                    if (
+                                        d_inc <= stage_cfg["max_range"]
+                                        or tti_inc <= stage_cfg["time_left"]
+                                    ):
+                                        auto_cm_stage_target_ids[stage].add(
+                                            _auto_cm_missile_key(m_inc)
+                                        )
+                                        auto_cm_highest_stage = max(auto_cm_highest_stage, stage)
+                                        break
 
                         if auto_cm_highest_stage > 0:
-                            cd_interval = AUTO_CM_STAGE2_COUNTDOWN if auto_cm_highest_stage == 2 else AUTO_CM_STAGE1_COUNTDOWN
+                            stage_cfg = AUTO_CM_STAGE_CONFIG[auto_cm_highest_stage]
+                            cd_interval = stage_cfg["countdown"]
+                            wave_fire_amount = max(1, int(stage_cfg["wave_fire_amount"]))
+                            wave_fire_gap_ms = max(0, int(AUTO_CM_WAVE_FIRE_GAP_MS))
+                            wave_fire_duration = (
+                                wave_fire_amount * max(0, AUTO_CM_HOLD_MS)
+                                + max(0, wave_fire_amount - 1) * wave_fire_gap_ms
+                            ) / 1000.0
                             time_since_last = curr_t - self.auto_cm_last_trigger_t
-
-                            # 🛡️ STRICT RATE LIMIT: การันตีว่าไม่ว่าจะตรวจพบ 1 ลูกหรือหลายลูกพร้อมกัน
-                            # ความถี่ในการกดปล่อยเป้าลวงจะยังคงหน่วงเวลาเท่ากับ 1 ลูกเสมอ (ห้ามยิงเบิ้ล / No duplicate / No spam)
                             should_trigger = False
+                            wave_follow_delay = 0.0
+                            wave_mode_active = bool(stage_cfg["wave_enabled"])
 
-                            # 1) เช็ครอบยิงปกติ: ต้องถึงเวลา next_trigger_t และเวลาตั้งแต่กดครั้งล่าสุดต้องไม่น้อยกว่า cd_interval
-                            if curr_t >= self.auto_cm_next_trigger_t and time_since_last >= cd_interval:
-                                should_trigger = True
-                            # 2) กรณีเลื่อนขั้นเป็น Stage 2 กะทันหัน: อนุญาตให้ยิงทันทีถ้าพ้นคูลดาวน์ Stage 2 (0.25s) แล้ว
-                            elif auto_cm_highest_stage == 2 and self.auto_cm_active_stage != 2:
-                                if time_since_last >= AUTO_CM_STAGE2_COUNTDOWN:
+                            if wave_mode_active:
+                                # First CM starts a wave. Later CMs require a fresh
+                                # tracking check after this stage's configured delay.
+                                check_due = self.auto_cm_wave_next_check_t > 0.0
+                                if not check_due:
+                                    should_trigger = (
+                                        curr_t >= self.auto_cm_next_trigger_t
+                                        and time_since_last >= cd_interval
+                                    )
+                                    wave_follow_delay = stage_cfg["wave_check_delay"]
+                                elif curr_t >= self.auto_cm_wave_next_check_t:
+                                    wave_target_ids = getattr(self, "auto_cm_wave_target_ids", set())
+                                    still_tracking_us = any(
+                                        _auto_cm_missile_key(m_inc) in wave_target_ids
+                                        and getattr(m_inc, 'tracking', 0) != 0
+                                        and (inc_guided or inc_exact_locked)
+                                        for m_inc, _, _, _, _, inc_guided, inc_exact_locked in incoming
+                                    )
+                                    if still_tracking_us:
+                                        should_trigger = True
+                                        wave_follow_delay = stage_cfg["wave_retry_delay"]
+                                    elif not still_tracking_us:
+                                        self.auto_cm_wave_next_check_t = 0.0
+                                        self.auto_cm_wave_target_ids.clear()
+
+                                self.auto_cm_active_stage = auto_cm_highest_stage
+                                if should_trigger and not getattr(self, "auto_cm_is_pressing", False):
+                                    if self._trigger_countermeasure(wave_fire_amount):
+                                        if not check_due:
+                                            # Latch the missiles responsible for starting this wave.
+                                            # Newly appearing missiles cannot keep the old wave alive.
+                                            self.auto_cm_wave_target_ids = set(
+                                                auto_cm_stage_target_ids.get(auto_cm_highest_stage, set())
+                                            )
+                                        self.auto_cm_last_trigger_t = curr_t
+                                        self.auto_cm_wave_next_check_t = (
+                                            curr_t + wave_fire_duration + wave_follow_delay
+                                            + (0.05 if wave_fire_amount > 1 else 0.0)
+                                        )
+                                        self.auto_cm_next_trigger_t = self.auto_cm_wave_next_check_t
+                                        self.auto_cm_trigger_count += wave_fire_amount
+                            else:
+                                self.auto_cm_wave_next_check_t = 0.0
+                                self.auto_cm_wave_target_ids.clear()
+                                # Normal stage cadence when wave mode is disabled.
+                                if curr_t >= self.auto_cm_next_trigger_t and time_since_last >= cd_interval:
                                     should_trigger = True
+                                elif auto_cm_highest_stage >= 2 and self.auto_cm_active_stage != auto_cm_highest_stage:
+                                    if time_since_last >= cd_interval:
+                                        should_trigger = True
 
-                            # อัปเดต Stage ให้ถูกต้องก่อนเรียกฟังก์ชันยิง
-                            self.auto_cm_active_stage = auto_cm_highest_stage
-
-                            if should_trigger and not getattr(self, "auto_cm_is_pressing", False):
-                                self.auto_cm_last_trigger_t = curr_t
-                                self.auto_cm_next_trigger_t = curr_t + cd_interval
-                                self.auto_cm_trigger_count += 1
-                                self._trigger_countermeasure()
+                                self.auto_cm_active_stage = auto_cm_highest_stage
+                                if should_trigger and not getattr(self, "auto_cm_is_pressing", False):
+                                    if self._trigger_countermeasure():
+                                        self.auto_cm_last_trigger_t = curr_t
+                                        self.auto_cm_next_trigger_t = curr_t + cd_interval
+                                        self.auto_cm_trigger_count += 1
                         else:
                             if self.auto_cm_active_stage != 0:
                                 self.auto_cm_active_stage = 0
                                 self.auto_cm_trigger_count = 0
                                 self.auto_cm_next_trigger_t = max(self.auto_cm_next_trigger_t, curr_t)
+                            self.auto_cm_wave_next_check_t = 0.0
+                            self.auto_cm_wave_target_ids.clear()
 
                         # Draw missile markers (on-screen and offscreen edge indicators)
                         painter.setFont(QFont("Arial", 10, QFont.Bold))
@@ -10347,14 +10500,18 @@ class ESPOverlay(QOpenGLWidget):
                             m_closest, pos_closest, dist_closest, tti, tr_closest, inc_guided, inc_exact_locked = closest
 
                             if inc_exact_locked:
-                                if auto_cm_highest_stage == 2:
+                                if auto_cm_highest_stage == 3:
+                                    warn_text = f"🚨 LAST CHANCE: 100% HARD LOCK ON YOU! - STAGE 3"
+                                elif auto_cm_highest_stage == 2:
                                     warn_text = f"🚨 CRITICAL: 100% HARD LOCK ON YOU! - STAGE 2 (PANIC FLARES)"
                                 elif auto_cm_highest_stage == 1:
                                     warn_text = f"🚨 WARNING: 100% HARD LOCK ON YOU! - STAGE 1 (AUTO FLARES)"
                                 else:
                                     warn_text = f"🚨 WARNING: 100% HARD LOCK ON YOU! (SEEKER TGT #{my_unit_id})"
                             elif inc_guided:
-                                if auto_cm_highest_stage == 2:
+                                if auto_cm_highest_stage == 3:
+                                    warn_text = f"🚨 LAST CHANCE: MISSILE LOCKED ON YOU! - STAGE 3"
+                                elif auto_cm_highest_stage == 2:
                                     warn_text = f"🚨 CRITICAL: MISSILE LOCKED ON YOU! - STAGE 2 (PANIC FLARES)"
                                 elif auto_cm_highest_stage == 1:
                                     warn_text = f"⚠️ WARNING: MISSILE LOCKED ON YOU! - STAGE 1 (AUTO FLARES)"
@@ -10382,11 +10539,21 @@ class ESPOverlay(QOpenGLWidget):
                             # Sub-text for Auto Countermeasure status
                             if ENABLE_AUTO_COUNTERMEASURE and my_can_auto_cm and auto_cm_highest_stage > 0:
                                 cd_left = max(0.0, self.auto_cm_next_trigger_t - curr_t)
-                                cm_sub = f"[AUTO CM: {str(AUTO_CM_KEY).upper()} | STAGE {auto_cm_highest_stage} | NEXT: {cd_left:.2f}s | FIRED: {self.auto_cm_trigger_count}]"
+                                current_stage_cfg = AUTO_CM_STAGE_CONFIG[auto_cm_highest_stage]
+                                wave_text = (
+                                    f"ON x{max(1, int(current_stage_cfg['wave_fire_amount']))}"
+                                    if current_stage_cfg["wave_enabled"] else "OFF"
+                                )
+                                cm_sub = f"[AUTO CM: {str(AUTO_CM_KEY).upper()} | STAGE {auto_cm_highest_stage} | WAVE {wave_text} | NEXT: {cd_left:.2f}s | FIRED: {self.auto_cm_trigger_count}]"
                                 painter.setFont(QFont("Arial", 12, QFont.Bold))
                                 fm_sub = painter.fontMetrics()
                                 tw_sub = fm_sub.boundingRect(cm_sub).width()
-                                sub_color = QColor(255, 230, 40, min(255, flash_alpha + 100)) if auto_cm_highest_stage == 2 else QColor(100, 255, 100, 230)
+                                if auto_cm_highest_stage >= 3:
+                                    sub_color = QColor(255, 80, 80, min(255, flash_alpha + 100))
+                                elif auto_cm_highest_stage == 2:
+                                    sub_color = QColor(255, 230, 40, min(255, flash_alpha + 100))
+                                else:
+                                    sub_color = QColor(100, 255, 100, 230)
                                 _draw_outlined_text(
                                     painter,
                                     int((self.screen_width - tw_sub) / 2),
@@ -10439,22 +10606,33 @@ class ESPOverlay(QOpenGLWidget):
                                 self.auto_cm_active_stage = 0
                                 self.auto_cm_trigger_count = 0
                                 self.auto_cm_next_trigger_t = max(self.auto_cm_next_trigger_t, curr_t)
+                            self.auto_cm_wave_next_check_t = 0.0
+                            self.auto_cm_wave_target_ids.clear()
                     else:
                         self.missile_warning_active = False
                         if self.auto_cm_active_stage != 0:
                             self.auto_cm_active_stage = 0
                             self.auto_cm_trigger_count = 0
                             self.auto_cm_next_trigger_t = max(self.auto_cm_next_trigger_t, curr_t)
+                        self.auto_cm_wave_next_check_t = 0.0
+                        self.auto_cm_wave_target_ids.clear()
 
                     # 🚀 Publish Real-Time Missile Telemetry to IPC Bridge (/dev/shm) & Flight Logger
                     overlay_decisions_out = []
                     if active_missile_entries:
                         auto_cm_stage_cur = getattr(self, 'auto_cm_active_stage', 0)
+                        auto_cm_wave_active = bool(
+                            auto_cm_stage_cur in AUTO_CM_STAGE_CONFIG
+                            and AUTO_CM_STAGE_CONFIG[auto_cm_stage_cur]["wave_enabled"]
+                        )
                         for m, _, _, _, _, tr in active_missile_entries:
                             dec = tr.get('_eval_decision')
                             if dec:
                                 dec_copy = dict(dec)
                                 dec_copy["auto_cm_stage"] = auto_cm_stage_cur if dec_copy.get("threat_to_me") else 0
+                                dec_copy["auto_cm_wave_mode"] = bool(
+                                    auto_cm_wave_active and dec_copy.get("threat_to_me")
+                                )
                                 overlay_decisions_out.append(dec_copy)
                     if hasattr(self, '_data_pump') and self._data_pump and hasattr(self._data_pump, 'submit_overlay_decisions'):
                         self._data_pump.submit_overlay_decisions(overlay_decisions_out)
@@ -10519,6 +10697,10 @@ class ESPOverlay(QOpenGLWidget):
                                 "aircraft_name": getattr(self, 'my_name', '') or getattr(self, 'player_plane', ''),
                                 "warning_active": bool(self.missile_warning_active),
                                 "auto_cm_stage": getattr(self, 'auto_cm_active_stage', 0),
+                                "auto_cm_wave_mode": bool(
+                                    getattr(self, 'auto_cm_active_stage', 0) in AUTO_CM_STAGE_CONFIG
+                                    and AUTO_CM_STAGE_CONFIG[getattr(self, 'auto_cm_active_stage', 0)]["wave_enabled"]
+                                ),
                                 "tracks": tracks_payload,
                             })
                 except Exception as e:
@@ -10532,6 +10714,8 @@ class ESPOverlay(QOpenGLWidget):
                 if hasattr(self, '_data_pump') and self._data_pump and hasattr(self._data_pump, 'submit_overlay_decisions'):
                     self._data_pump.submit_overlay_decisions([])
                 self.missile_warning_active = False
+                self.auto_cm_wave_next_check_t = 0.0
+                self.auto_cm_wave_target_ids.clear()
 
             if hasattr(self, 'profiler'):
                 self.profiler.mark("missiles")
