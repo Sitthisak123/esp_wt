@@ -1,0 +1,208 @@
+"""Auto Countermeasure stage policy and wave state."""
+
+from dataclasses import dataclass
+
+
+# Shared keyboard and system settings.
+ENABLE_AUTO_COUNTERMEASURE = True
+AUTO_CM_KEY = "num+"
+AUTO_CM_HOLD_MS = 55
+AUTO_CM_WAVE_FIRE_GAP_MS = 125
+
+# Stage 1: early warning / long range.
+AUTO_CM_STAGE1_ENABLED = True
+AUTO_CM_STAGE1_MAX_RANGE = 4000.0
+AUTO_CM_STAGE1_TIME_LEFT = 6.0
+AUTO_CM_STAGE1_COUNTDOWN = 0.333
+AUTO_CM_STAGE1_WAVE_ENABLED = True
+AUTO_CM_STAGE1_WAVE_FIRE_AMOUNT = 2
+AUTO_CM_STAGE1_WAVE_CHECK_DELAY_S = 0.85
+AUTO_CM_STAGE1_WAVE_RETRY_DELAY_S = 0.55
+
+# Stage 2: close range / panic.
+AUTO_CM_STAGE2_ENABLED = True
+AUTO_CM_STAGE2_MAX_RANGE = 2400.0
+AUTO_CM_STAGE2_TIME_LEFT = 3.7
+AUTO_CM_STAGE2_COUNTDOWN = 0.222
+AUTO_CM_STAGE2_WAVE_ENABLED = True
+AUTO_CM_STAGE2_WAVE_FIRE_AMOUNT = 2
+AUTO_CM_STAGE2_WAVE_CHECK_DELAY_S = 0.45
+AUTO_CM_STAGE2_WAVE_RETRY_DELAY_S = 0.35
+
+# Stage 3: last chance.
+AUTO_CM_STAGE3_ENABLED = True
+AUTO_CM_STAGE3_MAX_RANGE = 1000.0
+AUTO_CM_STAGE3_TIME_LEFT = 1.7
+AUTO_CM_STAGE3_COUNTDOWN = 0.25
+AUTO_CM_STAGE3_WAVE_ENABLED = False
+AUTO_CM_STAGE3_WAVE_FIRE_AMOUNT = 1
+AUTO_CM_STAGE3_WAVE_CHECK_DELAY_S = 0.20
+AUTO_CM_STAGE3_WAVE_RETRY_DELAY_S = 0.30
+
+AUTO_CM_STAGE_CONFIG = {
+    1: {
+        "enabled": AUTO_CM_STAGE1_ENABLED,
+        "max_range": AUTO_CM_STAGE1_MAX_RANGE,
+        "time_left": AUTO_CM_STAGE1_TIME_LEFT,
+        "countdown": AUTO_CM_STAGE1_COUNTDOWN,
+        "wave_enabled": AUTO_CM_STAGE1_WAVE_ENABLED,
+        "wave_fire_amount": AUTO_CM_STAGE1_WAVE_FIRE_AMOUNT,
+        "wave_check_delay": AUTO_CM_STAGE1_WAVE_CHECK_DELAY_S,
+        "wave_retry_delay": AUTO_CM_STAGE1_WAVE_RETRY_DELAY_S,
+    },
+    2: {
+        "enabled": AUTO_CM_STAGE2_ENABLED,
+        "max_range": AUTO_CM_STAGE2_MAX_RANGE,
+        "time_left": AUTO_CM_STAGE2_TIME_LEFT,
+        "countdown": AUTO_CM_STAGE2_COUNTDOWN,
+        "wave_enabled": AUTO_CM_STAGE2_WAVE_ENABLED,
+        "wave_fire_amount": AUTO_CM_STAGE2_WAVE_FIRE_AMOUNT,
+        "wave_check_delay": AUTO_CM_STAGE2_WAVE_CHECK_DELAY_S,
+        "wave_retry_delay": AUTO_CM_STAGE2_WAVE_RETRY_DELAY_S,
+    },
+    3: {
+        "enabled": AUTO_CM_STAGE3_ENABLED,
+        "max_range": AUTO_CM_STAGE3_MAX_RANGE,
+        "time_left": AUTO_CM_STAGE3_TIME_LEFT,
+        "countdown": AUTO_CM_STAGE3_COUNTDOWN,
+        "wave_enabled": AUTO_CM_STAGE3_WAVE_ENABLED,
+        "wave_fire_amount": AUTO_CM_STAGE3_WAVE_FIRE_AMOUNT,
+        "wave_check_delay": AUTO_CM_STAGE3_WAVE_CHECK_DELAY_S,
+        "wave_retry_delay": AUTO_CM_STAGE3_WAVE_RETRY_DELAY_S,
+    },
+}
+
+
+@dataclass(frozen=True)
+class AutoCMThreat:
+    missile: object
+    distance: float
+    time_to_impact: float
+    guided: bool
+    exact_locked: bool
+
+
+def _auto_cm_missile_key(missile):
+    """Identify one live missile; entity_id also guards against pointer reuse."""
+    return (
+        int(getattr(missile, "ptr", 0) or 0),
+        int(getattr(missile, "entity_id", 0) or 0),
+    )
+
+
+class AutoCMController:
+    """Stage and wave policy, independent of rendering and keyboard I/O."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.last_trigger_t = 0.0
+        self.active_stage = 0
+        self.next_trigger_t = 0.0
+        self.trigger_count = 0
+        self.wave_next_check_t = 0.0
+        self.wave_target_ids = set()
+
+    def clear_active(self, now):
+        if self.active_stage != 0:
+            self.active_stage = 0
+            self.trigger_count = 0
+            self.next_trigger_t = max(self.next_trigger_t, now)
+        self.wave_next_check_t = 0.0
+        self.wave_target_ids.clear()
+
+    def update(self, threats, now, enabled, fire_countermeasure):
+        """Update policy and ask the caller to fire when a CM action is due.
+
+        `fire_countermeasure(amount)` owns keyboard scheduling and returns whether
+        the requested volley was accepted.
+        """
+        stage_target_ids = {1: set(), 2: set(), 3: set()}
+        highest_stage = 0
+
+        if enabled:
+            for threat in threats:
+                missile = threat.missile
+                if getattr(missile, "tracking", 0) == 0:
+                    continue
+                if not (threat.guided or threat.exact_locked):
+                    continue
+
+                for stage in (3, 2, 1):
+                    config = AUTO_CM_STAGE_CONFIG[stage]
+                    if not config["enabled"]:
+                        continue
+                    if (
+                        threat.distance <= config["max_range"]
+                        or threat.time_to_impact <= config["time_left"]
+                    ):
+                        stage_target_ids[stage].add(_auto_cm_missile_key(missile))
+                        highest_stage = max(highest_stage, stage)
+                        break
+
+        if highest_stage == 0:
+            self.clear_active(now)
+            return self.active_stage
+
+        config = AUTO_CM_STAGE_CONFIG[highest_stage]
+        countdown = config["countdown"]
+        fire_amount = max(1, int(config["wave_fire_amount"]))
+        fire_gap_ms = max(0, int(AUTO_CM_WAVE_FIRE_GAP_MS))
+        volley_duration = (
+            fire_amount * max(0, AUTO_CM_HOLD_MS)
+            + max(0, fire_amount - 1) * fire_gap_ms
+        ) / 1000.0
+        time_since_last = now - self.last_trigger_t
+        should_trigger = False
+        follow_delay = 0.0
+
+        if config["wave_enabled"]:
+            check_due = self.wave_next_check_t > 0.0
+            if not check_due:
+                should_trigger = (
+                    now >= self.next_trigger_t
+                    and time_since_last >= countdown
+                )
+                follow_delay = config["wave_check_delay"]
+            elif now >= self.wave_next_check_t:
+                still_tracking = any(
+                    _auto_cm_missile_key(threat.missile) in self.wave_target_ids
+                    and getattr(threat.missile, "tracking", 0) != 0
+                    and (threat.guided or threat.exact_locked)
+                    for threat in threats
+                )
+                if still_tracking:
+                    should_trigger = True
+                    follow_delay = config["wave_retry_delay"]
+                else:
+                    self.wave_next_check_t = 0.0
+                    self.wave_target_ids.clear()
+
+            self.active_stage = highest_stage
+            if should_trigger and fire_countermeasure(fire_amount):
+                if not check_due:
+                    self.wave_target_ids = set(stage_target_ids[highest_stage])
+                self.last_trigger_t = now
+                self.wave_next_check_t = (
+                    now + volley_duration + follow_delay
+                    + (0.05 if fire_amount > 1 else 0.0)
+                )
+                self.next_trigger_t = self.wave_next_check_t
+                self.trigger_count += fire_amount
+        else:
+            self.wave_next_check_t = 0.0
+            self.wave_target_ids.clear()
+            if now >= self.next_trigger_t and time_since_last >= countdown:
+                should_trigger = True
+            elif highest_stage >= 2 and self.active_stage != highest_stage:
+                if time_since_last >= countdown:
+                    should_trigger = True
+
+            self.active_stage = highest_stage
+            if should_trigger and fire_countermeasure(1):
+                self.last_trigger_t = now
+                self.next_trigger_t = now + countdown
+                self.trigger_count += 1
+
+        return self.active_stage
