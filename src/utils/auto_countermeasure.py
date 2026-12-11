@@ -13,26 +13,32 @@ AUTO_CM_WAVE_FIRE_GAP_MS = 125
 AUTO_CM_STAGE1_ENABLED = True
 AUTO_CM_STAGE1_MAX_RANGE = 4000.0
 AUTO_CM_STAGE1_TIME_LEFT = 6.0
+# Wait this long after a missile first qualifies for Stage 1 before reacting.
+AUTO_CM_STAGE1_FIRST_SEEN_DELAY_S = 1.2
 AUTO_CM_STAGE1_COUNTDOWN = 0.333
 AUTO_CM_STAGE1_WAVE_ENABLED = True
-AUTO_CM_STAGE1_WAVE_FIRE_AMOUNT = 2
-AUTO_CM_STAGE1_WAVE_CHECK_DELAY_S = 0.85
-AUTO_CM_STAGE1_WAVE_RETRY_DELAY_S = 0.55
+AUTO_CM_STAGE1_WAVE_FIRE_AMOUNT = 1
+AUTO_CM_STAGE1_WAVE_CHECK_DELAY_S = 1.1
+AUTO_CM_STAGE1_WAVE_RETRY_DELAY_S = 0.88
 
 # Stage 2: close range / panic.
 AUTO_CM_STAGE2_ENABLED = True
 AUTO_CM_STAGE2_MAX_RANGE = 2400.0
 AUTO_CM_STAGE2_TIME_LEFT = 3.7
+# Shorter confirmation delay because this stage is more urgent.
+AUTO_CM_STAGE2_FIRST_SEEN_DELAY_S = 0.20
 AUTO_CM_STAGE2_COUNTDOWN = 0.222
 AUTO_CM_STAGE2_WAVE_ENABLED = True
 AUTO_CM_STAGE2_WAVE_FIRE_AMOUNT = 2
-AUTO_CM_STAGE2_WAVE_CHECK_DELAY_S = 0.45
-AUTO_CM_STAGE2_WAVE_RETRY_DELAY_S = 0.35
+AUTO_CM_STAGE2_WAVE_CHECK_DELAY_S = 0.55
+AUTO_CM_STAGE2_WAVE_RETRY_DELAY_S = 0.44
 
 # Stage 3: last chance.
 AUTO_CM_STAGE3_ENABLED = True
 AUTO_CM_STAGE3_MAX_RANGE = 1000.0
 AUTO_CM_STAGE3_TIME_LEFT = 1.7
+# Keep the last-chance stage responsive while avoiding a same-frame reaction.
+AUTO_CM_STAGE3_FIRST_SEEN_DELAY_S = 0.10
 AUTO_CM_STAGE3_COUNTDOWN = 0.25
 AUTO_CM_STAGE3_WAVE_ENABLED = False
 AUTO_CM_STAGE3_WAVE_FIRE_AMOUNT = 1
@@ -44,6 +50,7 @@ AUTO_CM_STAGE_CONFIG = {
         "enabled": AUTO_CM_STAGE1_ENABLED,
         "max_range": AUTO_CM_STAGE1_MAX_RANGE,
         "time_left": AUTO_CM_STAGE1_TIME_LEFT,
+        "first_seen_delay": AUTO_CM_STAGE1_FIRST_SEEN_DELAY_S,
         "countdown": AUTO_CM_STAGE1_COUNTDOWN,
         "wave_enabled": AUTO_CM_STAGE1_WAVE_ENABLED,
         "wave_fire_amount": AUTO_CM_STAGE1_WAVE_FIRE_AMOUNT,
@@ -54,6 +61,7 @@ AUTO_CM_STAGE_CONFIG = {
         "enabled": AUTO_CM_STAGE2_ENABLED,
         "max_range": AUTO_CM_STAGE2_MAX_RANGE,
         "time_left": AUTO_CM_STAGE2_TIME_LEFT,
+        "first_seen_delay": AUTO_CM_STAGE2_FIRST_SEEN_DELAY_S,
         "countdown": AUTO_CM_STAGE2_COUNTDOWN,
         "wave_enabled": AUTO_CM_STAGE2_WAVE_ENABLED,
         "wave_fire_amount": AUTO_CM_STAGE2_WAVE_FIRE_AMOUNT,
@@ -64,6 +72,7 @@ AUTO_CM_STAGE_CONFIG = {
         "enabled": AUTO_CM_STAGE3_ENABLED,
         "max_range": AUTO_CM_STAGE3_MAX_RANGE,
         "time_left": AUTO_CM_STAGE3_TIME_LEFT,
+        "first_seen_delay": AUTO_CM_STAGE3_FIRST_SEEN_DELAY_S,
         "countdown": AUTO_CM_STAGE3_COUNTDOWN,
         "wave_enabled": AUTO_CM_STAGE3_WAVE_ENABLED,
         "wave_fire_amount": AUTO_CM_STAGE3_WAVE_FIRE_AMOUNT,
@@ -103,14 +112,17 @@ class AutoCMController:
         self.trigger_count = 0
         self.wave_next_check_t = 0.0
         self.wave_target_ids = set()
+        self.first_seen_by_missile = {}
 
-    def clear_active(self, now):
+    def clear_active(self, now, clear_first_seen=True):
         if self.active_stage != 0:
             self.active_stage = 0
             self.trigger_count = 0
             self.next_trigger_t = max(self.next_trigger_t, now)
         self.wave_next_check_t = 0.0
         self.wave_target_ids.clear()
+        if clear_first_seen:
+            self.first_seen_by_missile.clear()
 
     def update(self, threats, now, enabled, fire_countermeasure):
         """Update policy and ask the caller to fire when a CM action is due.
@@ -119,7 +131,7 @@ class AutoCMController:
         the requested volley was accepted.
         """
         stage_target_ids = {1: set(), 2: set(), 3: set()}
-        highest_stage = 0
+        candidate_stage_ids = {1: set(), 2: set(), 3: set()}
 
         if enabled:
             for threat in threats:
@@ -129,6 +141,7 @@ class AutoCMController:
                 if not (threat.guided or threat.exact_locked):
                     continue
 
+                missile_key = _auto_cm_missile_key(missile)
                 for stage in (3, 2, 1):
                     config = AUTO_CM_STAGE_CONFIG[stage]
                     if not config["enabled"]:
@@ -137,12 +150,36 @@ class AutoCMController:
                         threat.distance <= config["max_range"]
                         or threat.time_to_impact <= config["time_left"]
                     ):
-                        stage_target_ids[stage].add(_auto_cm_missile_key(missile))
-                        highest_stage = max(highest_stage, stage)
-                        break
+                        candidate_stage_ids[stage].add(missile_key)
+
+        current_candidates = set()
+        for stage, missile_keys in candidate_stage_ids.items():
+            for missile_key in missile_keys:
+                current_candidates.add(missile_key)
+                first_seen_t = self.first_seen_by_missile.setdefault(missile_key, now)
+                first_seen_delay = max(
+                    0.0,
+                    float(AUTO_CM_STAGE_CONFIG[stage]["first_seen_delay"]),
+                )
+                if now - first_seen_t >= first_seen_delay:
+                    stage_target_ids[stage].add(missile_key)
+
+        # A brief detector miss should not leave stale missile identities eligible.
+        self.first_seen_by_missile = {
+            key: seen_t
+            for key, seen_t in self.first_seen_by_missile.items()
+            if key in current_candidates
+        }
+
+        highest_stage = max(
+            (stage for stage, missile_keys in stage_target_ids.items() if missile_keys),
+            default=0,
+        )
 
         if highest_stage == 0:
-            self.clear_active(now)
+            # Keep pending timers while a missile is still qualifying, but reset
+            # them when no candidate remains (including explicit disable/reset).
+            self.clear_active(now, clear_first_seen=not current_candidates)
             return self.active_stage
 
         config = AUTO_CM_STAGE_CONFIG[highest_stage]

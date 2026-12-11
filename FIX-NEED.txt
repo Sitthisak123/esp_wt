@@ -6,6 +6,8 @@
 - increase Thread warning FOV when My_Unit is Air and Threat is SPAA/Ground
 
 @Fix
+- Auto CM:
+    -Higher-priority/closer missile should preempt or reprioritize an active Wave; currently a new urgent missile can wait for the existing Wave check and is not added to its `wave_target_ids`
 - target lock cuase ground Hitpoint simulation: make this feature specific for Air Unit and can be lock ground unit only
 - Barrel indicator:
     -Name: 
