@@ -9,16 +9,16 @@ AUTO_CM_KEY = "num+"
 AUTO_CM_HOLD_MS = 55
 AUTO_CM_WAVE_FIRE_GAP_MS = 125
 
-# Stop spending countermeasures after a locked missile has passed its closest
-# approach. The overlay confirms this from fresh relative-position samples.
-AUTO_CM_PASS_BY_ENABLED = True
-AUTO_CM_PASS_BY_CONFIRM_SCANS = 2
-AUTO_CM_PASS_BY_MIN_OPENING_SPEED_MPS = 50.0
-AUTO_CM_PASS_BY_MIN_RANGE_GROWTH_M = 40.0
-AUTO_CM_PASS_BY_REARM_CONFIRM_SCANS = 2
-AUTO_CM_PASS_BY_REARM_MIN_CLOSING_SPEED_MPS = 50.0
-AUTO_CM_PASS_BY_REARM_CPA_MAX_MISS_M = 150.0
-AUTO_CM_PASS_BY_REARM_HORIZON_S = 6.0
+# หยุดยิง CM ซ้ำให้ missile ลูกเดิม หลังยืนยันว่ามันผ่านจุดเข้าใกล้เรามากที่สุดแล้ว
+# ใช้ตำแหน่งสัมพัทธ์ที่อ่านได้ใหม่หลายครั้ง เพื่อแยกการผ่านเป้าออกจากข้อมูลค้างหรือ jitter
+AUTO_CM_PASS_BY_ENABLED = True  # เปิด/ปิดการระงับหลังผ่านเป้าและการ re-arm ของ missile ลูกเดิม
+AUTO_CM_PASS_BY_CONFIRM_SCANS = 2  # จำนวนตัวอย่างตำแหน่งใหม่ติดกันที่ต้องผ่านเกณฑ์ จึงยืนยันว่าพ้นจุดใกล้สุด
+AUTO_CM_PASS_BY_MIN_OPENING_SPEED_MPS = 25.0  # ต้องกำลังถอยห่างจากเราในแนวรัศมีอย่างน้อยค่านี้ (ม./วินาที)
+AUTO_CM_PASS_BY_MIN_RANGE_GROWTH_M = 25.0  # ระยะล่าสุดต้องเพิ่มจากระยะต่ำสุดในตัวอย่างก่อนหน้าอย่างน้อยค่านี้ (เมตร)
+AUTO_CM_PASS_BY_REARM_CONFIRM_SCANS = 2  # หลังถูกระงับ ต้องผ่านเกณฑ์กลับมาเป็นภัยติดกันกี่ตัวอย่างจึง re-arm
+AUTO_CM_PASS_BY_REARM_MIN_CLOSING_SPEED_MPS = 10.0  # re-arm เมื่อกลับเข้าหาเราในแนวรัศมีอย่างน้อยค่านี้ (ม./วินาที)
+AUTO_CM_PASS_BY_REARM_CPA_MAX_MISS_M = 150.0  # re-arm เฉพาะเมื่อจุดผ่านที่คาดการณ์อยู่ห่างเราไม่เกินค่านี้ (เมตร)
+AUTO_CM_PASS_BY_REARM_HORIZON_S = 4.0  # จุดเข้าใกล้สุดที่คาดการณ์ต้องอยู่ภายในเวลานี้ (วินาที) จึงนับเป็นการกลับมาหาเรา
 
 # Stage 1: early warning / long range.
 AUTO_CM_STAGE1_ENABLED = True
