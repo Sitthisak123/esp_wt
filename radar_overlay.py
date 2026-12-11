@@ -48,6 +48,14 @@ from src.utils.missile import MissileScanner, get_all_missiles
 from src.utils.auto_countermeasure import (
     AUTO_CM_HOLD_MS,
     AUTO_CM_KEY,
+    AUTO_CM_PASS_BY_ENABLED,
+    AUTO_CM_PASS_BY_CONFIRM_SCANS,
+    AUTO_CM_PASS_BY_MIN_OPENING_SPEED_MPS,
+    AUTO_CM_PASS_BY_MIN_RANGE_GROWTH_M,
+    AUTO_CM_PASS_BY_REARM_CONFIRM_SCANS,
+    AUTO_CM_PASS_BY_REARM_MIN_CLOSING_SPEED_MPS,
+    AUTO_CM_PASS_BY_REARM_CPA_MAX_MISS_M,
+    AUTO_CM_PASS_BY_REARM_HORIZON_S,
     AUTO_CM_STAGE_CONFIG,
     AUTO_CM_WAVE_FIRE_GAP_MS,
     ENABLE_AUTO_COUNTERMEASURE,
@@ -4390,6 +4398,8 @@ class ESPOverlay(QOpenGLWidget):
         self.auto_cm_controller = AutoCMController()
         self.auto_cm_is_pressing = False  # ป้องกันการกดซ้ำซ้อนขณะปุ่มกำลังถูกกดค้างอยู่
         self.auto_cm_wave_shots_remaining = 0
+        self.auto_cm_wave_generation = 0
+        self.auto_cm_followup_pending = False
         self.calibration_offset = [0.0, 0.0]
         self.vertical_correction = 0.0
         self.camera_parallax = -4.5  # 🎯 NEW: ค่าแรงเหวี่ยงกล้องเริ่มต้น (T-80U-E1)
@@ -4515,7 +4525,7 @@ class ESPOverlay(QOpenGLWidget):
         self.missile_warning_active = False
         self.auto_cm_controller.reset()
         self.auto_cm_is_pressing = False
-        self.auto_cm_wave_shots_remaining = 0
+        self._cancel_pending_countermeasure_wave()
         if hasattr(self, 'unit_id_to_name'):
             self.unit_id_to_name.clear()
         if hasattr(self, 'unit_id_to_ptr'):
@@ -4781,6 +4791,17 @@ class ESPOverlay(QOpenGLWidget):
         self.air_alert_seen[u_ptr] = curr_t
         self._play_alert_sound(sound_key, sound_path, curr_t)
 
+    def _cancel_pending_countermeasure_wave(self):
+        """Invalidate any delayed shots from a volley that no longer has a threat."""
+        if (
+            getattr(self, "auto_cm_wave_shots_remaining", 0) <= 0
+            and not getattr(self, "auto_cm_followup_pending", False)
+        ):
+            return
+        self.auto_cm_wave_generation = int(getattr(self, "auto_cm_wave_generation", 0) or 0) + 1
+        self.auto_cm_wave_shots_remaining = 0
+        self.auto_cm_followup_pending = False
+
     def _trigger_countermeasure(self, fire_amount=1):
         """เริ่มปล่อย CM ตามจำนวนครั้งที่กำหนด แล้วเว้นช่วงระหว่างการกดแต่ละครั้ง"""
         if not HAS_KEYBOARD:
@@ -4788,17 +4809,25 @@ class ESPOverlay(QOpenGLWidget):
         if (
             getattr(self, "auto_cm_is_pressing", False)
             or getattr(self, "auto_cm_wave_shots_remaining", 0) > 0
+            or getattr(self, "auto_cm_followup_pending", False)
         ):
             return False
         try:
             fire_amount = max(1, int(fire_amount))
         except (TypeError, ValueError):
             fire_amount = 1
+        self.auto_cm_wave_generation = int(getattr(self, "auto_cm_wave_generation", 0) or 0) + 1
+        wave_generation = self.auto_cm_wave_generation
         self.auto_cm_wave_shots_remaining = fire_amount - 1
-        self._press_countermeasure_once()
+        self._press_countermeasure_once(wave_generation)
         return True
 
-    def _press_countermeasure_once(self):
+    def _press_countermeasure_once(self, wave_generation=None):
+        if wave_generation is None:
+            wave_generation = int(getattr(self, "auto_cm_wave_generation", 0) or 0)
+        if wave_generation != getattr(self, "auto_cm_wave_generation", 0):
+            return
+        self.auto_cm_followup_pending = False
         if not HAS_KEYBOARD:
             self.auto_cm_wave_shots_remaining = 0
             return
@@ -4809,23 +4838,36 @@ class ESPOverlay(QOpenGLWidget):
         hold_time = int(globals().get("AUTO_CM_HOLD_MS", 70))
         try:
             keyboard.press(key_target)
-            QTimer.singleShot(hold_time, self._release_countermeasure)
+            QTimer.singleShot(
+                hold_time,
+                lambda generation=wave_generation: self._release_countermeasure(generation),
+            )
         except Exception:
             self.auto_cm_is_pressing = False
             try:
                 keyboard.press_and_release(key_target)
             except Exception:
                 pass
-            self._schedule_next_countermeasure_shot()
+            self._schedule_next_countermeasure_shot(wave_generation)
 
-    def _schedule_next_countermeasure_shot(self):
+    def _schedule_next_countermeasure_shot(self, wave_generation=None):
+        if wave_generation is None:
+            wave_generation = int(getattr(self, "auto_cm_wave_generation", 0) or 0)
+        if wave_generation != getattr(self, "auto_cm_wave_generation", 0):
+            return
         if getattr(self, "auto_cm_wave_shots_remaining", 0) <= 0:
             return
         self.auto_cm_wave_shots_remaining -= 1
         gap_ms = max(0, int(globals().get("AUTO_CM_WAVE_FIRE_GAP_MS", 100)))
-        QTimer.singleShot(gap_ms, self._press_countermeasure_once)
+        self.auto_cm_followup_pending = True
+        QTimer.singleShot(
+            gap_ms,
+            lambda generation=wave_generation: self._press_countermeasure_once(generation),
+        )
 
-    def _release_countermeasure(self):
+    def _release_countermeasure(self, wave_generation=None):
+        if wave_generation is None:
+            wave_generation = int(getattr(self, "auto_cm_wave_generation", 0) or 0)
         self.auto_cm_is_pressing = False
         if HAS_KEYBOARD:
             key_target = resolve_cm_scancode(AUTO_CM_KEY)
@@ -4833,7 +4875,10 @@ class ESPOverlay(QOpenGLWidget):
                 keyboard.release(key_target)
             except Exception:
                 pass
-        self._schedule_next_countermeasure_shot()
+        if wave_generation != getattr(self, "auto_cm_wave_generation", 0):
+            self.auto_cm_wave_shots_remaining = 0
+            return
+        self._schedule_next_countermeasure_shot(wave_generation)
 
     def _get_saclos_shooter_barrel(
         self,
@@ -5859,7 +5904,7 @@ class ESPOverlay(QOpenGLWidget):
                 if hasattr(self, "missile_scanner"): self.missile_scanner.clear_cache()
                 if hasattr(self, "_data_pump") and self._data_pump: self._data_pump.clear_missile_cache()
                 self.auto_cm_controller.reset()
-                self.auto_cm_wave_shots_remaining = 0
+                self._cancel_pending_countermeasure_wave()
             elif my_unit and not self.last_my_unit:
                 self.last_my_unit = my_unit
 
@@ -9875,6 +9920,7 @@ class ESPOverlay(QOpenGLWidget):
                             )
                             rel_pos = tuple(smooth_pos[i] - my_pos[i] for i in range(3))
                             cpa_sample_t = float(tr.get('raw_sample_t', curr_t) or curr_t)
+                            relative_sample_added = False
                             if is_new_missile_scan:
                                 last_rel_sample_t = tr.get('auto_cm_rel_sample_t')
                                 if last_rel_sample_t is None or cpa_sample_t > float(last_rel_sample_t) + 1e-6:
@@ -9885,6 +9931,7 @@ class ESPOverlay(QOpenGLWidget):
                                     rel_samples.append((cpa_sample_t, relative_sample_pos))
                                     tr['auto_cm_rel_samples'] = rel_samples[-3:]
                                     tr['auto_cm_rel_sample_t'] = cpa_sample_t
+                                    relative_sample_added = True
 
                             missile_world_vel = tr.get('raw_vel', vel)
                             rel_vel = tuple(missile_world_vel[i] - my_vel[i] for i in range(3))
@@ -9922,6 +9969,97 @@ class ESPOverlay(QOpenGLWidget):
                                         and (has_guidance or is_saclos)
                                         and cpa_miss_distance <= MISSILE_NO_ID_CPA_MAX_MISS_DISTANCE_M
                                     )
+
+                            # A seeker can keep reporting an exact lock after its missile
+                            # has already flown past. Confirm that pass from fresh relative
+                            # positions, then suppress Auto CM while keeping the marker and
+                            # track alive. Re-arm only if a later fresh sample predicts a
+                            # close approach while the missile is closing again.
+                            rel_sample_ranges = [
+                                math.sqrt(sum(component * component for component in sample_pos))
+                                for _, sample_pos in rel_samples
+                            ]
+                            pass_by_opening_speed = None
+                            pass_by_range_growth = None
+                            pass_by_cpa_time = None
+                            pass_by_cpa_miss_distance = None
+                            pass_by_candidate = False
+                            pass_by_rearm_candidate = False
+                            if (
+                                relative_sample_added
+                                and AUTO_CM_PASS_BY_ENABLED
+                                and len(rel_samples) >= 3
+                                and tr.get('auto_cm_cpa_velocity_source') == 'relative_position_delta'
+                                and rel_speed_sq > 25.0
+                            ):
+                                measured_rel_pos = rel_samples[-1][1]
+                                measured_range = rel_sample_ranges[-1]
+                                measured_rel_dot = sum(
+                                    measured_rel_pos[i] * rel_vel[i] for i in range(3)
+                                )
+                                pass_by_opening_speed = measured_rel_dot / max(measured_range, 1e-6)
+                                pass_by_cpa_time = -measured_rel_dot / rel_speed_sq
+                                pass_by_range_growth = measured_range - min(rel_sample_ranges[:-1])
+                                pass_by_monotonic_opening = bool(
+                                    rel_sample_ranges[-1] > rel_sample_ranges[-2]
+                                    and rel_sample_ranges[-2] > rel_sample_ranges[-3]
+                                )
+                                pass_by_candidate = bool(
+                                    is_exact_locked_me
+                                    and tracking_active
+                                    and pass_by_monotonic_opening
+                                    and pass_by_range_growth >= AUTO_CM_PASS_BY_MIN_RANGE_GROWTH_M
+                                    and pass_by_opening_speed >= AUTO_CM_PASS_BY_MIN_OPENING_SPEED_MPS
+                                    and pass_by_cpa_time <= 0.0
+                                )
+                                pass_by_cpa_miss_distance = 999999.0
+                                if 0.0 < pass_by_cpa_time <= AUTO_CM_PASS_BY_REARM_HORIZON_S:
+                                    pass_by_closest = tuple(
+                                        measured_rel_pos[i] + rel_vel[i] * pass_by_cpa_time
+                                        for i in range(3)
+                                    )
+                                    pass_by_cpa_miss_distance = math.sqrt(
+                                        sum(component * component for component in pass_by_closest)
+                                    )
+                                pass_by_rearm_candidate = bool(
+                                    is_exact_locked_me
+                                    and tracking_active
+                                    and pass_by_opening_speed <= -AUTO_CM_PASS_BY_REARM_MIN_CLOSING_SPEED_MPS
+                                    and 0.0 < pass_by_cpa_time <= AUTO_CM_PASS_BY_REARM_HORIZON_S
+                                    and pass_by_cpa_miss_distance <= AUTO_CM_PASS_BY_REARM_CPA_MAX_MISS_M
+                                )
+
+                            if relative_sample_added:
+                                if not AUTO_CM_PASS_BY_ENABLED:
+                                    tr['auto_cm_passed_by'] = False
+                                    tr['auto_cm_pass_confirm_scans'] = 0
+                                    tr['auto_cm_pass_rearm_scans'] = 0
+                                    tr['auto_cm_pass_suppression_reason'] = ''
+                                elif tr.get('auto_cm_passed_by', False):
+                                    rearm_scans = (
+                                        int(tr.get('auto_cm_pass_rearm_scans', 0) or 0) + 1
+                                        if pass_by_rearm_candidate else 0
+                                    )
+                                    tr['auto_cm_pass_rearm_scans'] = rearm_scans
+                                    if rearm_scans >= max(1, int(AUTO_CM_PASS_BY_REARM_CONFIRM_SCANS)):
+                                        tr['auto_cm_passed_by'] = False
+                                        tr['auto_cm_pass_confirm_scans'] = 0
+                                        tr['auto_cm_pass_suppression_reason'] = ''
+                                else:
+                                    confirm_scans = (
+                                        int(tr.get('auto_cm_pass_confirm_scans', 0) or 0) + 1
+                                        if pass_by_candidate else 0
+                                    )
+                                    tr['auto_cm_pass_confirm_scans'] = confirm_scans
+                                    tr['auto_cm_pass_rearm_scans'] = 0
+                                    if confirm_scans >= max(1, int(AUTO_CM_PASS_BY_CONFIRM_SCANS)):
+                                        tr['auto_cm_passed_by'] = True
+                                        tr['auto_cm_pass_suppression_reason'] = 'confirmed_passed_closest_approach'
+
+                            tr['auto_cm_pass_opening_speed'] = pass_by_opening_speed
+                            tr['auto_cm_pass_range_growth'] = pass_by_range_growth
+                            tr['auto_cm_pass_cpa_time'] = pass_by_cpa_time
+                            tr['auto_cm_pass_cpa_miss_distance'] = pass_by_cpa_miss_distance
 
                             if is_new_missile_scan:
                                 last_cpa_sample_t = tr.get('auto_cm_cpa_sample_t')
@@ -10071,6 +10209,22 @@ class ESPOverlay(QOpenGLWidget):
                                 "is_unknown_guided_heading_me": is_unknown_guided_heading_me,
                                 "auto_cm_target_suppressed": bool(tr.get('auto_cm_target_suppressed', False)),
                                 "auto_cm_target_suppression_reason": str(tr.get('auto_cm_target_suppression_reason', '')),
+                                "auto_cm_passed_by": bool(tr.get('auto_cm_passed_by', False)),
+                                "auto_cm_pass_suppression_reason": str(tr.get('auto_cm_pass_suppression_reason', '')),
+                                "auto_cm_pass_confirm_scans": int(tr.get('auto_cm_pass_confirm_scans', 0) or 0),
+                                "auto_cm_pass_rearm_scans": int(tr.get('auto_cm_pass_rearm_scans', 0) or 0),
+                                "auto_cm_pass_opening_speed_mps": (
+                                    round(float(tr['auto_cm_pass_opening_speed']), 1)
+                                    if tr.get('auto_cm_pass_opening_speed') is not None else None
+                                ),
+                                "auto_cm_pass_range_growth_m": (
+                                    round(float(tr['auto_cm_pass_range_growth']), 1)
+                                    if tr.get('auto_cm_pass_range_growth') is not None else None
+                                ),
+                                "auto_cm_pass_cpa_time_s": (
+                                    round(float(tr['auto_cm_pass_cpa_time']), 2)
+                                    if tr.get('auto_cm_pass_cpa_time') is not None else None
+                                ),
                                 "auto_cm_no_target_id": no_target_id,
                                 "no_target_cpa_confirmed": bool(tr.get('auto_cm_cpa_confirmed', False)),
                                 "no_target_cpa_time_s": round(cpa_time, 2) if cpa_time < 999.0 else None,
@@ -10095,6 +10249,7 @@ class ESPOverlay(QOpenGLWidget):
                                 targeted_other=bool(tr_inc.get('auto_cm_targeted_other', False)),
                                 no_target_id=bool(tr_inc.get('auto_cm_no_target_id', False)),
                                 cpa_confirmed=bool(tr_inc.get('auto_cm_cpa_confirmed', False)),
+                                passed_by=bool(tr_inc.get('auto_cm_passed_by', False)),
                             )
                             for m_inc, _, d_inc, tti_inc, tr_inc, inc_guided, inc_exact_locked in incoming
                         ]
@@ -10107,6 +10262,8 @@ class ESPOverlay(QOpenGLWidget):
                             fire_countermeasure=self._trigger_countermeasure,
                             watched_missiles=[entry[0] for entry in active_missile_entries],
                         )
+                        if auto_cm_highest_stage == 0:
+                            self._cancel_pending_countermeasure_wave()
 
                         # Draw missile markers (on-screen and offscreen edge indicators)
                         painter.setFont(QFont("Arial", 10, QFont.Bold))
@@ -10584,9 +10741,11 @@ class ESPOverlay(QOpenGLWidget):
                         else:
                             self.missile_warning_active = False
                             self.auto_cm_controller.clear_active(curr_t)
+                            self._cancel_pending_countermeasure_wave()
                     else:
                         self.missile_warning_active = False
                         self.auto_cm_controller.clear_active(curr_t)
+                        self._cancel_pending_countermeasure_wave()
 
                     # 🚀 Publish Real-Time Missile Telemetry to IPC Bridge (/dev/shm) & Flight Logger
                     overlay_decisions_out = []
@@ -10686,6 +10845,7 @@ class ESPOverlay(QOpenGLWidget):
                     self._data_pump.submit_overlay_decisions([])
                 self.missile_warning_active = False
                 self.auto_cm_controller.clear_active(curr_t)
+                self._cancel_pending_countermeasure_wave()
 
             if hasattr(self, 'profiler'):
                 self.profiler.mark("missiles")

@@ -9,6 +9,17 @@ AUTO_CM_KEY = "num+"
 AUTO_CM_HOLD_MS = 55
 AUTO_CM_WAVE_FIRE_GAP_MS = 125
 
+# Stop spending countermeasures after a locked missile has passed its closest
+# approach. The overlay confirms this from fresh relative-position samples.
+AUTO_CM_PASS_BY_ENABLED = True
+AUTO_CM_PASS_BY_CONFIRM_SCANS = 2
+AUTO_CM_PASS_BY_MIN_OPENING_SPEED_MPS = 50.0
+AUTO_CM_PASS_BY_MIN_RANGE_GROWTH_M = 40.0
+AUTO_CM_PASS_BY_REARM_CONFIRM_SCANS = 2
+AUTO_CM_PASS_BY_REARM_MIN_CLOSING_SPEED_MPS = 50.0
+AUTO_CM_PASS_BY_REARM_CPA_MAX_MISS_M = 150.0
+AUTO_CM_PASS_BY_REARM_HORIZON_S = 6.0
+
 # Stage 1: early warning / long range.
 AUTO_CM_STAGE1_ENABLED = True
 AUTO_CM_STAGE1_MAX_RANGE = 4000.0
@@ -92,6 +103,7 @@ class AutoCMThreat:
     targeted_other: bool = False
     no_target_id: bool = False
     cpa_confirmed: bool = False
+    passed_by: bool = False
 
 
 def _auto_cm_missile_key(missile):
@@ -146,6 +158,8 @@ class AutoCMController:
             for threat in threats:
                 missile = threat.missile
                 if getattr(missile, "tracking", 0) == 0:
+                    continue
+                if threat.passed_by:
                     continue
                 if threat.targeted_other:
                     continue
@@ -222,6 +236,7 @@ class AutoCMController:
                 still_tracking = any(
                     _auto_cm_missile_key(threat.missile) in self.wave_target_ids
                     and getattr(threat.missile, "tracking", 0) != 0
+                    and not threat.passed_by
                     and not threat.targeted_other
                     and (not threat.no_target_id or threat.cpa_confirmed)
                     and (threat.guided or threat.exact_locked)

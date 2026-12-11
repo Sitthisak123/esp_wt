@@ -287,8 +287,8 @@ class SamFlightLogger:
                 "",
                 "## Accepted Missiles & Overlay Decisions",
                 "",
-                "| Ptr | Name | Profile | Speed | Track | TargetID | Threat | SAM | SACLOS | HasGuid | Aiming | AutoCM |",
-                "|---|---|---|---|---|---|---|---|---|---|---|---|",
+                "| Ptr | Name | Profile | Speed | Track | TargetID | Threat | Passed | Pass Reason | SAM | SACLOS | HasGuid | Aiming | AutoCM |",
+                "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
             ])
             all_ptrs = list(dict.fromkeys(list(accepted_by_ptr.keys()) + list(decisions_by_ptr.keys())))
             for p_key in all_ptrs[:60]:
@@ -297,7 +297,8 @@ class SamFlightLogger:
                 lines.append(
                     f"| `{p_key}` | `{d.get('name') or m.get('name') or ''}` | {m.get('profile', d.get('profile', ''))} | "
                     f"{d.get('speed', m.get('speed', 0.0)):.1f} | {m.get('tracking', '-')} | {d.get('target_id', m.get('target_id', '-'))} | "
-                    f"{d.get('threat_to_me', '-')} | {d.get('is_sam', '-')} | {d.get('is_saclos', '-')} | "
+                    f"{d.get('threat_to_me', '-')} | {d.get('auto_cm_passed_by', '-')} | "
+                    f"{d.get('auto_cm_pass_suppression_reason', '')} | {d.get('is_sam', '-')} | {d.get('is_saclos', '-')} | "
                     f"{d.get('has_guidance', '-')} | {d.get('shooter_aiming_me', '-')} | {d.get('auto_cm_stage', '-')} |"
                 )
 
