@@ -388,6 +388,11 @@ MISSILE_ALERT_ONLY_GUIDED       = True          # แจ้งเตือนภ
 MISSILE_ESP_ONLY_GUIDED         = False         # กรองการแสดงผลบนจอ: True = แสดงเฉพาะขีปนาวุธนำวิถี (ซ่อนจรวด unguided ทั่วไป)
 ENABLE_SACLOS_SHOOTER_AIM_CHECK = True          # SACLOS/SAM: ใช้มุมลำกล้อง/แท่นยิงผู้ยิงเช็คว่ากำลังเล็งมาที่เราหรือไม่
 SACLOS_SHOOTER_AIM_THRESHOLD_DEG = 15.0         # กรวยมุมเล็ง (องศา) ของผู้ยิงที่ถือว่าเล็งเรา (~12-15° เผื่อ Lead ดักหน้าเครื่องบินไว)
+MISSILE_NO_ID_CPA_HORIZON_S = 6.0                # Horizon for targetless missile closest-approach prediction
+MISSILE_NO_ID_CPA_MAX_MISS_DISTANCE_M = 150.0    # Predicted closest approach must be within this margin
+MISSILE_NO_ID_CPA_CONFIRM_SCANS = 2              # Require consecutive fresh scans before Auto CM eligibility
+MISSILE_NO_ID_CPA_RELEASE_SCANS = 2              # Hysteresis before releasing a confirmed targetless threat
+MISSILE_TARGET_SWITCH_CONFIRM_SCANS = 2          # Ignore a previously locked missile after confirmed target loss
 
 # แมพ scancode บน Linux เพื่อป้องกันบั๊กของไลบรารี keyboard ที่สลับ Left/Right Alt หรือไม่รู้จัก Numpad
 LINUX_KEY_SCANCODES = {
@@ -9815,7 +9820,42 @@ class ESPOverlay(QOpenGLWidget):
                                 (m.is_tracking or m.is_locked or m_trk == 1)
                             )
                             is_guided_to_other = has_real_other_target
+                            target_id_value = int(getattr(m, 'target_id', 0) or 0)
+                            tracking_active = bool(
+                                m_trk not in (0, 255)
+                                and (m.is_tracking or m.is_locked or m_trk == 1)
+                            )
+                            if is_new_missile_scan:
+                                if is_exact_locked_me:
+                                    # A confirmed reacquisition on us resumes Auto CM evaluation.
+                                    tr['auto_cm_was_locked_me'] = True
+                                    tr['auto_cm_target_suppressed'] = False
+                                    tr['auto_cm_target_loss_scans'] = 0
+                                    tr['auto_cm_target_suppression_reason'] = ''
+                                elif has_real_other_target:
+                                    tr['auto_cm_target_suppressed'] = True
+                                    tr['auto_cm_target_loss_scans'] = 0
+                                    tr['auto_cm_target_suppression_reason'] = 'other_target_id'
+                                elif (
+                                    tr.get('auto_cm_was_locked_me')
+                                    and target_id_value != my_unit_id
+                                    and tracking_active
+                                ):
+                                    # A lock that changes to an unknown/sentinel target is
+                                    # treated as a diversion after consecutive fresh scans.
+                                    loss_scans = int(tr.get('auto_cm_target_loss_scans', 0) or 0) + 1
+                                    tr['auto_cm_target_loss_scans'] = loss_scans
+                                    if loss_scans >= MISSILE_TARGET_SWITCH_CONFIRM_SCANS:
+                                        tr['auto_cm_target_suppressed'] = True
+                                        tr['auto_cm_target_suppression_reason'] = 'target_id_lost_after_lock'
+                                elif target_id_value == my_unit_id:
+                                    tr['auto_cm_target_loss_scans'] = 0
 
+                            # Suppressed missiles remain in active_missile_entries and keep
+                            # rendering; only Auto CM eligibility is paused until reacquisition.
+                            tr['auto_cm_targeted_other'] = bool(
+                                has_real_other_target or tr.get('auto_cm_target_suppressed', False)
+                            )
                             # 3) SAM / SACLOS / Laser Beam-Riding / Command Guidance (เช่น MIM-146 ADATS, Roland, VT-1, Pantsir, Tunguska, Tor)
                             # ขีปนาวุธเหล่านี้ไม่มี Seeker Head ล็อก Unit ID แยกรายตัว (target_id มักเป็น 65280/0xFF00 หรือ 0)
                             is_sam_wep = _is_sam_weapon_name(m.name)
@@ -9825,6 +9865,87 @@ class ESPOverlay(QOpenGLWidget):
                                 (m_trk != 0 and m_trk != 255 and (m.is_tracking or m.is_locked or m_trk == 1 or (is_sam_wep and m.guidance_ptr and is_valid_ptr(m.guidance_ptr))))
                                 or (is_sam_wep and is_saclos and m_trk == 255 and m.guidance_ptr and is_valid_ptr(m.guidance_ptr))
                                 or (m.guidance_ptr and is_valid_ptr(m.guidance_ptr) and (m.is_tracking or m.is_locked))
+                            )
+
+                            # Targetless guided missiles use relative-motion CPA, confirmed
+                            # over fresh scanner samples, instead of a single-frame heading test.
+                            no_target_id = bool(
+                                (my_unit_id <= 0 or target_id_value != my_unit_id)
+                                and not has_real_other_target
+                            )
+                            rel_pos = tuple(smooth_pos[i] - my_pos[i] for i in range(3))
+                            cpa_sample_t = float(tr.get('raw_sample_t', curr_t) or curr_t)
+                            if is_new_missile_scan:
+                                last_rel_sample_t = tr.get('auto_cm_rel_sample_t')
+                                if last_rel_sample_t is None or cpa_sample_t > float(last_rel_sample_t) + 1e-6:
+                                    rel_samples = list(tr.get('auto_cm_rel_samples', []))
+                                    relative_sample_pos = tuple(
+                                        m.pos[i] - my_pos[i] for i in range(3)
+                                    )
+                                    rel_samples.append((cpa_sample_t, relative_sample_pos))
+                                    tr['auto_cm_rel_samples'] = rel_samples[-3:]
+                                    tr['auto_cm_rel_sample_t'] = cpa_sample_t
+
+                            missile_world_vel = tr.get('raw_vel', vel)
+                            rel_vel = tuple(missile_world_vel[i] - my_vel[i] for i in range(3))
+                            tr['auto_cm_cpa_velocity_source'] = 'memory_velocity_fallback'
+                            rel_samples = tr.get('auto_cm_rel_samples', [])
+                            if len(rel_samples) >= 2:
+                                sample_dt = rel_samples[-1][0] - rel_samples[0][0]
+                                if 0.02 <= sample_dt <= 0.75:
+                                    measured_rel_vel = tuple(
+                                        (rel_samples[-1][1][i] - rel_samples[0][1][i]) / sample_dt
+                                        for i in range(3)
+                                    )
+                                    measured_rel_speed = math.sqrt(sum(v * v for v in measured_rel_vel))
+                                    if (
+                                        measured_rel_speed <= 5000.0
+                                        and all(math.isfinite(v) for v in measured_rel_vel)
+                                    ):
+                                        rel_vel = measured_rel_vel
+                                        tr['auto_cm_cpa_velocity_source'] = 'relative_position_delta'
+                            rel_speed_sq = sum(component * component for component in rel_vel)
+                            rel_pos_dot_vel = sum(rel_pos[i] * rel_vel[i] for i in range(3))
+                            cpa_time = 999.0
+                            cpa_miss_distance = 999999.0
+                            cpa_candidate = False
+                            if rel_speed_sq > 25.0:
+                                cpa_time = -rel_pos_dot_vel / rel_speed_sq
+                                if 0.0 < cpa_time <= MISSILE_NO_ID_CPA_HORIZON_S:
+                                    closest = tuple(
+                                        rel_pos[i] + rel_vel[i] * cpa_time for i in range(3)
+                                    )
+                                    cpa_miss_distance = math.sqrt(sum(v * v for v in closest))
+                                    cpa_candidate = bool(
+                                        no_target_id
+                                        and not tr.get('auto_cm_targeted_other', False)
+                                        and (has_guidance or is_saclos)
+                                        and cpa_miss_distance <= MISSILE_NO_ID_CPA_MAX_MISS_DISTANCE_M
+                                    )
+
+                            if is_new_missile_scan:
+                                last_cpa_sample_t = tr.get('auto_cm_cpa_sample_t')
+                                if last_cpa_sample_t is None or cpa_sample_t > float(last_cpa_sample_t) + 1e-6:
+                                    tr['auto_cm_cpa_sample_t'] = cpa_sample_t
+                                    if cpa_candidate:
+                                        tr['auto_cm_cpa_hits'] = int(tr.get('auto_cm_cpa_hits', 0) or 0) + 1
+                                        tr['auto_cm_cpa_misses'] = 0
+                                        if tr['auto_cm_cpa_hits'] >= MISSILE_NO_ID_CPA_CONFIRM_SCANS:
+                                            tr['auto_cm_cpa_confirmed'] = True
+                                    else:
+                                        tr['auto_cm_cpa_misses'] = int(tr.get('auto_cm_cpa_misses', 0) or 0) + 1
+                                        tr['auto_cm_cpa_hits'] = 0
+                                        if tr['auto_cm_cpa_misses'] >= MISSILE_NO_ID_CPA_RELEASE_SCANS:
+                                            tr['auto_cm_cpa_confirmed'] = False
+
+                            tr['auto_cm_no_target_id'] = no_target_id
+                            tr['auto_cm_cpa_time'] = cpa_time
+                            tr['auto_cm_cpa_miss_distance'] = cpa_miss_distance
+                            is_no_id_cpa_threat = bool(
+                                no_target_id
+                                and not tr.get('auto_cm_targeted_other', False)
+                                and tr.get('auto_cm_cpa_confirmed', False)
+                                and (has_guidance or is_saclos)
                             )
                             shooter_barrel = None
                             if ENABLE_SACLOS_SHOOTER_AIM_CHECK and has_guidance and (not is_guided_to_other) and (not is_exact_locked_me) and is_saclos:
@@ -9856,12 +9977,15 @@ class ESPOverlay(QOpenGLWidget):
                                 is_sam_wep and not is_guided_to_other and is_heading_to_me
                                 and speed > 50.0 and closing_speed > 50.0 and cos_angle > 0.85
                                 and (m_trk != 0 or dist < 4000.0)
+                                and (not no_target_id or is_no_id_cpa_threat)
                             )
                             if is_sam_midcourse_me and (has_guidance or is_saclos):
                                 is_sam_guided_me = True
                             tr['shooter_aiming_me'] = shooter_aiming_me
 
                             is_guided_to_me = bool(is_exact_locked_me or is_sam_guided_me)
+                            if is_no_id_cpa_threat:
+                                is_guided_to_me = True
                             # Some ground-launched guided weapons expose a live guidance
                             # struct and lock state but use an unrecognized launcher name
                             # and no target ID. Treat a confirmed lock heading toward us as
@@ -9870,6 +9994,7 @@ class ESPOverlay(QOpenGLWidget):
                                 has_guidance and m.guidance_ptr and is_valid_ptr(m.guidance_ptr)
                                 and (m.is_tracking or m.is_locked)
                                 and not is_guided_to_other and is_heading_to_me
+                                and (not no_target_id or is_no_id_cpa_threat)
                             )
                             if is_unknown_guided_heading_me:
                                 is_guided_to_me = True
@@ -9883,6 +10008,8 @@ class ESPOverlay(QOpenGLWidget):
                                 threat_to_me = True
                             elif is_unknown_guided_heading_me:
                                 threat_to_me = True
+                            elif is_no_id_cpa_threat:
+                                threat_to_me = True
                             elif not MISSILE_ALERT_ONLY_GUIDED and is_heading_to_me:
                                 if (
                                     not is_guided_to_other
@@ -9891,8 +10018,19 @@ class ESPOverlay(QOpenGLWidget):
                                 ):
                                     threat_to_me = True
 
+                            # Explicit target diversion suppresses warning/Auto CM while the
+                            # marker remains visible. Targetless guidance needs confirmed CPA.
+                            if tr.get('auto_cm_targeted_other', False):
+                                threat_to_me = False
+                            elif no_target_id and not is_no_id_cpa_threat and not shooter_aiming_me:
+                                threat_to_me = False
+
                             if threat_to_me:
-                                incoming.append((m, smooth_pos, dist, time_to_impact, tr, is_guided_to_me, is_exact_locked_me))
+                                incoming_tti = (
+                                    cpa_time if is_no_id_cpa_threat and cpa_time < 999.0
+                                    else time_to_impact
+                                )
+                                incoming.append((m, smooth_pos, dist, incoming_tti, tr, is_guided_to_me, is_exact_locked_me))
                             elif (
                                 not is_guided_to_other
                                 and dist <= 3500.0
@@ -9927,9 +10065,17 @@ class ESPOverlay(QOpenGLWidget):
                                 "is_saclos": is_saclos,
                                 "has_guidance": has_guidance,
                                 "is_exact_locked_me": is_exact_locked_me,
+                                "is_guided_to_other": is_guided_to_other,
                                 "is_sam_guided_me": is_sam_guided_me,
                                 "is_sam_midcourse_me": is_sam_midcourse_me,
                                 "is_unknown_guided_heading_me": is_unknown_guided_heading_me,
+                                "auto_cm_target_suppressed": bool(tr.get('auto_cm_target_suppressed', False)),
+                                "auto_cm_target_suppression_reason": str(tr.get('auto_cm_target_suppression_reason', '')),
+                                "auto_cm_no_target_id": no_target_id,
+                                "no_target_cpa_confirmed": bool(tr.get('auto_cm_cpa_confirmed', False)),
+                                "no_target_cpa_time_s": round(cpa_time, 2) if cpa_time < 999.0 else None,
+                                "no_target_cpa_miss_distance_m": round(cpa_miss_distance, 1) if cpa_miss_distance < 999999.0 else None,
+                                "no_target_cpa_velocity_source": str(tr.get('auto_cm_cpa_velocity_source', '')),
                                 "shooter_aiming_me": shooter_aiming_me,
                                 "threat_to_me": threat_to_me,
                             }
@@ -9946,8 +10092,11 @@ class ESPOverlay(QOpenGLWidget):
                                 time_to_impact=tti_inc,
                                 guided=inc_guided,
                                 exact_locked=inc_exact_locked,
+                                targeted_other=bool(tr_inc.get('auto_cm_targeted_other', False)),
+                                no_target_id=bool(tr_inc.get('auto_cm_no_target_id', False)),
+                                cpa_confirmed=bool(tr_inc.get('auto_cm_cpa_confirmed', False)),
                             )
-                            for m_inc, _, d_inc, tti_inc, _, inc_guided, inc_exact_locked in incoming
+                            for m_inc, _, d_inc, tti_inc, tr_inc, inc_guided, inc_exact_locked in incoming
                         ]
                         auto_cm_highest_stage = self.auto_cm_controller.update(
                             auto_cm_threats,
@@ -9956,6 +10105,7 @@ class ESPOverlay(QOpenGLWidget):
                                 incoming and my_can_auto_cm and ENABLE_AUTO_COUNTERMEASURE
                             ),
                             fire_countermeasure=self._trigger_countermeasure,
+                            watched_missiles=[entry[0] for entry in active_missile_entries],
                         )
 
                         # Draw missile markers (on-screen and offscreen edge indicators)

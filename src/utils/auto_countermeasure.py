@@ -89,6 +89,9 @@ class AutoCMThreat:
     time_to_impact: float
     guided: bool
     exact_locked: bool
+    targeted_other: bool = False
+    no_target_id: bool = False
+    cpa_confirmed: bool = False
 
 
 def _auto_cm_missile_key(missile):
@@ -124,12 +127,18 @@ class AutoCMController:
         if clear_first_seen:
             self.first_seen_by_missile.clear()
 
-    def update(self, threats, now, enabled, fire_countermeasure):
+    def update(self, threats, now, enabled, fire_countermeasure, watched_missiles=None):
         """Update policy and ask the caller to fire when a CM action is due.
 
         `fire_countermeasure(amount)` owns keyboard scheduling and returns whether
-        the requested volley was accepted.
+        the requested volley was accepted. `watched_missiles` keeps first-seen
+        timestamps alive while a missile is temporarily untracked or diverted.
         """
+        watched_keys = (
+            {_auto_cm_missile_key(missile) for missile in watched_missiles}
+            if watched_missiles is not None
+            else None
+        )
         stage_target_ids = {1: set(), 2: set(), 3: set()}
         candidate_stage_ids = {1: set(), 2: set(), 3: set()}
 
@@ -137,6 +146,10 @@ class AutoCMController:
             for threat in threats:
                 missile = threat.missile
                 if getattr(missile, "tracking", 0) == 0:
+                    continue
+                if threat.targeted_other:
+                    continue
+                if threat.no_target_id and not threat.cpa_confirmed:
                     continue
                 if not (threat.guided or threat.exact_locked):
                     continue
@@ -164,11 +177,13 @@ class AutoCMController:
                 if now - first_seen_t >= first_seen_delay:
                     stage_target_ids[stage].add(missile_key)
 
-        # A brief detector miss should not leave stale missile identities eligible.
+        # Retain first-seen time while the missile's ECS track still exists; this
+        # lets a reacquired missile resume immediately instead of restarting delay.
+        retained_keys = watched_keys if watched_keys is not None else current_candidates
         self.first_seen_by_missile = {
             key: seen_t
             for key, seen_t in self.first_seen_by_missile.items()
-            if key in current_candidates
+            if key in retained_keys
         }
 
         highest_stage = max(
@@ -177,9 +192,10 @@ class AutoCMController:
         )
 
         if highest_stage == 0:
-            # Keep pending timers while a missile is still qualifying, but reset
-            # them when no candidate remains (including explicit disable/reset).
-            self.clear_active(now, clear_first_seen=not current_candidates)
+            # Stop the active wave when no threat qualifies, but preserve first-seen
+            # timers for missiles that remain in the live watch list.
+            has_watched_tracks = bool(watched_keys) if watched_keys is not None else bool(current_candidates)
+            self.clear_active(now, clear_first_seen=not has_watched_tracks)
             return self.active_stage
 
         config = AUTO_CM_STAGE_CONFIG[highest_stage]
@@ -206,6 +222,8 @@ class AutoCMController:
                 still_tracking = any(
                     _auto_cm_missile_key(threat.missile) in self.wave_target_ids
                     and getattr(threat.missile, "tracking", 0) != 0
+                    and not threat.targeted_other
+                    and (not threat.no_target_id or threat.cpa_confirmed)
                     and (threat.guided or threat.exact_locked)
                     for threat in threats
                 )
