@@ -8861,6 +8861,9 @@ class ESPOverlay(QOpenGLWidget):
                 if not line_pts or not center_pts:
                     continue
                 lm_style = lm.get('style', 'main')
+                marker_trace_frame.setdefault("leadmarks", []).append([
+                    int(lm.get("u_ptr", 0) or 0), str(lm_style), center_pts[0], center_pts[1]
+                ])
 
                 if lm_style == 'debug_raw':
                     # 🟠 DEBUG RAW AIR LEAD MARK (Raw-Vel Ground Truth Physics)
@@ -9325,7 +9328,6 @@ class ESPOverlay(QOpenGLWidget):
                         marker_trace_frame["scan_seq"] = int(snap_seq)
                         marker_trace_frame["scan_time"] = float(getattr(snapshot, 'missile_scan_t', 0.0) or 0.0)
                         marker_trace_frame["scan_duration_ms"] = round(float(getattr(snapshot, 'missile_scan_duration_ms', 0.0) or 0.0), 2)
-                        marker_trace_frame["scan_read_stats"] = dict(getattr(snapshot, "missile_read_stats", {}) or {})
                         marker_trace_frame["ecs_full_sweep_active"] = bool(getattr(snapshot, 'ecs_full_sweep_active', False))
                         marker_trace_frame["ecs_full_sweep_cursor"] = int(getattr(snapshot, 'ecs_full_sweep_cursor', 0) or 0)
                         if marker_trace_frame["scan_time"] > 0.0:
@@ -9333,6 +9335,7 @@ class ESPOverlay(QOpenGLWidget):
                         if snap_seq != self.missile_last_scan_seq:
                             is_new_missile_scan = True
                             self.missile_last_scan_seq = snap_seq
+                            marker_trace_frame["scan_read_stats"] = dict(getattr(snapshot, "missile_read_stats", {}) or {})
                     elif curr_t - self.missile_last_scan >= MISSILE_SCAN_INTERVAL_S:
                         self.missile_last_scan = curr_t
                         scan_wall_started = time.time()

@@ -1,16 +1,17 @@
 {
-  "updated_at": "2026-12-01T18:52:59.175203",
+  "updated_at": "2026-12-11T13:20:17.478732",
   "build_fingerprint": {
     "path": "/home/xda-7/MyGames/WarThunder/linux64/aces",
-    "size": 182311440,
-    "mtime_ns": 1796037484000000000
+    "size": 182331920,
+    "mtime_ns": 1796815108000000000,
+    "elf_build_id": "ca75d8e1b73c3036cab98598099dc40e219af254"
   },
   "weapon_source": "text_dna_and_wptr_verified",
   "best_layout_score": 100,
   "source": "scanner_dna_discovery",
   "updated_by_tool": "scanner",
   "confidence": 0.98,
-  "singleton_offset": 183013984,
+  "singleton_offset": 183023552,
   "layout": {
     "layout_name": "layout_verified_2026_11",
     "base_off": 8528,

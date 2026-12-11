@@ -1,32 +1,35 @@
 {
-  "updated_at": "2026-12-01T18:52:58.608859",
-  "source": "scanner_auto_sync",
+  "updated_at": "2026-12-11T13:20:16.105829",
+  "source": "scanner_live_verified",
   "updated_by_tool": "scanner",
-  "confidence": 0.85,
+  "confidence": 0.95,
   "notes": "Verified unit status offsets; player_info_identity_candidate_off is a runtime candidate inside PlayerInfo, not a verified MemberId",
   "build_fingerprint": {
     "path": "/home/xda-7/MyGames/WarThunder/linux64/aces",
-    "size": 182311440,
-    "mtime_ns": 1796037484000000000
+    "size": 182331920,
+    "mtime_ns": 1796815108000000000,
+    "elf_build_id": "ca75d8e1b73c3036cab98598099dc40e219af254"
   },
   "offsets": {
     "invul_timer_off": 3256,
     "invulnerable_off": 3720,
     "player_info_off": 3984,
-    "player_info_identity_candidate_off": 176,
     "unit_state_off": 3976,
     "unit_team_off": 4104,
     "unit_info_off": 4120,
-    "unit_type_off": 128
+    "unit_dm_off": 4240,
+    "unit_type_off": 128,
+    "player_info_identity_candidate_off": 176
   },
   "offsets_hex": {
     "invul_timer_off": "0xcb8",
     "invulnerable_off": "0xe88",
     "player_info_off": "0xf90",
-    "player_info_identity_candidate_off": "0xb0",
     "unit_state_off": "0xf88",
     "unit_team_off": "0x1008",
     "unit_info_off": "0x1018",
-    "unit_type_off": "0x80"
+    "unit_dm_off": "0x1090",
+    "unit_type_off": "0x80",
+    "player_info_identity_candidate_off": "0xb0"
   }
 }

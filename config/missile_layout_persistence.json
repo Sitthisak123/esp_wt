@@ -1,13 +1,13 @@
 {
-  "updated_at": "2026-12-04T18:27:19.772116",
+  "updated_at": "2026-12-11T13:20:17.168003",
   "source": "scanner_dna_discovery",
   "updated_by_tool": "scanner",
   "confidence": 0.95,
   "build_fingerprint": {
     "path": "/home/xda-7/MyGames/WarThunder/linux64/aces",
-    "size": 182311440,
-    "mtime_ns": 1796340332000000000,
-    "elf_build_id": "335c83417bfb33a3937e3c4455578e1f3c168fc1"
+    "size": 182331920,
+    "mtime_ns": 1796815108000000000,
+    "elf_build_id": "ca75d8e1b73c3036cab98598099dc40e219af254"
   },
   "offsets": {
     "phase_off": 1256,
