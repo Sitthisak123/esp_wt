@@ -360,6 +360,8 @@ class MissileScanner:
         self._entity_id_cache_time = {}
         self._phase_invalid_motion_cache = {}
         self._detonation_motion_cache = {}
+        self._scan_terminal_entities = {}
+        self.last_terminal_entities = {}
         self.last_scan_read_stats = {}
         self._scan_read_stats = None
         self._active_entries = {}  # sl -> last_seen_t (auto-decay after 120s)
@@ -384,6 +386,8 @@ class MissileScanner:
         self._entity_id_cache_time.clear()
         self._phase_invalid_motion_cache.clear()
         self._detonation_motion_cache.clear()
+        self._scan_terminal_entities.clear()
+        self.last_terminal_entities.clear()
         self.last_scan_read_stats = {}
         self._scan_read_stats = None
         self._active_entries.clear()
@@ -410,7 +414,7 @@ class MissileScanner:
         self._last_proj_cnt = 0
         self._last_proj_cap = 0
 
-    def _invalidate_entity_pointer(self, ptr):
+    def _invalidate_entity_pointer(self, ptr, preserve_detonation=False):
         """Drop state tied to an ECS address before it is reused for another entity."""
         for key in tuple(self._entity_name_cache):
             if key == ptr or (isinstance(key, tuple) and key and key[0] == ptr):
@@ -418,9 +422,10 @@ class MissileScanner:
         self._entity_id_cache.pop(ptr, None)
         self._entity_id_cache_time.pop(ptr, None)
         self._phase_invalid_motion_cache.pop(ptr, None)
-        self._detonation_motion_cache.pop(ptr, None)
+        if not preserve_detonation:
+            self._detonation_motion_cache.pop(ptr, None)
 
-    def _observe_detonation_flag(self, ptr, pos, speed, flag_raw):
+    def _observe_detonation_flag(self, ptr, pos, speed, flag_raw, entity_id=0):
         """Confirm an impact flag only after independent samples show the projectile stopped."""
         if not flag_raw:
             self._detonation_motion_cache.pop(ptr, None)
@@ -428,9 +433,19 @@ class MissileScanner:
 
         now = time.monotonic()
         prev = self._detonation_motion_cache.get(ptr)
+        if (
+            prev
+            and entity_id
+            and prev.get("entity_id")
+            and int(prev["entity_id"]) != int(entity_id)
+        ):
+            # ECS may reuse an address; do not combine stationary samples from two entities.
+            prev = None
+            self._detonation_motion_cache.pop(ptr, None)
         if not prev:
             self._detonation_motion_cache[ptr] = {
                 "pos": tuple(pos), "t": now, "stationary_since": now,
+                "entity_id": int(entity_id or 0),
             }
             return False
 
@@ -442,6 +457,7 @@ class MissileScanner:
         if dt > DETONATION_SAMPLE_MAX_DT_S:
             self._detonation_motion_cache[ptr] = {
                 "pos": tuple(pos), "t": now, "stationary_since": now,
+                "entity_id": int(entity_id or 0),
             }
             return False
 
@@ -458,6 +474,7 @@ class MissileScanner:
 
         self._detonation_motion_cache[ptr] = {
             "pos": tuple(pos), "t": now, "stationary_since": stationary_since,
+            "entity_id": int(entity_id or prev.get("entity_id", 0) or 0),
         }
         if len(self._detonation_motion_cache) > 2048:
             cutoff = now - 2.0
@@ -466,6 +483,15 @@ class MissileScanner:
                 if item.get("t", 0.0) >= cutoff
             }
         return confirmed_stopped
+
+    def _record_terminal_entity(self, ptr, eid, reason, source_label):
+        """Expose confirmed terminal states to the overlay so cached markers can be removed."""
+        if source_label not in ("proj_list", "ecs_fast", "ecs_sweep"):
+            return
+        self._scan_terminal_entities[int(ptr)] = {
+            "entity_id": int(eid or 0),
+            "reason": str(reason),
+        }
 
     @staticmethod
     def _ordered_offsets(learned_off, mul_attr, mul_default, candidates):
@@ -680,6 +706,7 @@ class MissileScanner:
             "ecs_storage_read_failures": 0,
             "ecs_storage_short_reads": 0,
         }
+        self._scan_terminal_entities = {}
         
         found_missiles = []
         seen_ptrs = set()
@@ -979,6 +1006,7 @@ class MissileScanner:
 
         self.last_scan_read_stats = dict(self._scan_read_stats)
         self._scan_read_stats = None
+        self.last_terminal_entities = dict(self._scan_terminal_entities)
         return [m for m in found_missiles if m.name != ""]
     
     @staticmethod
@@ -1094,6 +1122,50 @@ class MissileScanner:
                     speed = alt_spd
                     is_ok = True
         if not is_ok:
+            # A stopped missile fails the normal flight-motion filter before the
+            # scanner reaches its regular phase check. Still publish reliable
+            # terminal evidence here so the overlay can clear its cached marker.
+            phase_off = self._learned_phase_off or int(
+                getattr(mul, "OFF_RKT_PHASE", OFF_RKT_PHASE) or OFF_RKT_PHASE
+            )
+            phase_alt_off = int(
+                getattr(mul, "OFF_RKT_PHASE_ALT", OFF_RKT_PHASE_ALT) or OFF_RKT_PHASE_ALT
+            )
+            stopped_phase = (
+                struct.unpack_from("<I", header, phase_off)[0]
+                if len(header) >= phase_off + 4 else 0
+            )
+            stopped_phase_alt = (
+                struct.unpack_from("<I", header, phase_alt_off)[0]
+                if len(header) >= phase_alt_off + 4 else 0
+            )
+            raw_eid = (
+                struct.unpack_from("<I", header, OFF_RKT_ENTITY_ID)[0]
+                if len(header) >= OFF_RKT_ENTITY_ID + 4 else 0
+            )
+            preserve_detonation_sample = False
+            if stopped_phase == 6 or stopped_phase_alt == 6:
+                self._record_terminal_entity(ptr, raw_eid, "phase_terminated", source_label)
+            elif (
+                primary_pos_valid
+                and _is_valid_vec3(vel)
+                and _vlen(vel) < 10.0
+            ):
+                stopped_detonation_flag = (
+                    struct.unpack_from("<I", header, OFF_RKT_DETONATED)[0]
+                    if len(header) >= OFF_RKT_DETONATED + 4 else 0
+                )
+                if stopped_detonation_flag:
+                    detonation_confirmed = self._observe_detonation_flag(
+                        ptr, pos, _vlen(vel), stopped_detonation_flag, entity_id=raw_eid
+                    )
+                    if detonation_confirmed:
+                        self._record_terminal_entity(
+                            ptr, raw_eid, "detonation_confirmed", source_label
+                        )
+                    else:
+                        # Keep the first independent stopped-position sample for the next scan.
+                        preserve_detonation_sample = True
             if reject_log is not None:
                 # Only log motion failures for objects that actually carry a weapon/props name
                 props_cands_dbg = self._ordered_offsets(self._learned_props_off, "OFF_RKT_PROPS", 0x740, PROPS_PTR_CANDIDATES)
@@ -1104,7 +1176,9 @@ class MissileScanner:
                         pos=pos, vel=vel, speed=_vlen(vel) if _is_valid_vec3(vel) else 0.0,
                         props_ptr=w_props, name=w_name, header=header,
                     )
-            self._invalidate_entity_pointer(ptr)
+            self._invalidate_entity_pointer(
+                ptr, preserve_detonation=preserve_detonation_sample
+            )
             return None
 
         # Resolve identity before phase/detonation checks so motion samples from a
@@ -1161,6 +1235,8 @@ class MissileScanner:
                         break
         phase_invalid = phase > 32 and (phase_alt == 0 or phase_alt > 32)
         phase_terminated = phase == 6 or phase_alt == 6
+        if phase_terminated:
+            self._record_terminal_entity(ptr, eid, "phase_terminated", source_label)
         if phase_terminated or phase_invalid:
             # Some projectile classes (including the Type 79 ATGM in the flight
             # logs) have valid weapon props and live kinematics but do not expose
@@ -1242,8 +1318,11 @@ class MissileScanner:
         # This flag overlaps non-terminal state in some projectile classes.
         # Require it to persist while independent position samples show the
         # projectile stopped; phase 6 was already rejected above immediately.
-        detonation_confirmed = self._observe_detonation_flag(ptr, pos, speed, detonated)
+        detonation_confirmed = self._observe_detonation_flag(
+            ptr, pos, speed, detonated, entity_id=eid
+        )
         if detonated and detonation_confirmed:
+            self._record_terminal_entity(ptr, eid, "detonation_confirmed", source_label)
             cached_name = self._entity_name_cache.get((ptr, eid), "")
             self._record_reject(
                 reject_log, ptr, source_label, entry_idx, "detonated_or_impacted",

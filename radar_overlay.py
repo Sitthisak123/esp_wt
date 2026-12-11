@@ -9321,6 +9321,7 @@ class ESPOverlay(QOpenGLWidget):
                 try:
                     # Scan for missiles (retrieved from background worker snapshot, 0ms in paintGL!)
                     is_new_missile_scan = False
+                    terminal_entities = {}
                     if snapshot and snapshot.is_valid and hasattr(snapshot, 'missiles'):
                         result = snapshot.missiles
                         snap_seq = getattr(snapshot, 'missile_scan_seq', -1)
@@ -9332,6 +9333,7 @@ class ESPOverlay(QOpenGLWidget):
                         marker_trace_frame["ecs_full_sweep_cursor"] = int(getattr(snapshot, 'ecs_full_sweep_cursor', 0) or 0)
                         if marker_trace_frame["scan_time"] > 0.0:
                             marker_trace_frame["scan_age_ms"] = round(max(0.0, curr_t - marker_trace_frame["scan_time"]) * 1000.0, 1)
+                        terminal_entities = getattr(snapshot, "missile_terminal_entities", {}) or {}
                         if snap_seq != self.missile_last_scan_seq:
                             is_new_missile_scan = True
                             self.missile_last_scan_seq = snap_seq
@@ -9341,6 +9343,7 @@ class ESPOverlay(QOpenGLWidget):
                         scan_wall_started = time.time()
                         scan_started = time.perf_counter()
                         result = self.missile_scanner.scan(self.scanner, self.base_address)
+                        terminal_entities = getattr(self.missile_scanner, "last_terminal_entities", {}) or {}
                         scan_duration_s = time.perf_counter() - scan_started
                         marker_trace_frame["scan_duration_ms"] = round(scan_duration_s * 1000.0, 2)
                         marker_trace_frame["scan_read_stats"] = dict(getattr(self.missile_scanner, "last_scan_read_stats", {}) or {})
@@ -9368,6 +9371,55 @@ class ESPOverlay(QOpenGLWidget):
                         sample_prediction_s = (
                             sample_age_s if sample_age_s <= MISSILE_EXTRAPOLATION_MAX_S else 0.0
                         )
+                        marker_trace_frame["terminal_entities"] = [
+                            {
+                                "ptr": int(ptr),
+                                "eid": int(event.get("entity_id", 0) or 0),
+                                "reason": str(event.get("reason", "confirmed_terminal_state")),
+                            }
+                            for ptr, event in terminal_entities.items()
+                        ]
+                        # Remove confirmed impact/destruction tracks before processing live
+                        # candidates, bypassing EMA and the normal missed-scan grace period.
+                        for terminal_ptr, event in terminal_entities.items():
+                            terminal_ptr = int(terminal_ptr)
+                            track = self.missile_tracks.get(terminal_ptr)
+                            if track is None:
+                                continue
+                            terminal_eid = int(event.get("entity_id", 0) or 0)
+                            track_eid = int(track.get("entity_id", 0) or 0)
+                            if terminal_eid and track_eid and terminal_eid != track_eid:
+                                continue  # The ECS address has already been reused.
+                            marker_trace_frame["track_drops"].append({
+                                "ptr": terminal_ptr,
+                                "eid": track_eid,
+                                "name": str(track.get("weapon_name", "") or ""),
+                                "reason": str(event.get("reason", "confirmed_terminal_state")),
+                                "immediate": True,
+                            })
+                            del self.missile_tracks[terminal_ptr]
+
+                        # A pointer can be seen through multiple scan paths in one
+                        # pass. If any path confirmed this same entity as terminal,
+                        # keep a conflicting accepted sample from recreating it.
+                        live_result = []
+                        for m in result:
+                            event = terminal_entities.get(int(getattr(m, "ptr", 0) or 0))
+                            terminal_eid = int(event.get("entity_id", 0) or 0) if event else 0
+                            missile_eid = int(getattr(m, "entity_id", 0) or 0)
+                            if event and (
+                                not terminal_eid or not missile_eid or terminal_eid == missile_eid
+                            ):
+                                marker_trace_frame["scan_entities"].append({
+                                    "ptr": int(getattr(m, "ptr", 0) or 0),
+                                    "eid": missile_eid,
+                                    "name": str(getattr(m, "name", "") or ""),
+                                    "phase": int(getattr(m, "phase", 0) or 0),
+                                    "decision": "rejected_confirmed_terminal",
+                                })
+                                continue
+                            live_result.append(m)
+                        result = live_result
                         self.missile_cache = result
                         current_scan_ptrs = set()
                         # Update missile tracks with new scan result

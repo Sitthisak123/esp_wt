@@ -185,6 +185,7 @@ class FrameSnapshot:
 
     # Active missiles pre-scanned in background thread (0ms overhead in paintGL!)
     missiles: List[Any] = field(default_factory=list)
+    missile_terminal_entities: Dict[int, Dict[str, Any]] = field(default_factory=dict)
     missile_scan_seq: int = 0
     missile_scan_t: float = 0.0
     missile_scan_duration_ms: float = 0.0
@@ -290,6 +291,7 @@ class DataPumpWorker(QThread):
         # Background missile scanner (removes all missile scan overhead from paintGL)
         self.missile_scanner = MissileScanner()
         self.latest_missiles: List[Any] = []
+        self.latest_missile_terminal_entities: Dict[int, Dict[str, Any]] = {}
         self.last_missile_scan_t: float = 0.0
         self.last_missile_scan_attempt_t: float = 0.0
         self.last_missile_scan_duration_ms: float = 0.0
@@ -417,6 +419,7 @@ class DataPumpWorker(QThread):
         if hasattr(self, 'missile_scanner') and self.missile_scanner:
             self.missile_scanner.clear_cache()
         self.latest_missiles.clear()
+        self.latest_missile_terminal_entities.clear()
         self.missile_scan_seq = 0
         self.last_missile_scan_t = 0.0
         self.last_missile_scan_attempt_t = 0.0
@@ -1157,6 +1160,9 @@ class DataPumpWorker(QThread):
                 m_res = self.missile_scanner.scan(self.scanner, self.base_address, reject_log=reject_log)
                 if m_res is not None:
                     self.latest_missiles = m_res
+                    self.latest_missile_terminal_entities = dict(
+                        getattr(self.missile_scanner, "last_terminal_entities", {}) or {}
+                    )
                     self.missile_scan_seq += 1
             except Exception:
                 m_res = None
@@ -1285,6 +1291,7 @@ class DataPumpWorker(QThread):
         snap.unit_is_air_by_ptr = unit_is_air_by_ptr
 
         snap.missiles = list(self.latest_missiles)
+        snap.missile_terminal_entities = dict(self.latest_missile_terminal_entities)
         snap.missile_scan_seq = self.missile_scan_seq
         snap.missile_scan_t = self.last_missile_scan_t
         snap.missile_scan_duration_ms = self.last_missile_scan_duration_ms
