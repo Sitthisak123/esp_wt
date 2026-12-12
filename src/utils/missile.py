@@ -13,6 +13,8 @@ import struct
 import math
 import time
 import re
+import threading
+from collections import deque
 from typing import Any, Dict, List, Optional
 
 import src.utils.mul as mul
@@ -44,6 +46,9 @@ OFF_RKT_PROPS      = getattr(mul, 'OFF_RKT_PROPS', 0x740)
 DETONATION_STATIONARY_CONFIRM_S = 0.20
 DETONATION_SAMPLE_MIN_DT_S = 0.02
 DETONATION_SAMPLE_MAX_DT_S = 0.75
+MISSILE_RAW_TRACE_WINDOW_S = 8.0
+MISSILE_RAW_TRACE_MAX_BYTES = 16 * 1024 * 1024
+MISSILE_RAW_TRACE_MAX_SAMPLES = 8192
 
 # Guidance & Props offset candidate tables (ordered newest Dec 2026 -> legacy)
 GUIDANCE_PTR_CANDIDATES = tuple(dict.fromkeys((
@@ -300,7 +305,7 @@ class MissileInfo:
         'ptr', 'pos', 'vel', 'speed', 'owner', 'state', 'phase',
         'entity_id', 'guidance_ptr', 'name', 'profile',
         'is_locked', 'is_tracking', 'tracking', 'target_id',
-        'entry_idx', 'launch_pos', 'detonated_flag_raw',
+        'entry_idx', 'launch_pos', 'detonated_flag_raw', 'source',
     )
     
     def __init__(self):
@@ -322,6 +327,7 @@ class MissileInfo:
         self.entry_idx = -1
         self.launch_pos = (0.0, 0.0, 0.0)
         self.detonated_flag_raw = 0
+        self.source = ""
     
     def __repr__(self):
         prof_str = f" [{self.profile}]" if self.profile else ""
@@ -362,6 +368,14 @@ class MissileScanner:
         self._detonation_motion_cache = {}
         self._scan_terminal_entities = {}
         self.last_terminal_entities = {}
+        self._raw_trace_lock = threading.Lock()
+        self._raw_trace_samples = deque()
+        self._raw_trace_bytes = 0
+        self._raw_trace_scan_seq = 0
+        self._raw_trace_captured_ptrs = {}
+        self._raw_trace_watched = {}
+        self._raw_trace_candidates_seen = set()
+        self.last_raw_trace_candidates_seen = set()
         self.last_scan_read_stats = {}
         self._scan_read_stats = None
         self._active_entries = {}  # sl -> last_seen_t (auto-decay after 120s)
@@ -388,6 +402,14 @@ class MissileScanner:
         self._detonation_motion_cache.clear()
         self._scan_terminal_entities.clear()
         self.last_terminal_entities.clear()
+        with self._raw_trace_lock:
+            self._raw_trace_samples.clear()
+            self._raw_trace_bytes = 0
+            self._raw_trace_scan_seq = 0
+            self._raw_trace_captured_ptrs.clear()
+            self._raw_trace_watched.clear()
+            self._raw_trace_candidates_seen.clear()
+            self.last_raw_trace_candidates_seen.clear()
         self.last_scan_read_stats = {}
         self._scan_read_stats = None
         self._active_entries.clear()
@@ -484,10 +506,155 @@ class MissileScanner:
             }
         return confirmed_stopped
 
-    def _record_terminal_entity(self, ptr, eid, reason, source_label):
+    def _record_raw_trace_sample(
+        self, ptr, header, source_label, entry_idx, entity_id=0,
+        read_status="ok", force=False, guidance_ptr=0, guidance_raw=b"",
+        terminal_reason="", candidate_decision="", reject_reason="",
+        guidance_validation="",
+    ):
+        """Keep bounded raw samples for accepted missiles and their terminal transition."""
+        if source_label not in ("proj_list", "ecs_fast", "ecs_sweep"):
+            return
+        if not force and ptr not in self._raw_trace_watched:
+            return
+
+        now_mono = time.monotonic()
+        raw = bytes(header or b"")
+        if raw and len(raw) >= OFF_RKT_ENTITY_ID + 4 and not entity_id:
+            entity_id = struct.unpack_from("<I", raw, OFF_RKT_ENTITY_ID)[0]
+        rec = {
+            "t": time.time(),
+            "monotonic_t": now_mono,
+            "scan_seq": int(self._raw_trace_scan_seq),
+            "ptr": int(ptr),
+            "entity_id": int(entity_id or 0),
+            "source": str(source_label),
+            "entry_idx": int(entry_idx),
+            "read_status": str(read_status),
+            "header_length": len(raw),
+            "raw": raw,
+        }
+        guidance_bytes = bytes(guidance_raw or b"")
+        guidance_meta = {}
+        if guidance_ptr or guidance_bytes:
+            guidance_meta = {
+                "guidance_ptr": int(guidance_ptr or 0),
+                "guidance_length": len(guidance_bytes),
+                "guidance_raw": guidance_bytes,
+                "guidance_validation": guidance_validation or (
+                    "unvalidated_candidate" if guidance_bytes else "pointer_only"
+                ),
+            }
+            if guidance_bytes:
+                locked_off = int(getattr(mul, "OFF_GUID_LOCKED", OFF_GUID_LOCKED) or OFF_GUID_LOCKED)
+                tracking_off = int(getattr(mul, "OFF_GUID_TRACKING", OFF_GUID_TRACKING) or OFF_GUID_TRACKING)
+                target_off = int(getattr(mul, "OFF_GUID_TARGET_ID", OFF_GUID_TARGET_ID) or OFF_GUID_TARGET_ID)
+                guidance_meta.update({
+                    "guidance_locked_offset": locked_off,
+                    "guidance_locked_raw": guidance_bytes[locked_off] if locked_off < len(guidance_bytes) else None,
+                    "guidance_tracking_offset": tracking_off,
+                    "guidance_tracking_raw": guidance_bytes[tracking_off] if tracking_off < len(guidance_bytes) else None,
+                    "guidance_target_id_offset": target_off,
+                    "guidance_target_id_raw": (
+                        struct.unpack_from("<H", guidance_bytes, target_off)[0]
+                        if len(guidance_bytes) >= target_off + 2 else None
+                    ),
+                })
+            rec.update(guidance_meta)
+        if terminal_reason:
+            rec["terminal_reason"] = str(terminal_reason)
+        if candidate_decision:
+            rec["candidate_decision"] = str(candidate_decision)
+        if reject_reason:
+            rec["reject_reason"] = str(reject_reason)
+        if raw:
+            rec["state_offset"] = int(getattr(mul, "OFF_RKT_STATE", OFF_RKT_STATE) or OFF_RKT_STATE)
+            rec["state_raw"] = raw[rec["state_offset"]] if len(raw) > rec["state_offset"] else None
+            rec["alive_offset"] = int(getattr(mul, "OFF_RKT_ALIVE", OFF_RKT_ALIVE) or OFF_RKT_ALIVE)
+            rec["alive_raw"] = (
+                struct.unpack_from("<I", raw, rec["alive_offset"])[0]
+                if len(raw) >= rec["alive_offset"] + 4 else None
+            )
+            phase_off = self._learned_phase_off or int(
+                getattr(mul, "OFF_RKT_PHASE", OFF_RKT_PHASE) or OFF_RKT_PHASE
+            )
+            phase_alt_off = int(
+                getattr(mul, "OFF_RKT_PHASE_ALT", OFF_RKT_PHASE_ALT) or OFF_RKT_PHASE_ALT
+            )
+            pos_off = int(getattr(mul, "OFF_RKT_POS", OFF_RKT_POS) or OFF_RKT_POS)
+            vel_off = int(getattr(mul, "OFF_RKT_VEL", OFF_RKT_VEL) or OFF_RKT_VEL)
+            rec["phase_offset"] = phase_off
+            rec["phase"] = struct.unpack_from("<I", raw, phase_off)[0] if len(raw) >= phase_off + 4 else None
+            rec["phase_alt_offset"] = phase_alt_off
+            rec["phase_alt"] = struct.unpack_from("<I", raw, phase_alt_off)[0] if len(raw) >= phase_alt_off + 4 else None
+            rec["detonated_flag_offset"] = int(getattr(mul, "OFF_RKT_DETONATED", OFF_RKT_DETONATED) or OFF_RKT_DETONATED)
+            rec["detonated_flag_raw"] = struct.unpack_from("<I", raw, rec["detonated_flag_offset"])[0] if len(raw) >= rec["detonated_flag_offset"] + 4 else None
+            rec["pos_offset"] = pos_off
+            rec["pos"] = list(struct.unpack_from("<fff", raw, pos_off)) if len(raw) >= pos_off + 12 else None
+            rec["vel_offset"] = vel_off
+            rec["vel"] = list(struct.unpack_from("<fff", raw, vel_off)) if len(raw) >= vel_off + 12 else None
+
+        with self._raw_trace_lock:
+            # Keep at most one complete sample per pointer and scan. If an early
+            # read failed but a later source succeeds, preserve both outcomes.
+            prev = self._raw_trace_captured_ptrs.get(int(ptr))
+            if prev is not None:
+                if guidance_bytes and not prev.get("guidance_raw"):
+                    prev.update(guidance_meta)
+                    self._raw_trace_bytes += len(guidance_bytes)
+                    cutoff = now_mono - MISSILE_RAW_TRACE_WINDOW_S
+                    while self._raw_trace_samples and (
+                        self._raw_trace_samples[0]["monotonic_t"] < cutoff
+                        or self._raw_trace_bytes > MISSILE_RAW_TRACE_MAX_BYTES
+                        or len(self._raw_trace_samples) > MISSILE_RAW_TRACE_MAX_SAMPLES
+                    ):
+                        old = self._raw_trace_samples.popleft()
+                        self._raw_trace_bytes -= (
+                            len(old.get("raw", b"")) + len(old.get("guidance_raw", b""))
+                        )
+                if read_status == "terminal":
+                    prev["read_status"] = "terminal"
+                    if terminal_reason:
+                        prev["terminal_reason"] = str(terminal_reason)
+                if candidate_decision:
+                    prev["candidate_decision"] = str(candidate_decision)
+                if reject_reason:
+                    prev["reject_reason"] = str(reject_reason)
+                if prev.get("read_status") == "ok" or prev.get("read_status") == read_status:
+                    return
+            self._raw_trace_captured_ptrs[int(ptr)] = rec
+            self._raw_trace_samples.append(rec)
+            self._raw_trace_bytes += len(raw) + len(guidance_bytes)
+            cutoff = now_mono - MISSILE_RAW_TRACE_WINDOW_S
+            while self._raw_trace_samples and (
+                self._raw_trace_samples[0]["monotonic_t"] < cutoff
+                or self._raw_trace_bytes > MISSILE_RAW_TRACE_MAX_BYTES
+                or len(self._raw_trace_samples) > MISSILE_RAW_TRACE_MAX_SAMPLES
+            ):
+                old = self._raw_trace_samples.popleft()
+                self._raw_trace_bytes -= (
+                    len(old.get("raw", b"")) + len(old.get("guidance_raw", b""))
+                )
+
+    def get_raw_trace_snapshot(self, seconds=7.0):
+        """Return a shallow copy of recent raw samples; raw byte strings are immutable."""
+        cutoff = time.monotonic() - max(0.0, float(seconds))
+        with self._raw_trace_lock:
+            return [
+                {**rec, "raw": rec.get("raw", b"")}
+                for rec in self._raw_trace_samples
+                if rec.get("monotonic_t", 0.0) >= cutoff
+            ]
+
+    def _record_terminal_entity(self, ptr, eid, reason, source_label, header=None, entry_idx=-1):
         """Expose confirmed terminal states to the overlay so cached markers can be removed."""
         if source_label not in ("proj_list", "ecs_fast", "ecs_sweep"):
             return
+        self._record_raw_trace_sample(
+            ptr, header, source_label, entry_idx, entity_id=eid,
+            read_status="terminal", force=True, terminal_reason=reason,
+            candidate_decision="terminal",
+        )
         self._scan_terminal_entities[int(ptr)] = {
             "entity_id": int(eid or 0),
             "reason": str(reason),
@@ -705,8 +872,20 @@ class MissileScanner:
             "ecs_storage_reads": 0,
             "ecs_storage_read_failures": 0,
             "ecs_storage_short_reads": 0,
+            "proj_list_scan_complete": 0,
+            "proj_list_table_read_failures": 0,
+            "proj_list_entries_read_failures": 0,
         }
         self._scan_terminal_entities = {}
+        with self._raw_trace_lock:
+            self._raw_trace_scan_seq += 1
+            self._raw_trace_captured_ptrs.clear()
+            self._raw_trace_candidates_seen.clear()
+            raw_watch_cutoff = time.monotonic() - MISSILE_RAW_TRACE_WINDOW_S
+            self._raw_trace_watched = {
+                ptr: item for ptr, item in self._raw_trace_watched.items()
+                if item.get("last_seen", 0.0) >= raw_watch_cutoff
+            }
         
         found_missiles = []
         seen_ptrs = set()
@@ -734,6 +913,10 @@ class MissileScanner:
                 # Read a wide slot window (up to 1024 slots) to catch missiles in busy multiplayer matches
                 scan_slots = min(max(cap, count, 128), 1024)
                 raw_entries = scanner.read_mem(table_ptr + 0x20, scan_slots * 0x20)
+                if count <= cap <= 1024 and len(raw_entries or b"") >= cap * 0x20:
+                    self._scan_read_stats["proj_list_scan_complete"] = 1
+                else:
+                    self._scan_read_stats["proj_list_entries_read_failures"] += 1
                 if raw_entries and len(raw_entries) >= 0x20:
                     num_m = len(raw_entries) // 0x20
                     for i in range(num_m):
@@ -744,6 +927,10 @@ class MissileScanner:
                             if m and m.name != "":
                                 seen_ptrs.add(m.ptr)
                                 found_missiles.append(m)
+            else:
+                self._scan_read_stats["proj_list_table_read_failures"] += 1
+        else:
+            self._scan_read_stats["proj_list_table_read_failures"] += 1
         
         # 2. Complement: ECS Node Table - covers network/enemy missiles that may not be in proj_list
         ecs_mgr_off = getattr(mul, "OFF_ECS_MANAGER", 0x8e60280)
@@ -1004,6 +1191,7 @@ class MissileScanner:
             self.ecs_working = False
             self.ecs_state = "SEARCHING ECS MGR"
 
+        self.last_raw_trace_candidates_seen = set(self._raw_trace_candidates_seen)
         self.last_scan_read_stats = dict(self._scan_read_stats)
         self._scan_read_stats = None
         self.last_terminal_entities = dict(self._scan_terminal_entities)
@@ -1084,6 +1272,8 @@ class MissileScanner:
         Pure starned layout (0x23c / 0x258) with dual-layout fallback (0x2c0 / 0x2dc),
         plus runtime self-healing offset discovery on patches.
         """
+        if ptr in self._raw_trace_watched:
+            self._raw_trace_candidates_seen.add(int(ptr))
         header = scanner.read_mem(ptr, 0x820)
         stats = self._scan_read_stats
         if stats is not None:
@@ -1095,7 +1285,32 @@ class MissileScanner:
             elif len(header) < 0x820:
                 stats["candidate_header_partial_reads"] += 1
         if not header or len(header) < 0x270:
+            watched = self._raw_trace_watched.get(ptr)
+            if watched:
+                self._record_raw_trace_sample(
+                    ptr, header, source_label, entry_idx,
+                    entity_id=watched.get("entity_id", 0),
+                    read_status="read_failed" if not header else "short_read",
+                )
             return None
+
+        watched = self._raw_trace_watched.get(ptr)
+        if watched:
+            sample_eid = (
+                struct.unpack_from("<I", header, OFF_RKT_ENTITY_ID)[0]
+                if len(header) >= OFF_RKT_ENTITY_ID + 4 else 0
+            )
+            watched_eid = int(watched.get("entity_id", 0) or 0)
+            if watched_eid and sample_eid and watched_eid != sample_eid:
+                # Pointer reuse: stop capturing this allocation under the old missile identity.
+                self._raw_trace_watched.pop(ptr, None)
+            else:
+                self._record_raw_trace_sample(
+                    ptr, header, source_label, entry_idx,
+                    entity_id=sample_eid or watched_eid,
+                    read_status="ok" if len(header) >= 0x820 else "partial_read",
+                    candidate_decision="observed",
+                )
         
         # 1. Extract position & velocity (Primary: 0x23c, 0x258 / Fallback: 0x2c0, 0x2dc)
         pos_off = int(getattr(mul, "OFF_RKT_POS", OFF_RKT_POS) or OFF_RKT_POS)
@@ -1145,7 +1360,9 @@ class MissileScanner:
             )
             preserve_detonation_sample = False
             if stopped_phase == 6 or stopped_phase_alt == 6:
-                self._record_terminal_entity(ptr, raw_eid, "phase_terminated", source_label)
+                self._record_terminal_entity(
+                    ptr, raw_eid, "phase_terminated", source_label, header, entry_idx
+                )
             elif (
                 primary_pos_valid
                 and _is_valid_vec3(vel)
@@ -1161,7 +1378,7 @@ class MissileScanner:
                     )
                     if detonation_confirmed:
                         self._record_terminal_entity(
-                            ptr, raw_eid, "detonation_confirmed", source_label
+                            ptr, raw_eid, "detonation_confirmed", source_label, header, entry_idx
                         )
                     else:
                         # Keep the first independent stopped-position sample for the next scan.
@@ -1171,6 +1388,10 @@ class MissileScanner:
                 props_cands_dbg = self._ordered_offsets(self._learned_props_off, "OFF_RKT_PROPS", 0x740, PROPS_PTR_CANDIDATES)
                 w_name, w_props = self._probe_any_weapon_name(scanner, header, props_cands_dbg[:6])
                 if w_name:
+                    self._record_raw_trace_sample(
+                        ptr, header, source_label, entry_idx,
+                        read_status="motion_rejected", force=True,
+                    )
                     self._record_reject(
                         reject_log, ptr, source_label, entry_idx, "motion_invalid_with_weapon_name",
                         pos=pos, vel=vel, speed=_vlen(vel) if _is_valid_vec3(vel) else 0.0,
@@ -1236,7 +1457,9 @@ class MissileScanner:
         phase_invalid = phase > 32 and (phase_alt == 0 or phase_alt > 32)
         phase_terminated = phase == 6 or phase_alt == 6
         if phase_terminated:
-            self._record_terminal_entity(ptr, eid, "phase_terminated", source_label)
+            self._record_terminal_entity(
+                ptr, eid, "phase_terminated", source_label, header, entry_idx
+            )
         if phase_terminated or phase_invalid:
             # Some projectile classes (including the Type 79 ATGM in the flight
             # logs) have valid weapon props and live kinematics but do not expose
@@ -1252,6 +1475,11 @@ class MissileScanner:
                     and not name_l.startswith(("global.", "dio.", "ai_common_"))
                     and any(k in name_l for k in WEAPON_NAME_KEYWORDS + ("launcher_user_cannon",))
                 )
+                if specific_projectile_name:
+                    self._record_raw_trace_sample(
+                        ptr, header, source_label, entry_idx, entity_id=eid,
+                        read_status="phase_rejected", force=True,
+                    )
                 detonated_now = struct.unpack_from("<I", header, OFF_RKT_DETONATED)[0] if len(header) >= OFF_RKT_DETONATED + 4 else 0
                 state_now = header[OFF_RKT_STATE] if len(header) > OFF_RKT_STATE else 0
                 if specific_projectile_name and state_now <= 32:
@@ -1322,7 +1550,9 @@ class MissileScanner:
             ptr, pos, speed, detonated, entity_id=eid
         )
         if detonated and detonation_confirmed:
-            self._record_terminal_entity(ptr, eid, "detonation_confirmed", source_label)
+            self._record_terminal_entity(
+                ptr, eid, "detonation_confirmed", source_label, header, entry_idx
+            )
             cached_name = self._entity_name_cache.get((ptr, eid), "")
             self._record_reject(
                 reject_log, ptr, source_label, entry_idx, "detonated_or_impacted",
@@ -1353,6 +1583,43 @@ class MissileScanner:
         # Reject ASCII string garbage (e.g. 95 = '_').
         # Allows active flight through motor burnout / coasting / terminal guidance phases.
         if state > 32:
+            watched_trace = self._raw_trace_watched.get(ptr)
+            if watched_trace:
+                candidate_guid_ptrs = []
+                for guidance_off in guid_cands:
+                    if len(header) < guidance_off + 8:
+                        continue
+                    candidate_guid_ptr = struct.unpack_from("<Q", header, guidance_off)[0]
+                    if _is_valid_ptr(candidate_guid_ptr) and (candidate_guid_ptr & 0x7 == 0):
+                        candidate_guid_ptrs.append(candidate_guid_ptr)
+
+                trace_guid_ptr = guid_info.get("ptr", 0) if guid_info else 0
+                if not trace_guid_ptr:
+                    previous_guid_ptr = int(watched_trace.get("guidance_ptr", 0) or 0)
+                    trace_guid_ptr = (
+                        previous_guid_ptr if previous_guid_ptr in candidate_guid_ptrs
+                        else candidate_guid_ptrs[0] if candidate_guid_ptrs else 0
+                    )
+                trace_guid_raw = (
+                    bytes(guid_info.get("sub", b""))
+                    if guid_info and isinstance(guid_info.get("sub"), (bytes, bytearray))
+                    else b""
+                )
+                guidance_validation = "validated" if trace_guid_raw else "unavailable"
+                if not trace_guid_raw and _is_valid_ptr(trace_guid_ptr):
+                    sub_raw = scanner.read_mem(trace_guid_ptr, 0x98)
+                    trace_guid_raw = bytes(sub_raw or b"")
+                    guidance_validation = "unvalidated_candidate" if trace_guid_raw else "read_failed"
+
+                self._record_raw_trace_sample(
+                    ptr, header, source_label, entry_idx, entity_id=eid,
+                    read_status="ok" if len(header) >= 0x820 else "partial_read",
+                    guidance_ptr=trace_guid_ptr,
+                    guidance_raw=trace_guid_raw,
+                    candidate_decision="rejected",
+                    reject_reason="state_over_32",
+                    guidance_validation=guidance_validation,
+                )
             self._record_reject(
                 reject_log, ptr, source_label, entry_idx, "state_over_32",
                 pos=pos, vel=vel, speed=speed, phase=phase, phase_alt=phase_alt,
@@ -1506,6 +1773,7 @@ class MissileScanner:
         m.name = name
         m.profile = classify_seeker_type(name)
         m.entry_idx = entry_idx
+        m.source = str(source_label)
 
         # Runtime auto-sweep guidance pointer ONLY if known guided missile has guid == 0
         # and require confirmed active lock/tracking before latching _learned_guid_off in RAM.
@@ -1596,6 +1864,24 @@ class MissileScanner:
         m.is_tracking = is_tracking
         m.tracking = raw_tracking
         m.target_id = tgt
+
+        self._raw_trace_watched[ptr] = {
+            "entity_id": int(eid or 0),
+            "guidance_ptr": int(guid or 0),
+            "last_seen": time.monotonic(),
+        }
+        guidance_raw = (
+            bytes(guid_info.get("sub", b""))
+            if guid_info and isinstance(guid_info.get("sub"), (bytes, bytearray))
+            else b""
+        )
+        self._record_raw_trace_sample(
+            ptr, header, source_label, entry_idx,
+            entity_id=eid, read_status="ok", force=True,
+            guidance_ptr=guid, guidance_raw=guidance_raw,
+            candidate_decision="accepted",
+            guidance_validation="validated" if guid_info and guidance_raw else "unavailable",
+        )
         
         return m
 

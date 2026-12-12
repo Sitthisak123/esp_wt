@@ -387,6 +387,9 @@ MISSILE_WARNING_FLASH_HZ        = 3.0                    # Flash frequency
 OFFSCREEN_MISSILE_INDICATOR_MARGIN = 95.0               # Screen edge margin (avoids overlap with air indicator at 28px)
 MISSILE_TRACK_TIMEOUT_S         = 1.25                   # Covers the >1.1s ECS snapshot lag observed in F7
 MISSILE_MISSED_SCAN_LIMIT       = max(2, int(math.ceil(MISSILE_TRACK_TIMEOUT_S / MISSILE_SCAN_INTERVAL_S)))
+# Treat a projectile-list missile absent from consecutive complete scans as removed;
+# this is an inference, not proof that the missile detonated.
+MISSILE_DISAPPEAR_CONFIRM_SCANS  = 2
 MISSILE_EXTRAPOLATION_MAX_S     = MISSILE_TRACK_TIMEOUT_S # Predict through the measured ECS lag window
 MISSILE_SMOOTH_LERP             = 0.45                   # Angular smoothing factor for edge indicator
 MISSILE_VEL_EMA_ALPHA           = 0.45                   # EMA smoothing factor for missile velocity vector
@@ -5724,6 +5727,7 @@ class ESPOverlay(QOpenGLWidget):
             "ecs_full_sweep_cursor": None,
             "scan_advanced": False,
             "scan_result_count": None,
+            "candidate_seen_ptrs": [],
             "scan_entities": [],
             "accepted": [],
             "track_drops": [],
@@ -9322,6 +9326,8 @@ class ESPOverlay(QOpenGLWidget):
                     # Scan for missiles (retrieved from background worker snapshot, 0ms in paintGL!)
                     is_new_missile_scan = False
                     terminal_entities = {}
+                    scan_read_stats = {}
+                    candidate_seen_ptrs = set()
                     if snapshot and snapshot.is_valid and hasattr(snapshot, 'missiles'):
                         result = snapshot.missiles
                         snap_seq = getattr(snapshot, 'missile_scan_seq', -1)
@@ -9337,7 +9343,14 @@ class ESPOverlay(QOpenGLWidget):
                         if snap_seq != self.missile_last_scan_seq:
                             is_new_missile_scan = True
                             self.missile_last_scan_seq = snap_seq
-                            marker_trace_frame["scan_read_stats"] = dict(getattr(snapshot, "missile_read_stats", {}) or {})
+                            scan_read_stats = dict(getattr(snapshot, "missile_read_stats", {}) or {})
+                            candidate_seen_ptrs = {
+                                int(ptr) for ptr in (getattr(snapshot, "missile_candidate_seen_ptrs", ()) or ())
+                            }
+                            marker_trace_frame["scan_read_stats"] = scan_read_stats
+                            marker_trace_frame["candidate_seen_ptrs"] = [
+                                hex(ptr) for ptr in sorted(candidate_seen_ptrs)
+                            ]
                     elif curr_t - self.missile_last_scan >= MISSILE_SCAN_INTERVAL_S:
                         self.missile_last_scan = curr_t
                         scan_wall_started = time.time()
@@ -9346,7 +9359,16 @@ class ESPOverlay(QOpenGLWidget):
                         terminal_entities = getattr(self.missile_scanner, "last_terminal_entities", {}) or {}
                         scan_duration_s = time.perf_counter() - scan_started
                         marker_trace_frame["scan_duration_ms"] = round(scan_duration_s * 1000.0, 2)
-                        marker_trace_frame["scan_read_stats"] = dict(getattr(self.missile_scanner, "last_scan_read_stats", {}) or {})
+                        scan_read_stats = dict(getattr(self.missile_scanner, "last_scan_read_stats", {}) or {})
+                        candidate_seen_ptrs = {
+                            int(ptr) for ptr in (
+                                getattr(self.missile_scanner, "last_raw_trace_candidates_seen", set()) or set()
+                            )
+                        }
+                        marker_trace_frame["scan_read_stats"] = scan_read_stats
+                        marker_trace_frame["candidate_seen_ptrs"] = [
+                            hex(ptr) for ptr in sorted(candidate_seen_ptrs)
+                        ]
                         marker_trace_frame["scan_source"] = "direct_scanner"
                         marker_trace_frame["scan_time"] = scan_wall_started + (scan_duration_s * 0.5)
                         marker_trace_frame["scan_age_ms"] = round(
@@ -9437,6 +9459,7 @@ class ESPOverlay(QOpenGLWidget):
                                 "target_id": int(getattr(m, "target_id", 0) or 0),
                                 "owner": int(getattr(m, "owner", 0) or 0),
                                 "guidance_ptr": int(getattr(m, "guidance_ptr", 0) or 0),
+                                "source": str(getattr(m, "source", "") or ""),
                                 "pos": [round(float(v), 1) for v in (getattr(m, "pos", ()) or ())[:3]],
                                 "decision": "checking",
                             }
@@ -9642,11 +9665,13 @@ class ESPOverlay(QOpenGLWidget):
 
                                 tr['last_seen'] = curr_t
                                 tr['missed_scans'] = 0
+                                tr['confirmed_absent_scans'] = 0
                                 tr['missile'] = m
                                 tr['owner_unit'] = owner_unit
                                 tr['owner_is_air'] = bool(owner_is_air)
                                 tr['weapon_name'] = m.name
                                 tr['weapon_profile'] = getattr(m, 'profile', '')
+                                tr['scan_source'] = str(getattr(m, 'source', '') or tr.get('scan_source', ''))
                                 if owner_name:
                                     tr['shooter_name'] = owner_name
                                 if is_owner_me:
@@ -9686,6 +9711,7 @@ class ESPOverlay(QOpenGLWidget):
                                     'last_render_t': curr_t,
                                     'last_seen': curr_t,
                                     'missed_scans': 0,
+                                    'confirmed_absent_scans': 0,
                                     'smooth_angle': None,
                                     'was_offscreen': False,
                                     'missile': m,
@@ -9698,6 +9724,7 @@ class ESPOverlay(QOpenGLWidget):
                                     'shooter_name': owner_name,
                                     'weapon_name': m.name,
                                     'weapon_profile': getattr(m, 'profile', ''),
+                                    'scan_source': str(getattr(m, 'source', '') or ''),
                                     'raw_sample_t': scan_sample_t,
                                     'position_vel': m.vel,
                                     'position_accel': (0.0, 0.0, 0.0),
@@ -9707,10 +9734,40 @@ class ESPOverlay(QOpenGLWidget):
                                     ),
                                 }
 
-                        # ตรวจสอบขีปนาวุธที่หายไปจากการสแกนรอบนี้ (Missed Scans / Detonated / Despawned)
+                        complete_projectile_scan = (
+                            int(scan_read_stats.get('proj_list_scan_complete', 0) or 0) == 1
+                            and int(scan_read_stats.get('proj_list_table_read_failures', 0) or 0) == 0
+                            and int(scan_read_stats.get('proj_list_entries_read_failures', 0) or 0) == 0
+                        )
+
+                        # ตรวจการหายไปหลัง scan ยืนยันครบ; absence เป็น inference ไม่ใช่ detonation flag.
                         for ptr, tr in list(self.missile_tracks.items()):
                             if ptr not in current_scan_ptrs:
                                 tr['missed_scans'] = tr.get('missed_scans', 0) + 1
+                                if (
+                                    tr.get('scan_source') == 'proj_list'
+                                    and complete_projectile_scan
+                                    and ptr not in candidate_seen_ptrs
+                                ):
+                                    tr['confirmed_absent_scans'] = tr.get('confirmed_absent_scans', 0) + 1
+                                else:
+                                    # Read failures or a candidate still in memory are not evidence of disappearance.
+                                    tr['confirmed_absent_scans'] = 0
+
+                                if tr['confirmed_absent_scans'] >= MISSILE_DISAPPEAR_CONFIRM_SCANS:
+                                    marker_trace_frame["track_drops"].append({
+                                        "ptr": int(ptr),
+                                        "eid": int(tr.get("entity_id", 0) or 0),
+                                        "name": str(tr.get("weapon_name", "") or ""),
+                                        "reason": "inferred_disappeared_from_projectile_scan",
+                                        "source": str(tr.get("scan_source", "") or ""),
+                                        "confirmed_absent_scans": int(tr["confirmed_absent_scans"]),
+                                        "scan_seq": int(marker_trace_frame.get("scan_seq", -1)),
+                                        "immediate": True,
+                                    })
+                                    del self.missile_tracks[ptr]
+                                    continue
+
                                 # Keep a track through the configured scan grace window; brief ECS scan gaps
                                 # can otherwise remove every marker at once and make detections blink.
                                 age_s = curr_t - tr.get('last_meas_t', tr.get('last_seen', curr_t))
@@ -9726,6 +9783,7 @@ class ESPOverlay(QOpenGLWidget):
                                     del self.missile_tracks[ptr]
                             else:
                                 tr['missed_scans'] = 0
+                                tr['confirmed_absent_scans'] = 0
 
                     # Purge stale missile tracks only after the same grace window used above.
                     stale_ptrs = [

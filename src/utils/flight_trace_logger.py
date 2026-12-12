@@ -1,4 +1,4 @@
-"""Async flight-recorder logger for diagnosing undetected or unalerted SAM missiles."""
+"""Async flight trace logger for diagnosing missile detection and overlay behavior."""
 
 from collections import deque
 from datetime import datetime
@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional
 
 
 _DEFAULT_LOG_ROOT = os.path.abspath(
-    os.path.join(os.path.dirname(__file__), "..", "..", "logs", "sam_flight_logs")
+    os.path.join(os.path.dirname(__file__), "..", "..", "logs", "flight_traces")
 )
 
 
@@ -37,7 +37,7 @@ def _json_default(obj: Any) -> Any:
     return str(obj)
 
 
-class SamFlightLogger:
+class FlightTraceLogger:
     """Thread-safe 15-second ring buffer + async writer for undetected SAM diagnostics."""
 
     def __init__(
@@ -67,7 +67,7 @@ class SamFlightLogger:
 
         self._worker = threading.Thread(
             target=self._writer_loop,
-            name="SamFlightLoggerWriter",
+            name="FlightTraceLoggerWriter",
             daemon=True,
         )
         self._worker.start()
@@ -103,6 +103,7 @@ class SamFlightLogger:
         reason: str,
         meta: Optional[Dict[str, Any]] = None,
         deep_raw: Optional[Dict[str, Any]] = None,
+        raw_trace: Optional[List[Dict[str, Any]]] = None,
         force: bool = False,
     ) -> bool:
         """Snapshot the current ring buffer and enqueue an async disk write."""
@@ -129,6 +130,7 @@ class SamFlightLogger:
             "meta": dict(meta or {}),
             "timeline": timeline,
             "deep_raw": deep_raw,
+            "raw_trace": list(raw_trace) if raw_trace is not None else None,
         }
         try:
             self._queue.put_nowait(job)
@@ -179,6 +181,46 @@ class SamFlightLogger:
             with open(deep_path, "w", encoding="utf-8") as f:
                 json.dump(deep_raw, f, indent=2, default=_json_default, ensure_ascii=False)
 
+        raw_trace = job.get("raw_trace")
+        if raw_trace is not None:
+            raw_bin_path = os.path.join(event_dir, "missile_structs.bin")
+            raw_index_path = os.path.join(event_dir, "missile_structs_index.jsonl")
+            byte_offset = 0
+            with open(raw_bin_path, "wb") as raw_bin, open(raw_index_path, "w", encoding="utf-8") as raw_index:
+                for sample in raw_trace:
+                    raw_bytes = bytes(sample.get("raw", b"") or b"")
+                    guidance_bytes = bytes(sample.get("guidance_raw", b"") or b"")
+                    index_entry = {
+                        key: value for key, value in sample.items()
+                        if key not in ("raw", "guidance_raw", "monotonic_t")
+                    }
+                    index_entry["byte_offset"] = byte_offset
+                    index_entry["byte_length"] = len(raw_bytes)
+                    index_entry["guidance_byte_offset"] = byte_offset + len(raw_bytes)
+                    index_entry["guidance_byte_length"] = len(guidance_bytes)
+                    index_entry["monotonic_t"] = sample.get("monotonic_t")
+                    raw_bin.write(raw_bytes)
+                    raw_bin.write(guidance_bytes)
+                    raw_index.write(
+                        json.dumps(index_entry, default=_json_default, ensure_ascii=False) + "\n"
+                    )
+                    byte_offset += len(raw_bytes) + len(guidance_bytes)
+            job["raw_trace_summary"] = {
+                "samples": len(raw_trace),
+                "bytes": byte_offset,
+                "data_file": os.path.basename(raw_bin_path),
+                "index_file": os.path.basename(raw_index_path),
+                "state_over_32_samples": sum(
+                    1 for sample in raw_trace
+                    if sample.get("reject_reason") == "state_over_32"
+                ),
+                "rejected_guidance_samples": sum(
+                    1 for sample in raw_trace
+                    if sample.get("candidate_decision") == "rejected"
+                    and int(sample.get("guidance_length", 0) or 0) > 0
+                ),
+            }
+
         summary_path = os.path.join(event_dir, "summary.md")
         self._write_summary_md(summary_path, job, event_dir)
 
@@ -200,10 +242,52 @@ class SamFlightLogger:
         rejected_by_key: Dict[str, Dict[str, Any]] = {}
         sam_units_seen: Dict[str, Dict[str, Any]] = {}
         decisions_by_ptr: Dict[str, Dict[str, Any]] = {}
+        terminal_by_ptr: Dict[str, Dict[str, Any]] = {}
+        unit_trace_by_id: Dict[int, Dict[str, Any]] = {}
+        missile_target_ids = set()
 
         for frame in timeline:
+            for unit in frame.get("unit_trace") or []:
+                try:
+                    unit_id = int(unit.get("unit_id") or 0)
+                except (TypeError, ValueError, OverflowError):
+                    unit_id = 0
+                if unit_id <= 0:
+                    continue
+                record = unit_trace_by_id.get(unit_id)
+                if record is None:
+                    record = {
+                        "first": unit,
+                        "first_t": frame.get("t"),
+                        "last": unit,
+                        "last_t": frame.get("t"),
+                        "samples": 0,
+                    }
+                    unit_trace_by_id[unit_id] = record
+                record["last"] = unit
+                record["last_t"] = frame.get("t")
+                record["samples"] += 1
+
+            for ptr, terminal in (frame.get("missile_terminal_entities") or {}).items():
+                ptr_s = str(ptr)
+                terminal = terminal if isinstance(terminal, dict) else {}
+                record = terminal_by_ptr.setdefault(ptr_s, {
+                    "entity_id": terminal.get("entity_id", 0),
+                    "reason": terminal.get("reason", ""),
+                    "count": 0,
+                })
+                record["entity_id"] = terminal.get("entity_id", record.get("entity_id", 0))
+                record["reason"] = terminal.get("reason", record.get("reason", ""))
+                record["count"] += 1
+
             for m in frame.get("accepted_missiles") or []:
                 ptr_s = str(m.get("ptr", ""))
+                try:
+                    target_id = int(m.get("target_id") or 0)
+                except (TypeError, ValueError, OverflowError):
+                    target_id = 0
+                if target_id > 0:
+                    missile_target_ids.add(target_id)
                 prev = accepted_by_ptr.get(ptr_s)
                 if prev is None or float(m.get("speed", 0.0)) >= float(prev.get("speed", 0.0)):
                     accepted_by_ptr[ptr_s] = m
@@ -234,7 +318,7 @@ class SamFlightLogger:
 
         last_frame = timeline[-1] if timeline else {}
         lines = [
-            f"# SAM Flight-Recorder Event: `{job['reason']}`",
+            f"# Missile Flight Trace Event: `{job['reason']}`",
             "",
             f"- **Recorded At:** {datetime.fromtimestamp(job['t']).strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]}",
             f"- **Event Dir:** `{event_dir}`",
@@ -249,7 +333,60 @@ class SamFlightLogger:
         lines.append(f"- Accepted Missiles Seen: **{len(accepted_by_ptr)}**")
         lines.append(f"- Rejected ECS/PROJ_LIST Candidates: **{len(rejected_by_key)}**")
         lines.append(f"- Overlay Evaluated Missiles: **{len(decisions_by_ptr)}**")
+        lines.append(f"- Terminal Missile Transitions: **{len(terminal_by_ptr)}**")
+        lines.append(f"- Unit IDs Traced: **{len(unit_trace_by_id)}**")
         lines.append(f"- Nearby Enemy SAM/SPAA Units: **{len(sam_units_seen)}**")
+
+        if missile_target_ids:
+            last_frame_unit_ids = {
+                int(unit.get("unit_id") or 0)
+                for unit in (last_frame.get("unit_trace") or [])
+                if int(unit.get("unit_id") or 0) > 0
+            }
+            lines.extend([
+                "",
+                "## Missile Target Unit Trace",
+                "",
+                "| Target ID | Unit | Team | Air | Samples | First State | Last State | Last Seen | Present at F7 End | First Pos | Last Pos |",
+                "|---:|---|---:|:---:|---:|---:|---:|---|:---:|---|---|",
+            ])
+            for target_id in sorted(missile_target_ids):
+                unit_record = unit_trace_by_id.get(target_id)
+                if unit_record is None:
+                    lines.append(
+                        f"| {target_id} | not observed | - | - | 0 | - | - | - | No | - | - |"
+                    )
+                    continue
+                first = unit_record["first"]
+                last = unit_record["last"]
+                first_pos = json.dumps(first.get("pos"), ensure_ascii=False)
+                last_pos = json.dumps(last.get("pos"), ensure_ascii=False)
+                last_seen_t = unit_record.get("last_t")
+                last_seen = (
+                    datetime.fromtimestamp(float(last_seen_t)).strftime("%H:%M:%S.%f")[:-3]
+                    if last_seen_t is not None else "-"
+                )
+                lines.append(
+                    f"| {target_id} | `{last.get('name') or first.get('name') or ''}` | "
+                    f"{last.get('team', '-') } | {last.get('is_air', '-')} | {unit_record['samples']} | "
+                    f"{first.get('state', '-')} | {last.get('state', '-')} | {last_seen} | "
+                    f"{'Yes' if target_id in last_frame_unit_ids else 'No'} | "
+                    f"`{first_pos}` | `{last_pos}` |"
+                )
+
+        if terminal_by_ptr:
+            lines.extend([
+                "",
+                "## Terminal Missile Transitions",
+                "",
+                "| Ptr | EID | Reason | Samples |",
+                "|---|---:|---|---:|",
+            ])
+            for ptr_s, terminal in terminal_by_ptr.items():
+                lines.append(
+                    f"| `{ptr_s}` | {terminal.get('entity_id', 0)} | "
+                    f"`{terminal.get('reason', '')}` | {terminal.get('count', 0)} |"
+                )
 
         if sam_units_seen:
             lines.extend([
@@ -311,6 +448,19 @@ class SamFlightLogger:
                 f"- `OFF_PROJ_LIST`: cnt={deep_raw.get('proj_cnt')} cap={deep_raw.get('proj_cap')} ptrs={len(deep_raw.get('proj_ptrs') or [])}",
                 f"- Active ECS Nodes Scanned: {deep_raw.get('active_ecs_nodes', 0)}",
                 f"- Suspicious/Unparsed Structs Captured: **{len(suspicious)}** (see `deep_raw_snapshot.json`)",
+            ])
+
+        raw_trace_summary = job.get("raw_trace_summary") or {}
+        if raw_trace_summary:
+            lines.extend([
+                "",
+                "## Raw Missile Struct Trace",
+                "",
+                f"- Samples: **{raw_trace_summary.get('samples', 0)}**",
+                f"- Raw bytes: **{raw_trace_summary.get('bytes', 0)}**",
+                f"- `state_over_32` samples: **{raw_trace_summary.get('state_over_32_samples', 0)}**; rejected samples with guidance bytes: **{raw_trace_summary.get('rejected_guidance_samples', 0)}**",
+                f"- Data: `{raw_trace_summary.get('data_file')}`",
+                f"- Index: `{raw_trace_summary.get('index_file')}` (byte offsets for missile/guidance bytes and decoded phase/position fields)",
             ])
 
         with open(path, "w", encoding="utf-8") as f:

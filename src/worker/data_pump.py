@@ -64,7 +64,7 @@ from src.utils.mul import (
 )
 from src.utils.debug import dprint
 from src.utils.missile import MissileScanner
-from src.utils.sam_flight_logger import SamFlightLogger
+from src.utils.flight_trace_logger import FlightTraceLogger
 from src.utils.ammo_family import get_unarmed_ballistic_profile
 from src.utils.duplicate_target_tracker import UnitIdentityObservation, read_player_identity_value
 
@@ -86,6 +86,8 @@ _NON_TRIVIAL_REJECT_REASONS = frozenset((
 
 # Enable SAM flight logging, including automatic captures and F7 manual dumps.
 ENABLE_SAM_FLIGHT_LOGGING = True
+F7_RAW_TRACE_PRE_ROLL_S = 5.0
+F7_RAW_TRACE_POST_ROLL_S = 2.0
 
 
 # ---------------------------------------------------------------------------
@@ -186,6 +188,7 @@ class FrameSnapshot:
     # Active missiles pre-scanned in background thread (0ms overhead in paintGL!)
     missiles: List[Any] = field(default_factory=list)
     missile_terminal_entities: Dict[int, Dict[str, Any]] = field(default_factory=dict)
+    missile_candidate_seen_ptrs: List[int] = field(default_factory=list)
     missile_scan_seq: int = 0
     missile_scan_t: float = 0.0
     missile_scan_duration_ms: float = 0.0
@@ -299,10 +302,11 @@ class DataPumpWorker(QThread):
         self.missile_scan_seq: int = 0
 
         # Asynchronous SAM Flight-Recorder (0ms GUI impact)
-        self.sam_logger = SamFlightLogger() if ENABLE_SAM_FLIGHT_LOGGING else None
+        self.sam_logger = FlightTraceLogger() if ENABLE_SAM_FLIGHT_LOGGING else None
         self._sam_overlay_lock = threading.Lock()
         self._latest_overlay_decisions: List[Dict[str, Any]] = []
         self._pending_sam_triggers: List[Tuple[str, Dict[str, Any], bool]] = []
+        self._pending_manual_trace_flushes: List[Tuple[float, str, Dict[str, Any], bool]] = []
         self._was_my_air_alive: bool = False
         self._last_alive_air_ctx: Dict[str, Any] = {}
         self._sam_aim_streak_start: float = 0.0
@@ -322,9 +326,11 @@ class DataPumpWorker(QThread):
         """Called by GUI thread (F7 hotkey) to trigger an async deep raw + ring flush."""
         if self.sam_logger is None:
             return
+        queued_meta = dict(meta or {})
+        queued_meta["trace_requested_at"] = time.time()
         with self._sam_overlay_lock:
             if len(self._pending_sam_triggers) < 8:
-                self._pending_sam_triggers.append((reason, dict(meta or {}), True))
+                self._pending_sam_triggers.append((reason, queued_meta, True))
 
     def report_unalerted_threat(self, info: Dict[str, Any]) -> None:
         """Called by GUI thread when a fast closing enemy missile had threat_to_me == False."""
@@ -372,12 +378,25 @@ class DataPumpWorker(QThread):
         if self.sam_logger is None or not self.sam_logger.can_flush(reason, force=force):
             return False
         deep_raw = None
+        raw_trace = None
         if capture_deep and self.scanner and self.base_address:
             try:
                 deep_raw = self.missile_scanner.capture_deep_raw_snapshot(self.scanner, self.base_address)
             except Exception:
                 deep_raw = None
-        return self.sam_logger.request_flush(reason, meta=meta, deep_raw=deep_raw, force=force)
+        if reason == "manual_f7":
+            try:
+                raw_trace = self.missile_scanner.get_raw_trace_snapshot(
+                    seconds=F7_RAW_TRACE_PRE_ROLL_S + F7_RAW_TRACE_POST_ROLL_S
+                )
+            except Exception:
+                raw_trace = []
+            meta = dict(meta or {})
+            meta["raw_trace_pre_roll_s"] = F7_RAW_TRACE_PRE_ROLL_S
+            meta["raw_trace_post_roll_s"] = F7_RAW_TRACE_POST_ROLL_S
+        return self.sam_logger.request_flush(
+            reason, meta=meta, deep_raw=deep_raw, raw_trace=raw_trace, force=force
+        )
 
     @staticmethod
     def _serialize_accepted_missile(m: Any) -> Dict[str, Any]:
@@ -399,6 +418,7 @@ class DataPumpWorker(QThread):
             "tracking": int(getattr(m, "tracking", 0)),
             "target_id": int(getattr(m, "target_id", 0)),
             "entry_idx": int(getattr(m, "entry_idx", -1)),
+            "source": str(getattr(m, "source", "") or ""),
         }
 
     def _apply_sam_logger_status(self, snap: FrameSnapshot) -> None:
@@ -611,6 +631,28 @@ class DataPumpWorker(QThread):
                 my_is_air = False
         snap.my_is_air = my_is_air
 
+        # Build a compact all-unit trace only on missile-log ticks. Positions
+        # are then sampled at the same cadence as the F7 timeline, not every GUI frame.
+        trace_units_this_tick = (
+            self.sam_logger is not None
+            and (now - self.last_missile_scan_attempt_t) >= self.missile_scan_interval
+        )
+        unit_trace: List[Dict[str, Any]] = []
+        if trace_units_this_tick and my_unit:
+            unit_trace.append({
+                "unit_id": int(snap.my_unit_id) if snap.my_unit_id > 0 else None,
+                "ptr": hex(my_unit),
+                "name": snap.my_name or "YOU",
+                "team": int(effective_my_team or 0),
+                "is_air": bool(my_is_air),
+                "state": int(my_state) if st_raw and len(st_raw) == 2 else None,
+                "is_dead": bool(snap.my_is_dead) if st_raw and len(st_raw) == 2 else None,
+                "pos": [round(float(v), 2) for v in my_pos] if my_pos else None,
+                "dist_m": 0.0 if my_pos else None,
+                "state_read_ok": bool(st_raw and len(st_raw) == 2),
+                "is_real_player": True,
+            })
+
         # My velocity:
         # AIR uses get_my_air_velocity (double precision 24 bytes).
         # GROUND my_vel is owned and stabilized exclusively by GUI thread at steady 60Hz to prevent cache collisions and jitter!
@@ -679,7 +721,9 @@ class DataPumpWorker(QThread):
             buf_len = max_end - start_off
             status_chunk = self.scanner.read_mem(u_ptr + start_off, buf_len)
             p_info = 0
-            if status_chunk and len(status_chunk) >= buf_len:
+            status_chunk_ok = bool(status_chunk and len(status_chunk) >= buf_len)
+            state_read_ok = status_chunk_ok
+            if status_chunk_ok:
                 invul_timer_raw = struct.unpack_from("<f", status_chunk, mul.OFF_INVUL_TIMER - start_off)[0] if mul.OFF_INVUL_TIMER else -1.0
                 invul_byte = status_chunk[mul.OFF_INVULNERABLE - start_off] if mul.OFF_INVULNERABLE else 0
                 u_state = struct.unpack_from("<H", status_chunk, mul.OFF_UNIT_STATE - start_off)[0] if mul.OFF_UNIT_STATE else 0
@@ -698,6 +742,7 @@ class DataPumpWorker(QThread):
                 player_info_raw = self.scanner.read_mem(u_ptr + OFF_PLAYER_INFO, 8) if OFF_PLAYER_INFO else None
                 p_info = struct.unpack("<Q", player_info_raw)[0] if (player_info_raw and len(player_info_raw) == 8) else 0
                 status_raw = get_unit_status(self.scanner, u_ptr, read_name=False)
+                state_read_ok = bool(status_raw)
                 u_team, u_state, _, _ = status_raw if status_raw else (0, 0, "", 0)
             is_enemy_team = u_team != 0 and (effective_my_team == 0 or u_team != effective_my_team)
             player_id = read_player_identity_value(self.scanner, p_info) if is_enemy_team else None
@@ -782,6 +827,34 @@ class DataPumpWorker(QThread):
                 # only the identity recorded for this exact session unit ID.
                 player_id = cached_player_identity.get("player_id")
 
+            trace_pos = get_unit_pos(self.scanner, u_ptr) if trace_units_this_tick else None
+            trace_record = None
+            if trace_units_this_tick:
+                cached_unit_name = ""
+                cached_unit_is_air = bool(is_air)
+                if isinstance(cached_id_entry, dict):
+                    cached_unit_name = cached_id_entry.get("name") or ""
+                    cached_unit_is_air = bool(cached_id_entry.get("is_air", is_air))
+                elif isinstance(cached_id_entry, (tuple, list)) and len(cached_id_entry) > 1:
+                    cached_unit_name = str(cached_id_entry[1] or "")
+                if not cached_unit_name and observed_unit_id > 0:
+                    cached_unit_name = f"Unit #{observed_unit_id}"
+                trace_record = {
+                    "unit_id": int(observed_unit_id) if observed_unit_id > 0 else None,
+                    "ptr": hex(u_ptr),
+                    "name": str(cached_unit_name),
+                    "team": int(u_team),
+                    "is_air": cached_unit_is_air,
+                    "state": int(u_state) if state_read_ok else None,
+                    "is_dead": bool(u_state >= 2) if state_read_ok else None,
+                    "pos": [round(float(v), 2) for v in trace_pos] if trace_pos else None,
+                    "dist_m": round(math.dist(trace_pos, my_pos), 1) if trace_pos and my_pos else None,
+                    "state_read_ok": bool(state_read_ok),
+                    "is_real_player": bool(is_real_player),
+                    "player_identity": int(player_id) if player_id is not None else None,
+                }
+                unit_trace.append(trace_record)
+
             # 💀 Dead wreckage filter (state >= 2 means burnt-out wreck; state == 1 is burning/critical)
             if u_state >= 2:
                 self.active_targets.pop(u_ptr, None)
@@ -835,8 +908,12 @@ class DataPumpWorker(QThread):
                             or profile.get("path")
                             or ""
                         )
-                        dead_pos = get_unit_pos(self.scanner, u_ptr)
+                        dead_pos = trace_pos or get_unit_pos(self.scanner, u_ptr)
                         if dead_type_key and dead_pos:
+                            if trace_record is not None:
+                                trace_record["pos"] = [round(float(v), 2) for v in dead_pos]
+                                trace_record["dist_m"] = round(math.dist(dead_pos, my_pos), 1) if my_pos else None
+                                trace_record["type_key"] = str(dead_type_key)
                             snap.dead_unit_observations.append(UnitIdentityObservation(
                                 unit_id=int(unit_id),
                                 player_id=player_id,
@@ -944,7 +1021,7 @@ class DataPumpWorker(QThread):
                 continue
 
             # Position
-            pos = get_unit_pos(self.scanner, u_ptr)
+            pos = trace_pos or get_unit_pos(self.scanner, u_ptr)
             if not pos or all(abs(v) < 0.1 for v in pos):
                 continue
 
@@ -1034,6 +1111,12 @@ class DataPumpWorker(QThread):
                 team=int(u_team),
                 state=int(u_state),
             )
+
+            if trace_record is not None:
+                trace_record["pos"] = [round(float(v), 2) for v in t_snap.pos] if t_snap.pos else None
+                trace_record["dist_m"] = round(float(t_snap.dist), 1)
+                trace_record["name"] = t_snap.short_name or t_snap.raw_name or trace_record["name"]
+                trace_record["type_key"] = t_snap.name_key or t_snap.profile_unit_key or t_snap.profile_path
 
             # Pre-fetch box data (heavy memory read optimized with bbox cache)
             try:
@@ -1193,10 +1276,21 @@ class DataPumpWorker(QThread):
                     "ecs_state": getattr(self.missile_scanner, "ecs_state", ""),
                     "proj_cnt": getattr(self.missile_scanner, "_last_proj_cnt", 0),
                     "proj_cap": getattr(self.missile_scanner, "_last_proj_cap", 0),
+                    "missile_scan_seq": self.missile_scan_seq,
+                    "missile_scan_t": self.last_missile_scan_t,
+                    "missile_terminal_entities": dict(
+                        getattr(self.missile_scanner, "last_terminal_entities", {}) or {}
+                    ),
                     "missile_read_stats": dict(getattr(self.missile_scanner, "last_scan_read_stats", {}) or {}),
+                    "missile_candidate_seen_ptrs": [
+                        hex(ptr) for ptr in sorted(
+                            getattr(self.missile_scanner, "last_raw_trace_candidates_seen", set()) or set()
+                        )
+                    ],
                     "accepted_missiles": [self._serialize_accepted_missile(m) for m in (self.latest_missiles or [])],
                     "rejected_candidates": reject_log[:40],
                     "near_sam_units": near_sam_units,
+                    "unit_trace": unit_trace,
                     "overlay_decisions": overlay_decisions,
                 })
 
@@ -1204,7 +1298,29 @@ class DataPumpWorker(QThread):
                 # Pending GUI triggers (F7 manual mark or unalerted close missile)
                 for trig_reason, trig_meta, trig_force in pending_triggers:
                     merged = dict(base_meta, **trig_meta)
-                    self._flush_sam_log(trig_reason, meta=merged, capture_deep=True, force=trig_force)
+                    if trig_reason == "manual_f7":
+                        # Keep collecting the post-trigger portion before snapshotting
+                        # the raw struct ring and flight timeline.
+                        self._pending_manual_trace_flushes.append((
+                            time.monotonic() + F7_RAW_TRACE_POST_ROLL_S,
+                            trig_reason,
+                            merged,
+                            trig_force,
+                        ))
+                    else:
+                        self._flush_sam_log(trig_reason, meta=merged, capture_deep=True, force=trig_force)
+
+                if self._pending_manual_trace_flushes:
+                    now_mono = time.monotonic()
+                    still_pending = []
+                    for deadline, trig_reason, merged, trig_force in self._pending_manual_trace_flushes:
+                        if now_mono >= deadline:
+                            self._flush_sam_log(
+                                trig_reason, meta=merged, capture_deep=True, force=trig_force
+                            )
+                        else:
+                            still_pending.append((deadline, trig_reason, merged, trig_force))
+                    self._pending_manual_trace_flushes = still_pending
 
                 # Auto-trigger: non-trivial rejected projectile candidate while flying
                 if snap.my_is_air and reject_log:
@@ -1292,6 +1408,9 @@ class DataPumpWorker(QThread):
 
         snap.missiles = list(self.latest_missiles)
         snap.missile_terminal_entities = dict(self.latest_missile_terminal_entities)
+        snap.missile_candidate_seen_ptrs = sorted(
+            getattr(self.missile_scanner, "last_raw_trace_candidates_seen", set()) or set()
+        )
         snap.missile_scan_seq = self.missile_scan_seq
         snap.missile_scan_t = self.last_missile_scan_t
         snap.missile_scan_duration_ms = self.last_missile_scan_duration_ms
