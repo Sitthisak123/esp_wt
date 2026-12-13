@@ -152,7 +152,7 @@ class AutoCMController:
             else None
         )
         stage_target_ids = {1: set(), 2: set(), 3: set()}
-        candidate_stage_ids = {1: set(), 2: set(), 3: set()}
+        candidate_stage_delays = {1: {}, 2: {}, 3: {}}
 
         if enabled:
             for threat in threats:
@@ -177,17 +177,22 @@ class AutoCMController:
                         threat.distance <= config["max_range"]
                         or threat.time_to_impact <= config["time_left"]
                     ):
-                        candidate_stage_ids[stage].add(missile_key)
+                        # If TTI qualifies a stage before the missile enters that
+                        # stage's distance range, use the conservative Stage 1
+                        # first-seen delay instead of the shorter close-range delay.
+                        delay_config = config
+                        if threat.distance > config["max_range"]:
+                            delay_config = AUTO_CM_STAGE_CONFIG[1]
+                        candidate_stage_delays[stage][missile_key] = max(
+                            0.0,
+                            float(delay_config["first_seen_delay"]),
+                        )
 
         current_candidates = set()
-        for stage, missile_keys in candidate_stage_ids.items():
-            for missile_key in missile_keys:
+        for stage, missile_delays in candidate_stage_delays.items():
+            for missile_key, first_seen_delay in missile_delays.items():
                 current_candidates.add(missile_key)
                 first_seen_t = self.first_seen_by_missile.setdefault(missile_key, now)
-                first_seen_delay = max(
-                    0.0,
-                    float(AUTO_CM_STAGE_CONFIG[stage]["first_seen_delay"]),
-                )
                 if now - first_seen_t >= first_seen_delay:
                     stage_target_ids[stage].add(missile_key)
 
