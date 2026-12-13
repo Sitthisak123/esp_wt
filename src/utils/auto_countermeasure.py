@@ -22,7 +22,7 @@ AUTO_CM_PASS_BY_REARM_HORIZON_S = 4.0  # จุดเข้าใกล้สุ
 
 # Stage 1: early warning / long range.
 AUTO_CM_STAGE1_ENABLED = True
-AUTO_CM_STAGE1_MAX_RANGE = 4000.0
+AUTO_CM_STAGE1_MAX_RANGE = 3500.0
 AUTO_CM_STAGE1_TIME_LEFT = 6.0
 # Wait this long after a missile first qualifies for Stage 1 before reacting.
 AUTO_CM_STAGE1_FIRST_SEEN_DELAY_S = 1.2
